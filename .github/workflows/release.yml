@@ -65,6 +65,9 @@ jobs:
           sed -i "s/^version = \".*\"/version = \"$SEMVER\"/" Cargo.toml
           cargo update --workspace
 
+      - name: Install Rust
+        run: rustup toolchain install
+
       - name: Setup dependencies
         run: make setup
 
