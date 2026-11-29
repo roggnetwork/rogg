@@ -1,0 +1,148 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository. For user-facing
+docs, see [README.md](README.md) and https://www.roggnetwork.com/doc.
+
+## Project
+
+rogg is a routing stack in Rust: a Cargo workspace (`Cargo.toml`) with these
+crates:
+
+- `bgpgg` - the BGP daemon library plus the `bgpggd` binary
+  (`src/bin/bgpggd.rs`).
+  - `src/bgp` - wire format: OPEN/UPDATE/NOTIFICATION/ROUTE-REFRESH codecs,
+    communities, multiprotocol, BGP-LS.
+  - `src/peer` - per-peer FSM, one file per state (`state_*.rs`).
+  - `src/rib` - Adj-RIB-In / Loc-RIB / Adj-RIB-Out, path IDs (ADD-PATH),
+    stale paths (graceful restart / LLGR).
+  - `src/server` - the server loop, config application, route propagation,
+    management ops.
+  - `src/policy`, `src/rpki` (RTR), `src/bmp`, `src/net` (per-OS socket code,
+    `linux.rs` / `bsd.rs`), `src/table` (prefix trie), `src/grpc`.
+  - `tests/` - integration tests that run in-process servers and talk BGP
+    to them. Shared helpers are in `tests/utils`.
+  - `loadtests/` - load tests (excluded from `make test`).
+  - `docker/` - Dockerfile and compose file.
+- `ggsh` - the "gg shell" CLI that talks to `bgpggd` over gRPC. `tests/`
+  spawn a real `bgpggd` subprocess.
+- `conf` - the `rogg.conf` config language: parser and BGP config model.
+- `telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
+- `proto/bgpgg.proto` - the gRPC API, compiled by `bgpgg/build.rs`.
+- `systests/` - shell system tests against release binaries (`linux.sh`
+  needs root).
+- `script/` - protoc setup, cross builds, license headers, FreeBSD sync.
+
+`bgpggd` takes `--config rogg.conf` (brace-delimited). Routing config has no
+CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
+
+## Direction
+
+- rogg is a routing stack made of several protocol daemons in one repo.
+- bgpgg (BGP) is the first daemon and the current focus.
+- More daemons will follow, e.g. a RIB manager, OSPF and BFD.
+- `conf`, `ggsh`, `telemetry` and `proto/` are shared by all daemons.
+
+## Docs
+
+- [docs/architecture.md](docs/architecture.md) - bgpgg internals: server and
+  peer tasks, FSM, collisions, RIB and ADD-PATH, BMP, telemetry.
+- [docs/testing.md](docs/testing.md) - how to write tests, test helpers,
+  `FakePeer`.
+
+Read the relevant one before changing that area. Update it when you change
+behavior it describes.
+
+## Commands
+
+You need `protoc` >= 3.15. `make setup` installs it if it's missing.
+
+```bash
+make                # setup + cargo build --release
+make lint           # clippy, warnings are errors
+make test           # lint, build bgpggd + ggsh, then all workspace tests (same as CI)
+make fmt            # cargo fmt
+make systest        # system tests (also systest-ggsh, and systest-linux which needs sudo)
+make loadtest       # load tests, release build, single-threaded
+make build version=v0.6.3-dev platform=linux/arm64   # cross build into release/<version>/
+```
+
+To run a subset of tests, run `cargo test` directly:
+
+```bash
+cargo test -p bgpgg --test collision
+cargo test -p bgpgg --lib rib::
+cargo test -p ggsh --test bgp      # needs target/debug/bgpggd: cargo build --bin bgpggd --bin ggsh
+```
+
+ggsh tests find the binaries via `BGPGGD_BIN` / `GGSH_BIN`, or fall back to
+`target/{debug,release}`. If you change the daemon, rebuild it before you run
+ggsh tests, or they test a stale binary.
+
+`script/test-repeat.sh [runs]` runs the suite repeatedly to find flaky tests.
+
+`make test` takes minutes. During development, run the tests you need
+directly, and run `make test` before you finish.
+
+## Coding rules
+
+- Never use `expect` or `unwrap` in production code. The daemon must not
+  crash. (Tests are fine.)
+- Put imports at the top of the file, not inline, and don't use fully
+  qualified paths instead of imports. Imports used only by tests go at the
+  top of the test module.
+- No single-letter variable names like `s = server()`.
+- Keep comments short and to the point. No divider comments
+  (`// -------`), no long explanations. Don't quote RFC paragraphs. Cite them,
+  e.g. `RFC 4271 Section 9.1.2`.
+- Use plain ASCII in comments and docs: write `Section`, not `§`, and `->`,
+  not unicode arrows.
+
+## Conventions
+
+- Run `make fmt`, and make sure `make lint` passes
+  (`-D warnings`).
+- New `.rs` files start with the Apache 2.0 license header used in existing
+  files, with the **current year**: `Copyright <year> rogg Authors`.
+  `script/license.sh` adds it to files that are missing it. Older files say
+  `bgpgg Authors`. Leave those as they are.
+- Commit messages are a short imperative sentence with no prefix, e.g.
+  `Fix attr extended length for route propagation`. PRs are squash-merged
+  into one commit (GitHub appends `(#NN)`).
+- Keep PR descriptions simple: one or two sentences on what changed and why.
+  Add bullets only for things a reviewer can't see in the diff. Don't list
+  every change, restate the code, or explain how you tested unless it was
+  unusual.
+- Add or update tests alongside behavior changes. Protocol behavior gets an
+  integration test in `bgpgg/tests`. ggsh commands get one in `ggsh/tests`.
+- Don't bump versions by hand. The Release workflow sets the version in
+  `Cargo.toml`, commits `Release vX.Y.Z`, and tags. Nightlies are cut
+  automatically.
+
+## Testing rules
+
+- Always write tests. Keep them simple and table-driven. Don't split a test
+  into many functions unless you need to.
+- Don't use `sleep()` to wait for something. Use `poll_until()` to wait for a
+  condition, or `poll_while()` to check that one stays true.
+- Use `FakePeer` when you need exact control over the FSM or want to send
+  malformed messages.
+
+See [docs/testing.md](docs/testing.md) for the helpers.
+
+## Gotchas
+
+- **Cross-platform**: CI runs the tests on Linux and on FreeBSD (in a slow
+  QEMU VM, `RUST_TEST_THREADS=1`). Put OS-specific socket code behind
+  `src/net/{linux,bsd}.rs` and `cfg(target_os)`. Don't assume Linux-only
+  APIs. Tests with timing assumptions must be generous, or they flake on BSD.
+- **Wire encoding**: for bugs in what we send (e.g. attribute lengths,
+  capabilities), the fix is on the encode/transmit path. Peers will reset the
+  session with a NOTIFICATION on malformed bytes. Cover both encode and decode
+  with tests, and check RFC limits (e.g. use the extended-length flag when an
+  attribute is over 255 bytes).
+- **Proto changes**: edit `proto/bgpgg.proto`. The Rust code is generated at
+  build time. Large `oneof` variants are boxed in `bgpgg/build.rs`. Add new
+  ones there if clippy complains about large enum variants.
+- **Release binaries** are built with `cross` (musl, static) for Linux
+  x86_64/aarch64/armv7/i686 and FreeBSD. See `Cross.toml` and
+  `script/build.sh`.
