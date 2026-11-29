@@ -646,8 +646,10 @@ fn parse_link_descriptor(
             });
         }
         desc.multi_topology_id = Some(
-            val.chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            val.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_be_bytes(*chunk))
                 .collect(),
         );
     }
@@ -678,8 +680,10 @@ fn parse_prefix_descriptor(
             });
         }
         desc.multi_topology_id = Some(
-            val.chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            val.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_be_bytes(*chunk))
                 .collect(),
         );
     }

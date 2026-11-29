@@ -16,6 +16,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Install Rust
+      run: rustup toolchain install
+
     - name: Setup dependencies
       run: make setup
 
@@ -37,6 +40,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Install Rust
+      run: rustup toolchain install
+
     - name: Setup dependencies
       run: make setup
 
@@ -57,6 +63,7 @@ jobs:
         prepare: |
           ./script/setup-freebsd.sh
         run: |
+          . "$HOME/.cargo/env"
           # FreeBSD runs under QEMU here, so each "vCPU" is much slower than
           # native. Parallel tests starve each other and time out -- run serially.
           export RUST_TEST_THREADS=1

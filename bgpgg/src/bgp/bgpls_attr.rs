@@ -291,8 +291,8 @@ fn parse_attr_tlv(tlv_type: u16, value: &[u8]) -> Option<LsAttrTlv> {
         LsAttrTlvType::UnreservedBw => {
             check_len(known, value, 32)?;
             let mut bw = [0u32; 8];
-            for (idx, chunk) in value.chunks_exact(4).enumerate() {
-                bw[idx] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for (idx, chunk) in value.as_chunks::<4>().0.iter().enumerate() {
+                bw[idx] = u32::from_be_bytes(*chunk);
             }
             LsAttrTlv::Link(LinkAttrTlv::UnreservedBw(bw))
         }
@@ -330,8 +330,10 @@ fn parse_attr_tlv(tlv_type: u16, value: &[u8]) -> Option<LsAttrTlv> {
         LsAttrTlvType::Srlg => {
             check_multiple(known, value, 4)?;
             let groups = value
-                .chunks_exact(4)
-                .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| u32::from_be_bytes(*chunk))
                 .collect();
             LsAttrTlv::Link(LinkAttrTlv::Srlg(groups))
         }
@@ -348,21 +350,20 @@ fn parse_attr_tlv(tlv_type: u16, value: &[u8]) -> Option<LsAttrTlv> {
         LsAttrTlvType::IgpRouteTag => {
             check_multiple(known, value, 4)?;
             let tags = value
-                .chunks_exact(4)
-                .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| u32::from_be_bytes(*chunk))
                 .collect();
             LsAttrTlv::Prefix(PrefixAttrTlv::IgpRouteTag(tags))
         }
         LsAttrTlvType::IgpExtendedRouteTag => {
             check_multiple(known, value, 8)?;
             let tags = value
-                .chunks_exact(8)
-                .map(|chunk| {
-                    u64::from_be_bytes([
-                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                        chunk[7],
-                    ])
-                })
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|chunk| u64::from_be_bytes(*chunk))
                 .collect();
             LsAttrTlv::Prefix(PrefixAttrTlv::IgpExtendedRouteTag(tags))
         }

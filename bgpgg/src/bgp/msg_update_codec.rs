@@ -569,11 +569,12 @@ pub(super) fn read_attr_communities(bytes: &[u8]) -> Result<Vec<u32>, ParserErro
         });
     }
 
-    let mut communities = Vec::new();
-    for chunk in bytes.chunks_exact(4) {
-        let community = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        communities.push(community);
-    }
+    let communities = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| u32::from_be_bytes(*chunk))
+        .collect();
 
     Ok(communities)
 }
@@ -587,13 +588,12 @@ pub(super) fn read_attr_extended_communities(bytes: &[u8]) -> Result<Vec<u64>, P
         });
     }
 
-    let mut ext_communities = Vec::new();
-    for chunk in bytes.chunks_exact(8) {
-        let extcomm = u64::from_be_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
-        ext_communities.push(extcomm);
-    }
+    let ext_communities = bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| u64::from_be_bytes(*chunk))
+        .collect();
 
     Ok(ext_communities)
 }
@@ -609,12 +609,12 @@ pub(super) fn read_attr_large_communities(
         });
     }
 
-    let mut large_communities = Vec::new();
-    for chunk in bytes.chunks_exact(12) {
-        let mut buf = [0u8; 12];
-        buf.copy_from_slice(chunk);
-        large_communities.push(LargeCommunity::from_bytes(buf));
-    }
+    let large_communities = bytes
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .map(|chunk| LargeCommunity::from_bytes(*chunk))
+        .collect();
 
     Ok(large_communities)
 }
@@ -629,12 +629,10 @@ pub(super) fn read_attr_originator_id(bytes: &[u8]) -> Ipv4Addr {
 /// RFC 4456: Read CLUSTER_LIST attribute (N*4 bytes = list of IPv4 addresses)
 pub(super) fn read_attr_cluster_list(bytes: &[u8]) -> Vec<Ipv4Addr> {
     bytes
-        .chunks_exact(4)
-        .map(|chunk| {
-            let mut octets = [0u8; 4];
-            octets.copy_from_slice(chunk);
-            Ipv4Addr::from(octets)
-        })
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| Ipv4Addr::from(*chunk))
         .collect()
 }
 

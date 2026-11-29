@@ -4,7 +4,11 @@
 set -e
 
 # Install required packages
-pkg install -y bash protobuf rust gmake sudo
+pkg install -y bash protobuf curl gmake sudo
+
+# Install Rust with rustup so the version comes from rust-toolchain.toml
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+(cd "$(dirname "$0")/.." && "$HOME/.cargo/bin/rustup" toolchain install)
 
 # Loopback aliases for tests (FreeBSD requires explicit aliases unlike Linux)
 jot 19 2 | xargs -I{} ifconfig lo0 alias 127.0.0.{}

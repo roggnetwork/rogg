@@ -177,16 +177,19 @@ impl TestServer {
         result
     }
 
+    #[allow(clippy::result_large_err)]
     pub async fn save_config(&self) -> Result<(), tonic::Status> {
         self.with_session_lock(|uuid| async move { self.client.save_config(uuid).await })
             .await
     }
 
+    #[allow(clippy::result_large_err)]
     pub async fn commit_config(&self, text: String) -> Result<(), tonic::Status> {
         self.with_session_lock(|uuid| async move { self.client.commit_config(text, uuid).await })
             .await
     }
 
+    #[allow(clippy::result_large_err)]
     pub async fn rollback_config(&self, index: u32) -> Result<(), tonic::Status> {
         self.with_session_lock(|uuid| async move { self.client.rollback_config(index, uuid).await })
             .await
@@ -2128,7 +2131,7 @@ impl FakePeer {
         for cap in caps {
             if cap.len() >= 6 && cap[0] == 69 {
                 let data = &cap[2..];
-                for chunk in data.chunks_exact(4) {
+                for chunk in data.as_chunks::<4>().0 {
                     let afi = u16::from_be_bytes([chunk[0], chunk[1]]);
                     let safi = chunk[2];
                     let mode = chunk[3];

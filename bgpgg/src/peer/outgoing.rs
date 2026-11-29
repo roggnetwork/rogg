@@ -165,11 +165,7 @@ fn should_filter_by_community(communities: &[u32], local_asn: u32, peer_asn: u32
 
     let is_ebgp = local_asn != peer_asn;
 
-    if is_ebgp && (communities.contains(&NO_EXPORT) || communities.contains(&NO_EXPORT_SUBCONFED)) {
-        return true;
-    }
-
-    false
+    is_ebgp && (communities.contains(&NO_EXPORT) || communities.contains(&NO_EXPORT_SUBCONFED))
 }
 
 /// Check if we should propagate routes to this peer
