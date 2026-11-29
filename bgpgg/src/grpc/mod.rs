@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// tonic APIs return Result<_, tonic::Status>, and Status is large.
+#[allow(clippy::result_large_err)]
 pub mod client;
 pub mod proto_community;
 pub(crate) mod proto_ls;
@@ -19,6 +21,7 @@ mod proto_policy;
 pub mod service;
 
 // Include generated protobuf code
+#[allow(clippy::result_large_err)]
 pub mod proto {
     tonic::include_proto!("bgpgg");
 }
