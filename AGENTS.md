@@ -108,8 +108,10 @@ directly, and run `make test` before you finish.
 - Commit messages are a short imperative sentence with no prefix, e.g.
   `Fix attr extended length for route propagation`. PRs are squash-merged
   into one commit (GitHub appends `(#NN)`).
-- Keep PR descriptions short: a sentence on what changed and why, and a few
-  bullets if needed.
+- Keep PR descriptions simple: one or two sentences on what changed and why.
+  Add bullets only for things a reviewer can't see in the diff. Don't list
+  every change, restate the code, or explain how you tested unless it was
+  unusual.
 - Add or update tests alongside behavior changes. Protocol behavior gets an
   integration test in `bgpgg/tests`. ggsh commands get one in `ggsh/tests`.
 - Don't bump versions by hand. The Release workflow sets the version in
