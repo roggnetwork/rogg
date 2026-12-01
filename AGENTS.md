@@ -83,6 +83,11 @@ ggsh tests, or they test a stale binary.
 `make test` takes minutes. During development, run the tests you need
 directly, and run `make test` before you finish.
 
+`make lint` and `make test` must pass on Linux. On macOS, run them in a
+Linux VM or container (e.g. Lima, OrbStack, Docker). On a macOS host, clippy
+fails on dead code in the Linux/BSD-only paths in `src/net`, and the socket
+tests need Linux.
+
 ## Coding rules
 
 - Never use `expect` or `unwrap` in production code. The daemon must not
