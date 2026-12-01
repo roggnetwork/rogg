@@ -18,7 +18,9 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bgpgg::grpc::proto::SessionConfig;
+use bgpgg::grpc::proto::{
+    add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
+};
 use common::{poll_until_ok, Rogg};
 use conf::fs::{read_status, DaemonKind};
 
@@ -67,6 +69,49 @@ fn assert_all_modes(rogg: &Rogg, cmd: &str, expected: &[&str]) {
                 out
             );
         }
+    }
+}
+
+/// Regression: show commands must work when the RIB is bigger than
+/// tonic's 4 MB unary decode limit.
+#[tokio::test]
+async fn show_bgp_large_table() {
+    let rogg = Rogg::new(SEED_EMPTY).await;
+    let num_routes: u32 = 4000;
+    let large_communities: Vec<LargeCommunity> = (0..200)
+        .map(|i| LargeCommunity {
+            global_admin: 65000,
+            local_data_1: i,
+            local_data_2: i,
+        })
+        .collect();
+    let routes: Vec<AddRouteRequest> = (0..num_routes)
+        .map(|i| AddRouteRequest {
+            route: Some(add_route_request::Route::Ip(Box::new(AddIpRouteRequest {
+                prefix: format!("10.{}.{}.0/24", i / 256, i % 256),
+                next_hop: "192.0.2.1".to_string(),
+                origin: Origin::Igp as i32,
+                large_communities: large_communities.clone(),
+                ..Default::default()
+            }))),
+        })
+        .collect();
+    let added = rogg.client.add_route_stream(routes).await.unwrap();
+    assert_eq!(added, num_routes as u64);
+
+    let summary = format!("RIB entries {}, {} paths", num_routes, num_routes);
+    let cases: &[(&[&str], &str)] = &[
+        (&["show", "bgp", "summary"], &summary),
+        (&["show", "bgp", "routes"], "10.15.159.0/24"),
+        (
+            &["show", "bgp", "routes", "10.15.159.0/24"],
+            "10.15.159.0/24",
+        ),
+        (&["show", "bgp", "routes", "ipv4"], "10.15.159.0/24"),
+    ];
+    for (args, expected) in cases {
+        let out = rogg.ggsh_cmd(args);
+        assert!(out.contains(expected), "{:?} missing {:?}", args, expected);
     }
 }
 

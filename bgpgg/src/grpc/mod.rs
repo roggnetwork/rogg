@@ -26,5 +26,5 @@ pub mod proto {
     tonic::include_proto!("bgpgg");
 }
 
-pub use client::BgpClient;
+pub use client::{BgpClient, ServerInfo};
 pub use service::BgpGrpcService;

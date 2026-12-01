@@ -21,19 +21,18 @@ use bgpgg::grpc::proto::{
 use bgpgg::grpc::BgpClient;
 
 pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
-    let routes = client.list_routes(ListRoutesRequest::default()).await?;
+    let info = client.get_server_info().await?;
     let peers = client.get_peers().await?;
-    let (listen_addr, listen_port, _) = client.get_server_info().await?;
-
-    let total_routes = routes.len();
-    let total_paths: usize = routes.iter().map(|r| r.paths.len()).sum();
     let established_peers = peers
         .iter()
         .filter(|p| p.state() == BgpState::Established)
         .count();
 
-    println!("BGP router listening on {}:{}", listen_addr, listen_port);
-    println!("RIB entries {}, {} paths", total_routes, total_paths);
+    println!(
+        "BGP router listening on {}:{}",
+        info.listen_addr, info.listen_port
+    );
+    println!("RIB entries {}, {} paths", info.num_routes, info.num_paths);
     println!("Peers {}, {} established", peers.len(), established_peers);
 
     if !peers.is_empty() {
@@ -80,7 +79,7 @@ pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::
 }
 
 pub async fn show_info(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
-    let (listen_addr, listen_port, num_routes) = client.get_server_info().await?;
+    let info = client.get_server_info().await?;
     let peers = client.get_peers().await?;
     let established = peers
         .iter()
@@ -88,8 +87,8 @@ pub async fn show_info(client: &BgpClient) -> Result<(), Box<dyn std::error::Err
         .count();
 
     println!("BGP Daemon:");
-    println!("  Listen:       {}:{}", listen_addr, listen_port);
-    println!("  Routes:       {}", num_routes);
+    println!("  Listen:       {}:{}", info.listen_addr, info.listen_port);
+    println!("  Routes:       {}", info.num_routes);
     println!(
         "  Peers:        {} configured, {} established",
         peers.len(),
@@ -251,7 +250,7 @@ pub async fn show_peer_rib(
         safi,
     };
 
-    let routes = client.list_routes(req).await?;
+    let routes = client.list_routes_stream(req).await?;
     print_routes(&routes);
     Ok(())
 }
@@ -260,7 +259,9 @@ async fn show_route(
     client: &BgpClient,
     prefix: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let routes = client.list_routes(ListRoutesRequest::default()).await?;
+    let routes = client
+        .list_routes_stream(ListRoutesRequest::default())
+        .await?;
 
     let filtered: Vec<_> = if let Some(prefix) = prefix {
         routes
@@ -309,7 +310,7 @@ async fn show_route_filtered(
         ..Default::default()
     };
 
-    let routes = client.list_routes(req).await?;
+    let routes = client.list_routes_stream(req).await?;
     print_routes(&routes);
     Ok(())
 }

@@ -672,8 +672,8 @@ pub async fn start_test_server(mut config: BgpConfig) -> TestServer {
     let mut bgp_port = 0;
     for _ in 0..50 {
         match client.get_server_info().await {
-            Ok((_, port, _)) if port > 0 => {
-                bgp_port = port;
+            Ok(info) if info.listen_port > 0 => {
+                bgp_port = info.listen_port;
                 break;
             }
             _ => {
@@ -1980,15 +1980,16 @@ pub async fn verify_server_info(
     expected_port: u16,
     expected_num_routes: u64,
 ) {
-    let (listen_addr, listen_port, num_routes) = server
+    let info = server
         .client
         .get_server_info()
         .await
         .expect("Failed to get server info");
 
-    assert_eq!(listen_addr, expected_addr, "listen_addr mismatch");
-    assert_eq!(listen_port, expected_port, "listen_port mismatch");
-    assert_eq!(num_routes, expected_num_routes, "num_routes mismatch");
+    assert_eq!(info.listen_addr, expected_addr, "listen_addr mismatch");
+    assert_eq!(info.listen_port, expected_port, "listen_port mismatch");
+    assert_eq!(info.num_routes, expected_num_routes, "num_routes mismatch");
+    assert_eq!(info.num_paths, expected_num_routes, "num_paths mismatch");
 }
 
 /// Fake BGP peer for testing error handling

@@ -54,6 +54,7 @@ message GetServerInfoResponse {
     string listen_addr = 1;
     uint32 listen_port = 2;
     uint64 num_routes = 3;  // Total number of routes in RIB
+  uint64 num_paths = 4;   // Total number of paths in RIB
 }
 
 message GetRunningConfigRequest {}
