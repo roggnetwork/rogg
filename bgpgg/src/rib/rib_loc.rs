@@ -480,6 +480,15 @@ impl<A: PathIdAllocator> LocRib<A> {
         self.ipv4_unicast.len() + self.ipv6_unicast.len() + self.link_state.len()
     }
 
+    pub fn paths_len(&self) -> usize {
+        self.ipv4_unicast
+            .values()
+            .chain(self.ipv6_unicast.values())
+            .chain(self.link_state.values())
+            .map(|route| route.paths.len())
+            .sum()
+    }
+
     /// Route count per address family this table holds. Zero counts included.
     pub fn family_counts(&self) -> [(AfiSafi, usize); 3] {
         [
@@ -1034,8 +1043,13 @@ mod tests {
             RouteKey::Prefix(prefix_v6),
             create_test_path(peer_ip, test_bgp_id()),
         );
+        loc_rib.upsert_path(
+            RouteKey::Prefix(prefix_v4),
+            create_test_path(test_peer_ip2(), test_bgp_id2()),
+        );
 
         assert_eq!(loc_rib.routes_len(), 2);
+        assert_eq!(loc_rib.paths_len(), 3);
         assert!(loc_rib.has_route(&RouteKey::Prefix(prefix_v4)));
         assert!(loc_rib.has_route(&RouteKey::Prefix(prefix_v6)));
 

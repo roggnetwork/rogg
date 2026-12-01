@@ -1189,7 +1189,7 @@ impl BgpService for BgpGrpcService {
             .await
             .map_err(|_| Status::internal("failed to send request"))?;
 
-        let (listen_addr, listen_port, num_routes) = rx
+        let (listen_addr, listen_port, num_routes, num_paths) = rx
             .await
             .map_err(|_| Status::internal("request processing failed"))?;
 
@@ -1197,6 +1197,7 @@ impl BgpService for BgpGrpcService {
             listen_addr: listen_addr.to_string(),
             listen_port: listen_port as u32,
             num_routes,
+            num_paths,
         }))
     }
 

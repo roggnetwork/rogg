@@ -117,7 +117,7 @@ pub enum MgmtOp {
         tx: mpsc::UnboundedSender<GetPeersResponse>,
     },
     GetServerInfo {
-        response: oneshot::Sender<(IpAddr, u16, u64)>,
+        response: oneshot::Sender<(IpAddr, u16, u64, u64)>,
     },
     AddBmpServer {
         addr: SocketAddr,
@@ -299,7 +299,8 @@ impl BgpServer {
             }
             MgmtOp::GetServerInfo { response } => {
                 let num_routes = self.loc_rib.routes_len() as u64;
-                let _ = response.send((self.local_addr, self.local_port, num_routes));
+                let num_paths = self.loc_rib.paths_len() as u64;
+                let _ = response.send((self.local_addr, self.local_port, num_routes, num_paths));
             }
             MgmtOp::AddBmpServer {
                 addr,

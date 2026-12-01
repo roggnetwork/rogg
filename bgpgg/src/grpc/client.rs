@@ -58,11 +58,20 @@ use super::proto::{
     SetPolicyAssignmentRequest,
     StatementConfig,
 };
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
 
 /// Simplified wrapper around the gRPC client that hides boilerplate
+/// Result of GetServerInfo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub listen_addr: IpAddr,
+    pub listen_port: u16,
+    pub num_routes: u64,
+    pub num_paths: u64,
+}
+
 #[derive(Clone)]
 pub struct BgpClient {
     inner: BgpServiceClient<Channel>,
@@ -270,8 +279,8 @@ impl BgpClient {
         }
     }
 
-    /// Get server info including the listen address, port, and route count
-    pub async fn get_server_info(&self) -> Result<(std::net::IpAddr, u16, u64), tonic::Status> {
+    /// Get server info: listen address, port, and Loc-RIB route and path counts
+    pub async fn get_server_info(&self) -> Result<ServerInfo, tonic::Status> {
         let resp = self
             .inner
             .clone()
@@ -279,11 +288,16 @@ impl BgpClient {
             .await?
             .into_inner();
 
-        let addr: std::net::IpAddr = resp
+        let addr: IpAddr = resp
             .listen_addr
             .parse()
             .map_err(|_| tonic::Status::internal("invalid listen_addr"))?;
-        Ok((addr, resp.listen_port as u16, resp.num_routes))
+        Ok(ServerInfo {
+            listen_addr: addr,
+            listen_port: resp.listen_port as u16,
+            num_routes: resp.num_routes,
+            num_paths: resp.num_paths,
+        })
     }
 
     /// Commit `text` as the new running config.
