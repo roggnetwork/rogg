@@ -282,6 +282,13 @@ impl Peer {
     ) -> Result<(), io::Error> {
         let peer_asn = params.peer_asn;
         let peer_capabilities = &params.peer_capabilities;
+        // RFC 5492: a capability is used only if both sides advertised it.
+        // What we advertised is our sent OPEN, which has none after a bare OPEN.
+        let local_capabilities = self
+            .sent_open
+            .as_ref()
+            .map(extract_capabilities)
+            .unwrap_or_default();
 
         self.validate_peer_bgp_id(params).await?;
 
@@ -318,7 +325,12 @@ impl Peer {
         });
 
         // Negotiate multiprotocol capabilities (intersection of local and peer)
-        let local_afi_safis = advertised_afi_safis(&self.config);
+        // RFC 4760: without multiprotocol, IPv4 Unicast is implied
+        let local_afi_safis: Vec<AfiSafi> = if local_capabilities.multiprotocol.is_empty() {
+            vec![AfiSafi::new(Afi::Ipv4, Safi::Unicast)]
+        } else {
+            local_capabilities.multiprotocol.iter().copied().collect()
+        };
         let negotiated_afi_safis =
             negotiate_multiprotocol(&local_afi_safis, &peer_capabilities.multiprotocol);
 
@@ -344,17 +356,25 @@ impl Peer {
 
         // Negotiate Four-Octet ASN capability (RFC 6793)
         // Both must advertise for it to be negotiated
-        let negotiated_four_octet_asn = peer_capabilities.four_octet_asn;
+        let negotiated_four_octet_asn = local_capabilities
+            .four_octet_asn
+            .and(peer_capabilities.four_octet_asn);
 
         // Negotiate ADD-PATH capability (RFC 7911)
         // Send is negotiated when local advertised send AND peer advertised receive
         // Receive is negotiated when local advertised receive AND peer advertised send
-        let negotiated_add_path = self.negotiate_add_path(peer_capabilities);
+        let negotiated_add_path = local_capabilities
+            .add_path
+            .as_ref()
+            .and_then(|_| self.negotiate_add_path(peer_capabilities));
 
+        // GR and LLGR helper procedures depend on what the peer advertised
+        // (RFC 4724 Section 4.2), so they are taken from the peer as is.
         self.capabilities = PeerCapabilities {
             multiprotocol: negotiated_afi_safis,
-            route_refresh: peer_capabilities.route_refresh,
-            enhanced_route_refresh: peer_capabilities.enhanced_route_refresh,
+            route_refresh: local_capabilities.route_refresh && peer_capabilities.route_refresh,
+            enhanced_route_refresh: local_capabilities.enhanced_route_refresh
+                && peer_capabilities.enhanced_route_refresh,
             four_octet_asn: negotiated_four_octet_asn,
             graceful_restart: peer_capabilities.graceful_restart.clone(),
             add_path: negotiated_add_path,
