@@ -264,7 +264,6 @@ fn parse_add_ip_route(
                 1 => AsPathSegmentType::AsSequence,
                 _ => AsPathSegmentType::AsSequence,
             },
-            segment_len: seg.asns.len() as u8,
             asn_list: seg.asns.to_vec(),
         })
         .collect();

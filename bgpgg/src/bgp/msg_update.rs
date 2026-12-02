@@ -487,7 +487,6 @@ impl UpdateMessage {
                 .collect();
             segments_2byte.push(AsPathSegment {
                 segment_type: seg.segment_type,
-                segment_len: seg.segment_len,
                 asn_list: asn_list_2byte,
             });
         }
@@ -1156,7 +1155,6 @@ mod tests {
                             segments: vec![
                                 AsPathSegment {
                                     segment_type: AsPathSegmentType::AsSet,
-                                    segment_len: 2,
                                     asn_list: vec![16, 274],
                                 }
                             ]
@@ -1207,7 +1205,6 @@ mod tests {
                             segments: vec![
                                 AsPathSegment {
                                     segment_type: AsPathSegmentType::AsSet,
-                                    segment_len: 2,
                                     asn_list: vec![16, 274],
                                 }
                             ]
@@ -2081,7 +2078,6 @@ mod tests {
             (
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![100, 200],
                 }],
                 Some(100),
@@ -2089,7 +2085,6 @@ mod tests {
             (
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 2,
                     asn_list: vec![300, 400],
                 }],
                 Some(300),
@@ -2098,12 +2093,10 @@ mod tests {
                 vec![
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSequence,
-                        segment_len: 1,
                         asn_list: vec![500],
                     },
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSequence,
-                        segment_len: 1,
                         asn_list: vec![600],
                     },
                 ],
@@ -2122,7 +2115,6 @@ mod tests {
         let mut path = test_path();
         path.attrs_mut().as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 2,
             asn_list: vec![65001, 65002],
         }];
         let msg = UpdateMessage::new(&path, vec![], DEFAULT_FORMAT);
@@ -2235,7 +2227,6 @@ mod tests {
         let attrs = path.attrs_mut();
         attrs.as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 1,
             asn_list: vec![65002],
         }];
         attrs.next_hop = next_hop;
@@ -2260,7 +2251,6 @@ mod tests {
         let attrs = path.attrs_mut();
         attrs.as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 1,
             asn_list: vec![65001],
         }];
         attrs.next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1));
@@ -2272,7 +2262,6 @@ mod tests {
             value: PathAttrValue::As4Path(AsPath {
                 segments: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![4200000001],
                 }],
             }),
@@ -2309,7 +2298,6 @@ mod tests {
         let attrs = path.attrs_mut();
         attrs.as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 2,
             asn_list: vec![65001, 65002],
         }];
         attrs.next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1));

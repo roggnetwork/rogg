@@ -859,7 +859,6 @@ mod tests {
         let path2 = create_test_path_with(peer_ip, test_bgp_id(), |p| {
             p.attrs_mut().as_path = vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 2,
                 asn_list: vec![300, 400],
             }];
         });
@@ -1388,7 +1387,6 @@ mod tests {
         let worse_path = create_test_path_with(peer2, test_bgp_id2(), |p| {
             p.attrs_mut().as_path = vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 3,
                 asn_list: vec![100, 200, 300],
             }];
         });

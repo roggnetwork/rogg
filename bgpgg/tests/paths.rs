@@ -288,6 +288,41 @@ async fn test_ebgp_prepend_as_before_as_set() {
     .await;
 }
 
+/// RFC 4271 Section 5.1.2: a prepend that makes an AS_SEQUENCE longer than
+/// 255 ASNs, the most one segment can hold, is sent as two segments.
+#[tokio::test]
+async fn test_ebgp_prepend_overflows_segment() {
+    let [server1, server2] = &mut create_asn_chain([65001, 65002], None).await;
+
+    let path: Vec<u32> = (100_001..=100_255).collect();
+    announce_route(
+        server1,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.0.0.0/24".to_string(),
+            next_hop: "192.168.1.1".to_string(),
+            as_path: vec![as_sequence(path.clone())],
+            ..Default::default()
+        })),
+    )
+    .await;
+
+    // 65001 + 255 ASNs: 255 in the first segment, the last ASN in a second one
+    let mut asns = vec![65001];
+    asns.extend(&path);
+    let last = asns.split_off(255);
+    poll_rib(&[(
+        server2,
+        vec![expected_route(
+            "10.0.0.0/24",
+            PathParams {
+                as_path: vec![as_sequence(asns), as_sequence(last)],
+                ..PathParams::from_peer(server1)
+            },
+        )],
+    )])
+    .await;
+}
+
 #[tokio::test]
 async fn test_next_hop_locally_originated_to_ibgp() {
     // RFC 4271 Section 5.1.3: NEXT_HOP for locally-originated routes

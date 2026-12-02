@@ -157,7 +157,6 @@ pub fn create_update_message(
     } else {
         vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: as_path.len() as u8,
             asn_list: as_path.iter().map(|&asn| asn as u32).collect(),
         }]
     };
@@ -218,14 +217,12 @@ pub fn transform_path_for_ebgp_export(
             new_asn_list.extend_from_slice(&first_segment.asn_list);
             attrs.as_path[0] = AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: new_asn_list.len() as u8,
                 asn_list: new_asn_list,
             };
         } else {
             // Create new AS_SEQUENCE with local ASN
             let mut new_segments = vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 1,
                 asn_list: vec![local_asn as u32],
             }];
             new_segments.extend_from_slice(&attrs.as_path);
@@ -235,7 +232,6 @@ pub fn transform_path_for_ebgp_export(
         // Empty AS_PATH, create new segment
         attrs.as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 1,
             asn_list: vec![local_asn as u32],
         }];
     }
@@ -273,7 +269,6 @@ pub fn proto_path_to_rib_path(proto_path: &bgpgg::grpc::proto::Path) -> Result<P
             };
             AsPathSegment {
                 segment_type,
-                segment_len: seg.asns.len() as u8,
                 asn_list: seg.asns.clone(),
             }
         })
