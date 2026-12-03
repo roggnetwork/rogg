@@ -24,7 +24,7 @@ use tokio::io::AsyncReadExt;
 pub const BGP_HEADER_SIZE_BYTES: usize = 19;
 pub const MAX_MESSAGE_SIZE: u16 = 4096;
 /// Header + Withdrawn Routes Length (2) + Total Path Attribute Length (2)
-const MIN_UPDATE_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 4;
+pub(super) const MIN_UPDATE_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 4;
 /// Header + Error Code (1) + Error Subcode (1)
 const MIN_NOTIFICATION_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 2;
 

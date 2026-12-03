@@ -15,12 +15,14 @@
 mod utils;
 pub use utils::*;
 
-use bgpgg::bgp::msg_update::PathAttrValue;
-use bgpgg::bgp::msg_update_types::{attr_flags, attr_type_code, NextHopAddr};
+use bgpgg::bgp::msg::{AddPathMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
+use bgpgg::bgp::msg_update::{PathAttrValue, UpdateMessage};
+use bgpgg::bgp::msg_update_types::{attr_flags, attr_type_code, NextHopAddr, Nlri};
 use bgpgg::grpc::proto::{
-    remove_route_request, route, BgpState, ListRoutesRequest, Origin, RemoveRouteRequest, RibType,
-    Route, SessionConfig,
+    add_route_request, remove_route_request, route, AddIpRouteRequest, AddRouteRequest, BgpState,
+    ListRoutesRequest, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
 };
+use bgpgg::net::IpNetwork;
 use conf::bgp::BgpConfig;
 use conf::language_bgp::OriginateRoute;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -1286,4 +1288,95 @@ async fn test_originate_propagates_at_startup() {
 
     assert!(has_route(&server1, "10.99.0.0/24").await);
     assert!(!has_route(&server1, "not-a-prefix").await);
+}
+
+/// RFC 4271 Section 4: a withdrawal of many prefixes must be split into
+/// UPDATEs of at most 4096 octets.
+#[tokio::test]
+async fn test_large_withdrawal_is_split() {
+    let afi_safis = vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()];
+    let [source, hub] = chain_servers(
+        [
+            start_test_server(test_config(65001, 1)).await,
+            start_test_server(test_config(65002, 2)).await,
+        ],
+        PeerConfig {
+            afi_safis: afi_safis.clone(),
+            ..PeerConfig::default()
+        },
+    )
+    .await;
+
+    // FakePeer reads reject messages over 4096 octets
+    let mut fake = FakePeer::new("127.0.0.3:0", 65003).await;
+    hub.client
+        .add_peer(
+            "127.0.0.3".to_string(),
+            Some(SessionConfig {
+                port: Some(fake.port() as u32),
+                afi_safis,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    apply_export_accept_all(&hub, "127.0.0.3").await;
+    fake.accept_and_handshake(
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+            build_capability_4byte_asn(65003),
+        ]),
+    )
+    .await;
+
+    // More of each family than fits in one 4096-octet UPDATE
+    let ipv4 = (0..1100).map(|i| (format!("10.{}.{}.0/24", i / 256, i % 256), "192.168.1.1"));
+    let ipv6 = (0..700).map(|i| (format!("2001:db8:{i:x}::/48"), "2001:db8::1"));
+    let prefixes: Vec<_> = ipv4.chain(ipv6).collect();
+    let format = MessageFormat {
+        use_4byte_asn: true,
+        add_path: AddPathMask::NONE,
+        is_ebgp: true,
+        enhanced_rr: false,
+    };
+    for is_v4 in [true, false] {
+        let nlri: Vec<Nlri> = prefixes
+            .iter()
+            .map(|(prefix, _)| Nlri {
+                prefix: prefix.parse().unwrap(),
+                path_id: None,
+            })
+            .filter(|nlri| matches!(nlri.prefix, IpNetwork::V4(_)) == is_v4)
+            .collect();
+        let unsplit = UpdateMessage::new_withdraw(nlri, format).serialize().len();
+        assert!(unsplit > MAX_MESSAGE_SIZE as usize, "{unsplit} octets fits");
+    }
+    let routes = prefixes
+        .iter()
+        .map(|(prefix, next_hop)| AddRouteRequest {
+            route: Some(add_route_request::Route::Ip(Box::new(AddIpRouteRequest {
+                prefix: prefix.clone(),
+                next_hop: next_hop.to_string(),
+                ..Default::default()
+            }))),
+        })
+        .collect();
+    source.client.add_route_stream(routes).await.unwrap();
+
+    let mut announced = 0;
+    while announced < prefixes.len() {
+        announced += fake.read_update().await.nlri_list().len();
+    }
+
+    // Losing the source makes the hub withdraw everything at once
+    hub.remove_peer(&source).await;
+
+    let mut withdrawn = 0;
+    while withdrawn < prefixes.len() {
+        withdrawn += fake.read_update().await.withdrawn_routes().len();
+    }
+    assert_eq!(withdrawn, prefixes.len());
 }

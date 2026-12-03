@@ -225,36 +225,26 @@ impl BgpServer {
             enhanced_rr: false,
         };
 
-        // Send withdrawals (split IP, LS, and LS-VPN into separate UPDATEs)
-        if !withdrawn.is_empty() {
-            let (ip_withdrawn, ls_withdrawn, ls_vpn_withdrawn) = split_withdrawals(withdrawn);
-            if !ip_withdrawn.is_empty() {
-                let update = UpdateMessage::new_withdraw(ip_withdrawn, format);
-                self.broadcast_bmp(BmpOp::RouteMonitoring {
-                    peer_ip,
-                    peer_as,
-                    peer_bgp_id,
-                    update,
-                });
-            }
-            let ls_families = [
-                (ls_withdrawn, AfiSafi::new(Afi::LinkState, Safi::LinkState)),
-                (
-                    ls_vpn_withdrawn,
-                    AfiSafi::new(Afi::LinkState, Safi::LinkStateVpn),
-                ),
-            ];
-            for (batch, afi_safi) in ls_families {
-                if !batch.is_empty() {
-                    let update = UpdateMessage::new_ls_withdraw(batch, afi_safi, format);
-                    self.broadcast_bmp(BmpOp::RouteMonitoring {
-                        peer_ip,
-                        peer_as,
-                        peer_bgp_id,
-                        update,
-                    });
-                }
-            }
+        // Send withdrawals: IP, LS, and LS-VPN in separate UPDATEs, each split
+        // to fit MAX_MESSAGE_SIZE like on the BGP session
+        let (ip_withdrawn, ls_withdrawn, ls_vpn_withdrawn) = split_withdrawals(withdrawn);
+        let ls = AfiSafi::new(Afi::LinkState, Safi::LinkState);
+        let ls_vpn = AfiSafi::new(Afi::LinkState, Safi::LinkStateVpn);
+        let updates = UpdateMessage::new_withdraws(ip_withdrawn, format)
+            .into_iter()
+            .chain(UpdateMessage::new_ls_withdraws(ls_withdrawn, ls, format))
+            .chain(UpdateMessage::new_ls_withdraws(
+                ls_vpn_withdrawn,
+                ls_vpn,
+                format,
+            ));
+        for update in updates {
+            self.broadcast_bmp(BmpOp::RouteMonitoring {
+                peer_ip,
+                peer_as,
+                peer_bgp_id,
+                update,
+            });
         }
 
         // Send announcements batched by path attributes
