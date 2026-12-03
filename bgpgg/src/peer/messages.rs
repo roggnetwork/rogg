@@ -404,15 +404,8 @@ impl Peer {
         // Send KEEPALIVE message
         self.send_keepalive().await?;
 
-        // RFC 4271 8.2.2: If negotiated hold time is non-zero, start timers.
-        // If zero, timers are not started (connection stays up without heartbeats).
-        if hold_time != 0 {
-            self.fsm.timers.reset_hold_timer();
-        } else {
-            // Hold time is zero - ensure timers are stopped
-            self.fsm.timers.stop_keepalive_timer();
-            self.fsm.timers.stop_hold_timer();
-        }
+        // RFC 4271 Section 8.2.2: restart the HoldTimer with the negotiated value
+        self.fsm.timers.reset_hold_timer();
 
         info!(peer_ip = %self.addr, hold_time = hold_time, "timers initialized");
 
@@ -435,10 +428,7 @@ impl Peer {
         conn.tx.write_all(&keepalive_msg.serialize()).await?;
         self.statistics.keepalive_sent += 1;
         debug!(peer_ip = %self.addr, "sent KEEPALIVE message");
-        // RFC 4271: Restart KeepaliveTimer unless negotiated HoldTime is zero
-        if self.fsm.timers.hold_time.as_secs() > 0 {
-            self.fsm.timers.start_keepalive_timer();
-        }
+        self.fsm.timers.start_keepalive_timer();
         Ok(())
     }
 
@@ -490,10 +480,7 @@ impl Peer {
             }
             BgpMessage::Update(_) => {
                 let delta = self.handle_message(message).await?;
-                // RFC 4271: Reset HoldTimer if negotiated HoldTime is non-zero
-                if self.fsm.timers.hold_time.as_secs() > 0 {
-                    self.fsm.timers.reset_hold_timer();
-                }
+                self.fsm.timers.reset_hold_timer();
 
                 // Accumulate into ordered event list; the established loop
                 // flushes periodically so multiple UPDATEs coalesce into
@@ -508,10 +495,7 @@ impl Peer {
             }
             BgpMessage::Keepalive(_) => {
                 let _ = self.handle_message(message).await;
-                // RFC 4271: Reset HoldTimer if negotiated HoldTime is non-zero
-                if self.fsm.timers.hold_time.as_secs() > 0 {
-                    self.fsm.timers.reset_hold_timer();
-                }
+                self.fsm.timers.reset_hold_timer();
                 Ok(())
             }
             BgpMessage::Open(_) => {
@@ -739,11 +723,8 @@ impl Peer {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
         conn.tx.write_all(&update_bytes).await?;
         self.statistics.update_sent += 1;
-        // RFC 4271: "Each time the local system sends a KEEPALIVE or UPDATE message,
-        // it restarts its KeepaliveTimer, unless the negotiated HoldTime value is zero"
-        if self.fsm.timers.hold_time.as_secs() > 0 {
-            self.fsm.timers.reset_keepalive_timer();
-        }
+        // RFC 4271 Section 4.4: sending an UPDATE restarts the KeepaliveTimer
+        self.fsm.timers.reset_keepalive_timer();
         Ok(())
     }
 }

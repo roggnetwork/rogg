@@ -209,14 +209,20 @@ impl FsmTimers {
         self.connect_retry_started = None;
     }
 
-    /// Start Hold timer
-    pub fn start_hold_timer(&mut self) {
-        self.hold_timer_started = Some(Instant::now());
+    /// Now, or None when HoldTime is zero: RFC 4271 Section 4.2 disables the
+    /// Hold and Keepalive timers then, so they never start or expire.
+    fn timer_start(&self) -> Option<Instant> {
+        (!self.hold_time.is_zero()).then(Instant::now)
     }
 
-    /// Reset Hold timer
+    /// Start Hold timer. No-op when HoldTime is zero.
+    pub fn start_hold_timer(&mut self) {
+        self.hold_timer_started = self.timer_start();
+    }
+
+    /// Reset Hold timer. No-op when HoldTime is zero.
     pub fn reset_hold_timer(&mut self) {
-        self.hold_timer_started = Some(Instant::now());
+        self.hold_timer_started = self.timer_start();
     }
 
     /// Stop Hold timer
@@ -224,14 +230,14 @@ impl FsmTimers {
         self.hold_timer_started = None;
     }
 
-    /// Start Keepalive timer
+    /// Start Keepalive timer. No-op when HoldTime is zero.
     pub fn start_keepalive_timer(&mut self) {
-        self.keepalive_timer_started = Some(Instant::now());
+        self.keepalive_timer_started = self.timer_start();
     }
 
-    /// Reset Keepalive timer
+    /// Reset Keepalive timer. No-op when HoldTime is zero.
     pub fn reset_keepalive_timer(&mut self) {
-        self.keepalive_timer_started = Some(Instant::now());
+        self.keepalive_timer_started = self.timer_start();
     }
 
     /// Stop Keepalive timer
@@ -239,11 +245,16 @@ impl FsmTimers {
         self.keepalive_timer_started = None;
     }
 
-    /// Update negotiated hold time (from received OPEN message)
+    /// Update negotiated hold time (from received OPEN message). Zero stops
+    /// the Hold and Keepalive timers (RFC 4271 Section 4.2).
     pub fn set_negotiated_hold_time(&mut self, hold_time: u16) {
         self.hold_time = Duration::from_secs(hold_time as u64);
         // Keepalive timer should be at most 1/3 of hold time
         self.keepalive_time = Duration::from_secs((hold_time as u64) / 3);
+        if hold_time == 0 {
+            self.stop_hold_timer();
+            self.stop_keepalive_timer();
+        }
     }
 
     /// Set initial hold time (RFC 4271: 4 minutes suggested for OpenSent state)
@@ -884,6 +895,31 @@ mod tests {
                 initial_state,
                 event
             );
+        }
+    }
+
+    #[test]
+    fn test_hold_time_zero_disables_timers() {
+        // (negotiated hold time, timers run)
+        let cases = [(180, true), (0, false)];
+        for (hold_time, run) in cases {
+            let mut timers = FsmTimers::default();
+            timers.start_hold_timer();
+            timers.start_keepalive_timer();
+            timers.set_negotiated_hold_time(hold_time);
+            timers.reset_hold_timer();
+            timers.reset_keepalive_timer();
+
+            assert_eq!(timers.hold_timer_started.is_some(), run, "hold {hold_time}");
+            assert_eq!(
+                timers.keepalive_timer_started.is_some(),
+                run,
+                "hold {hold_time}"
+            );
+            if !run {
+                assert!(!timers.hold_timer_expired(), "hold {hold_time}");
+                assert!(!timers.keepalive_timer_expired(), "hold {hold_time}");
+            }
         }
     }
 

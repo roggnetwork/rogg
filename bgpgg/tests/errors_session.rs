@@ -87,6 +87,42 @@ async fn test_hold_timer_expiry() {
     )
     .await;
 }
+
+/// RFC 4271 Section 4.2: a negotiated hold time of 0 means no hold timer.
+#[tokio::test]
+async fn test_hold_time_zero_session_stays_up() {
+    // (server hold time, peer hold time)
+    let test_cases = [(180, 0), (0, 180), (0, 0)];
+
+    for (server_hold, peer_hold) in test_cases {
+        let mut config =
+            BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), server_hold);
+        add_passive_peer(&mut config, "127.0.0.1");
+        let server = start_test_server(config).await;
+
+        let mut fake_peer = FakePeer::connect(None, &server).await;
+        fake_peer
+            .handshake_open(65002, Ipv4Addr::new(2, 2, 2, 2), peer_hold)
+            .await;
+        fake_peer.handshake_keepalive().await;
+
+        let established = || async {
+            server.client.get_peers().await.is_ok_and(|peers| {
+                peers
+                    .iter()
+                    .any(|p| p.state == BgpState::Established as i32)
+            })
+        };
+        poll_until(established, "Timeout waiting for peer to establish").await;
+        poll_while(
+            established,
+            Duration::from_secs(2),
+            &format!("Session dropped with hold times {server_hold}/{peer_hold}"),
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn test_fsm_error_update_in_openconfirm() {
     let server = setup_server_with_passive_peer().await;
