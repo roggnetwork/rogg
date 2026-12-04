@@ -141,7 +141,8 @@ Resolution:
   when paths change.
 - `propagate_routes` (`server/propagate.rs`) takes a `RouteDelta`. Peers
   without ADD-PATH get best-path changes only. ADD-PATH peers get every
-  changed path.
+  changed path. This includes the peer that caused the change; split horizon
+  is applied per path on export.
 - ADD-PATH is negotiated in OPEN (capability 69). When it is on, each NLRI
   has a 4-byte path ID (`AddPathMask`).
 - Config: `add-path-send all` in a peer's `family` block. `add-path-receive`
