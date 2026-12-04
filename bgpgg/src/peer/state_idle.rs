@@ -59,7 +59,7 @@ impl Peer {
                         Some(PeerOp::ManualStop) => {
                             debug!(peer_ip = %self.addr, "ManualStop received");
                             // Re-enter Idle without the IdleHoldTimer
-                            self.manually_stopped = true;
+                            self.set_manually_stopped();
                             self.fsm.reset_connect_retry_counter();
                             return false;
                         }
@@ -114,7 +114,7 @@ impl Peer {
                         Some(PeerOp::ManualStop) => {
                             debug!(peer_ip = %self.addr, "ManualStop received");
                             // Re-enter Idle without the IdleHoldTimer
-                            self.manually_stopped = true;
+                            self.set_manually_stopped();
                             self.fsm.reset_connect_retry_counter();
                             return false;
                         }

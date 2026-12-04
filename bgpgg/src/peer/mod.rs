@@ -630,6 +630,19 @@ impl Peer {
         false
     }
 
+    /// Operator stop: no automatic restart, and no GR restart timer, since
+    /// the server drops the routes GR would have kept.
+    fn set_manually_stopped(&mut self) {
+        self.manually_stopped = true;
+        if let Some(timer) = self
+            .gr_state
+            .as_mut()
+            .and_then(|state| state.restart_timer.take())
+        {
+            timer.abort();
+        }
+    }
+
     /// Start Graceful Restart timer (RFC 4724)
     fn start_gr_restart_timer(&mut self) {
         let Some(gr_cap) = &self.capabilities.graceful_restart else {

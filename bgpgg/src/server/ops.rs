@@ -473,6 +473,17 @@ impl BgpServer {
         }
     }
 
+    /// Remove every route learned from the peer, stale ones included, and
+    /// stop the LLGR timers that would expire them.
+    pub(crate) async fn remove_peer_routes(&mut self, peer_ip: IpAddr) {
+        if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
+            peer_info.llgr_timers.cancel_all();
+            peer_info.adj_rib_in.clear();
+        }
+        let delta = self.loc_rib.remove_routes_from_peer(peer_ip);
+        self.propagate_routes(delta).await;
+    }
+
     /// GR timer expired: sweep non-LLGR stale routes, transition LLGR-capable ones.
     async fn handle_gr_timer_expired(
         &mut self,
@@ -482,6 +493,10 @@ impl BgpServer {
         info!(%peer_ip, "Graceful Restart timer expired");
 
         let stale_afi_safis = self.loc_rib.stale_afi_safis(peer_ip);
+        // No stale routes left (e.g. removed by DisablePeer): don't start LLGR timers.
+        if stale_afi_safis.is_empty() {
+            return;
+        }
 
         // RFC 9494 Section 4.2: LLST=0 means no LLGR phase for that AFI/SAFI.
         let llgr_map: HashMap<AfiSafi, u32> = llgr_afi_safis
