@@ -234,7 +234,7 @@ pub enum RpkiValidationKind {
 /// `ActionsConfig` field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SetClause {
-    LocalPref { value: u32, force: bool },
+    LocalPref(u32),
     Med(MedSet),
     Community(CommunityOp),
     ExtCommunity(CommunityOp),
@@ -549,13 +549,7 @@ impl fmt::Display for MatchClause {
 impl fmt::Display for SetClause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SetClause::LocalPref { value, force } => {
-                if *force {
-                    write!(f, "set local-pref force {}", value)
-                } else {
-                    write!(f, "set local-pref {}", value)
-                }
-            }
+            SetClause::LocalPref(value) => write!(f, "set local-pref {}", value),
             SetClause::Med(MedSet::Set(v)) => write!(f, "set med {}", v),
             SetClause::Med(MedSet::Remove) => write!(f, "set med remove"),
             SetClause::Community(op) => write_community_set(f, "community", op),
@@ -1506,24 +1500,11 @@ fn parse_set_clause(
         expect_word(tokens, pos).map_err(|_| parse_err(line, "set requires a directive"))?;
     let clause = match kind.as_str() {
         "local-pref" => {
-            // `local-pref N` or `local-pref force N`
-            let (next, _) = expect_word(tokens, pos)?;
-            if next == "force" {
-                let (val, _) = expect_word(tokens, pos)?;
-                SetClause::LocalPref {
-                    value: val
-                        .parse()
-                        .map_err(|_| parse_err(line, format!("invalid local-pref '{}'", val)))?,
-                    force: true,
-                }
-            } else {
-                SetClause::LocalPref {
-                    value: next
-                        .parse()
-                        .map_err(|_| parse_err(line, format!("invalid local-pref '{}'", next)))?,
-                    force: false,
-                }
-            }
+            let (val, _) = expect_word(tokens, pos)?;
+            SetClause::LocalPref(
+                val.parse()
+                    .map_err(|_| parse_err(line, format!("invalid local-pref '{}'", val)))?,
+            )
         }
         "med" => {
             let (val, _) = expect_word(tokens, pos)?;
@@ -2936,7 +2917,7 @@ service bgp {
       match has-asn 65000
       match rpki valid
       match afi-safi ipv4-unicast
-      set local-pref force 200
+      set local-pref 200
       set med remove
       set community add 65001:100 65001:200
       set ext-community remove rt:65001:1

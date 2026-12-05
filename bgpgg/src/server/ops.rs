@@ -29,7 +29,7 @@ use crate::net::{get_interface_link_local, IpNetwork};
 use crate::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
 use crate::policy::{AfiSafiPolicies, PolicyResult};
 use crate::rib::rib_loc::RouteDelta;
-use crate::rib::{Path, PathAttrs, RouteKey, RoutePath};
+use crate::rib::{Path, PathAttrs, RouteKey, RoutePath, DEFAULT_LOCAL_PREF};
 use crate::rpki::vrp::{Vrp, VrpTable};
 use crate::types::PeerDownReason;
 use conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
@@ -1048,8 +1048,8 @@ fn has_route_reflector_loop(path: &Path, local_bgp_id: Ipv4Addr, cluster_id: Ipv
     path.cluster_list().contains(&cluster_id)
 }
 
-/// Shared import policy evaluation: stamp RPKI validation state, set default
-/// LOCAL_PREF, then run the import policies for the route's AFI/SAFI.
+/// Shared import policy evaluation: stamp RPKI validation state, run the
+/// import policies for the route's AFI/SAFI, then set default LOCAL_PREF.
 fn apply_import(
     vrp_table: &VrpTable,
     local_asn: u32,
@@ -1061,19 +1061,24 @@ fn apply_import(
         let origin = path.origin_as().unwrap_or(local_asn);
         path.rpki_state = vrp_table.validate(*prefix, origin);
     }
-    if path.attrs.local_pref.is_none() {
-        path.attrs_mut().local_pref = Some(100);
-    }
     let policies = import_policies
         .get(&route_key.afi_safi())
         .map(|v| v.as_slice())
         .unwrap_or(&[]);
+    let mut accepted = false;
     for policy in policies {
         match policy.evaluate(route_key, path) {
-            PolicyResult::Accept => return true,
-            PolicyResult::Reject => return false,
+            PolicyResult::Accept => {
+                accepted = true;
+                break;
+            }
+            PolicyResult::Reject => break,
             PolicyResult::Continue => continue,
         }
     }
-    false
+    // Defaulted after policy, only for routes that still have none.
+    if path.attrs.local_pref.is_none() {
+        path.attrs_mut().local_pref = Some(DEFAULT_LOCAL_PREF);
+    }
+    accepted
 }

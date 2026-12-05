@@ -26,8 +26,8 @@ use super::proto::{
 use crate::server::ops_mgmt::PolicyInfoResponse;
 use conf::bgp::{
     ActionsConfig, AsPathSetConfig, CommunityActionConfig, CommunitySetConfig, ConditionsConfig,
-    DefinedSetConfig, LocalPrefActionConfig, MatchOptionConfig, MatchSetRefConfig, MedActionConfig,
-    NeighborSetConfig, PrefixMatchConfig, PrefixSetConfig, RpkiValidationConfig, StatementConfig,
+    DefinedSetConfig, MatchOptionConfig, MatchSetRefConfig, MedActionConfig, NeighborSetConfig,
+    PrefixMatchConfig, PrefixSetConfig, RpkiValidationConfig, StatementConfig,
 };
 
 pub(super) fn proto_to_defined_set_config(
@@ -141,7 +141,7 @@ pub(super) fn proto_to_statement_config(
     });
 
     let actions = proto.actions.map(|a| ActionsConfig {
-        local_pref: a.local_pref.map(LocalPrefActionConfig::Set),
+        local_pref: a.local_pref,
         med: a.med.map(MedActionConfig::Set),
         community: if !a.add_communities.is_empty() || !a.remove_communities.is_empty() {
             Some(CommunityActionConfig {
@@ -341,10 +341,7 @@ pub(super) fn policy_info_to_proto(info: PolicyInfoResponse) -> PolicyInfo {
             let actions = Some(ProtoActionsConfig {
                 accept: s.actions.accept,
                 reject: s.actions.reject,
-                local_pref: s.actions.local_pref.map(|lp| match lp {
-                    LocalPrefActionConfig::Set(v) => v,
-                    LocalPrefActionConfig::Force { value, .. } => value,
-                }),
+                local_pref: s.actions.local_pref,
                 med: s.actions.med.and_then(|m| match m {
                     MedActionConfig::Set(v) => Some(v),
                     MedActionConfig::Remove { .. } => None,

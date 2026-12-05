@@ -24,8 +24,8 @@ use crate::rpki::vrp::rpki_validation_to_config;
 use crate::rpki::vrp::RpkiValidation;
 use conf::bgp::{
     ActionsConfig, CommunityActionConfig, ConditionsConfig, ExtCommunityActionConfig,
-    LargeCommunityActionConfig, LocalPrefActionConfig, MatchOptionConfig, MatchSetRefConfig,
-    MedActionConfig, StatementConfig,
+    LargeCommunityActionConfig, MatchOptionConfig, MatchSetRefConfig, MedActionConfig,
+    StatementConfig,
 };
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -250,15 +250,8 @@ impl Statement {
                 Action::Reject => {
                     actions.reject = Some(true);
                 }
-                Action::SetLocalPref { value, force } => {
-                    actions.local_pref = Some(if *force {
-                        LocalPrefActionConfig::Force {
-                            value: *value,
-                            force: true,
-                        }
-                    } else {
-                        LocalPrefActionConfig::Set(*value)
-                    });
+                Action::SetLocalPref(value) => {
+                    actions.local_pref = Some(*value);
                 }
                 Action::SetMed(value) => {
                     actions.med = value
@@ -409,7 +402,7 @@ impl Default for Statement {
 pub enum Action {
     Accept,
     Reject,
-    SetLocalPref { value: u32, force: bool },
+    SetLocalPref(u32),
     SetMed(Option<u32>),
     SetCommunity(CommunityOp),
     SetExtCommunity(ExtCommunityOp),
@@ -422,10 +415,8 @@ impl Action {
         match self {
             Action::Accept => true,
             Action::Reject => false,
-            Action::SetLocalPref { value, force } => {
-                if *force || path.local_pref().is_none() {
-                    path.attrs_mut().local_pref = Some(*value);
-                }
+            Action::SetLocalPref(value) => {
+                path.attrs_mut().local_pref = Some(*value);
                 true
             }
             Action::SetMed(value) => {
@@ -906,21 +897,8 @@ fn add_conditions(
 /// Add actions to a statement
 fn add_actions(mut stmt: Statement, actions: &ActionsConfig) -> Result<Statement, String> {
     // Local preference
-    if let Some(ref lp_action) = actions.local_pref {
-        match lp_action {
-            LocalPrefActionConfig::Set(val) => {
-                stmt = stmt.then(Action::SetLocalPref {
-                    value: *val,
-                    force: false,
-                });
-            }
-            LocalPrefActionConfig::Force { value, force } => {
-                stmt = stmt.then(Action::SetLocalPref {
-                    value: *value,
-                    force: *force,
-                });
-            }
-        }
+    if let Some(value) = actions.local_pref {
+        stmt = stmt.then(Action::SetLocalPref(value));
     }
 
     // MED
@@ -1097,14 +1075,13 @@ mod tests {
 
     #[test]
     fn test_statement_no_conditions() {
-        let statement = Statement::new().then(Action::SetLocalPref {
-            value: 100,
-            force: false,
-        });
+        let statement = Statement::new().then(Action::SetLocalPref(100));
         let mut path = create_path(RouteSource::Ebgp {
             peer_ip: test_ip(1),
             bgp_id: std::net::Ipv4Addr::new(1, 1, 1, 1),
         });
+        // Overwrites a LOCAL_PREF the route already has
+        path.attrs_mut().local_pref = Some(50);
         assert_eq!(statement.apply(&test_prefix_key(), &mut path), Some(true));
         assert_eq!(path.local_pref(), Some(100));
     }
@@ -1116,13 +1093,9 @@ mod tests {
             address: Ipv4Addr::new(192, 168, 1, 0),
             prefix_length: 24,
         });
-        let statement =
-            Statement::new()
-                .when(Condition::Prefix(prefix))
-                .then(Action::SetLocalPref {
-                    value: 200,
-                    force: false,
-                });
+        let statement = Statement::new()
+            .when(Condition::Prefix(prefix))
+            .then(Action::SetLocalPref(200));
         let mut path = create_path(RouteSource::Ebgp {
             peer_ip: test_ip(1),
             bgp_id: std::net::Ipv4Addr::new(1, 1, 1, 1),
@@ -1146,10 +1119,7 @@ mod tests {
         let statement = Statement::new()
             .when(Condition::Prefix(prefix))
             .when(Condition::Neighbor(test_ip(1)))
-            .then(Action::SetLocalPref {
-                value: 200,
-                force: false,
-            });
+            .then(Action::SetLocalPref(200));
 
         let mut path1 = create_path(RouteSource::Ebgp {
             peer_ip: test_ip(1),
@@ -1169,10 +1139,7 @@ mod tests {
     #[test]
     fn test_statement_multiple_actions() {
         let statement = Statement::new()
-            .then(Action::SetLocalPref {
-                value: 200,
-                force: false,
-            })
+            .then(Action::SetLocalPref(200))
             .then(Action::SetMed(None));
         let mut path = create_path(RouteSource::Ebgp {
             peer_ip: test_ip(1),
@@ -1225,15 +1192,9 @@ mod tests {
             .with(
                 Statement::new()
                     .when(Condition::Prefix(prefix))
-                    .then(Action::SetLocalPref {
-                        value: 200,
-                        force: false,
-                    }),
+                    .then(Action::SetLocalPref(200)),
             )
-            .with(Statement::new().then(Action::SetLocalPref {
-                value: 100,
-                force: false,
-            }));
+            .with(Statement::new().then(Action::SetLocalPref(100)));
 
         let mut path1 = create_path(RouteSource::Ebgp {
             peer_ip: test_ip(1),
@@ -1283,7 +1244,7 @@ mod tests {
                         ..Default::default()
                     },
                     actions: ActionsConfig {
-                        local_pref: Some(LocalPrefActionConfig::Set(200)),
+                        local_pref: Some(200),
                         accept: Some(true),
                         ..Default::default()
                     },
@@ -1310,10 +1271,7 @@ mod tests {
             .with(
                 Statement::new()
                     .when(Condition::Prefix("10.0.0.0/8".parse().unwrap()))
-                    .then(Action::SetLocalPref {
-                        value: 200,
-                        force: false,
-                    })
+                    .then(Action::SetLocalPref(200))
                     .then(Action::Accept),
             )
             .with(
