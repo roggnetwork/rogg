@@ -19,9 +19,7 @@ use crate::bgp::msg_keepalive::KeepaliveMessage;
 use crate::bgp::msg_notification::{BgpError, NotificationMessage, OpenMessageError};
 use crate::bgp::msg_open::OpenMessage;
 use crate::bgp::msg_open_types::LlgrEntry;
-use crate::bgp::msg_open_types::{
-    AddPathCapability, AddPathMode, BgpCapabiltyCode, Capability, OptionalParam,
-};
+use crate::bgp::msg_open_types::{AddPathMode, BgpCapabiltyCode, Capability, OptionalParam};
 use crate::bgp::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::msg_update_types::MAX_2BYTE_ASN;
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
@@ -29,7 +27,6 @@ use crate::log::{debug, info, warn};
 use crate::metrics;
 use crate::server::ops::ServerOp;
 use conf::bgp::LlgrConfig;
-use std::collections::HashSet;
 use std::io;
 use std::net::Ipv4Addr;
 use telemetry::{metric, Unit};
@@ -51,12 +48,6 @@ fn llgr_to_entries(config: &LlgrConfig) -> Vec<LlgrEntry> {
             stale_time,
         })
         .collect()
-}
-
-/// Negotiate multiprotocol capabilities (intersection of local and peer)
-fn negotiate_multiprotocol(local: &[AfiSafi], peer: &HashSet<AfiSafi>) -> HashSet<AfiSafi> {
-    let local_set: HashSet<_> = local.iter().copied().collect();
-    local_set.intersection(peer).copied().collect()
 }
 
 /// AFI/SAFIs to advertise in our OPEN. Configured families if any are
@@ -282,6 +273,13 @@ impl Peer {
     ) -> Result<(), io::Error> {
         let peer_asn = params.peer_asn;
         let peer_capabilities = &params.peer_capabilities;
+        // RFC 5492: a capability is used only if both sides advertised it.
+        // What we advertised is our sent OPEN, which has none after a bare OPEN.
+        let local_capabilities = self
+            .sent_open
+            .as_ref()
+            .map(extract_capabilities)
+            .unwrap_or_default();
 
         self.validate_peer_bgp_id(params).await?;
 
@@ -318,16 +316,15 @@ impl Peer {
         });
 
         // Negotiate multiprotocol capabilities (intersection of local and peer)
-        let local_afi_safis = advertised_afi_safis(&self.config);
-        let negotiated_afi_safis =
-            negotiate_multiprotocol(&local_afi_safis, &peer_capabilities.multiprotocol);
+        let negotiated = PeerCapabilities::negotiate(&local_capabilities, peer_capabilities);
 
         // RFC 5492 Section 5: reject if peer advertised multiprotocol but
         // none overlap with ours. Skip the check when peer sent no multiprotocol
         // caps — base BGP-4 (RFC 4271) carries IPv4 Unicast without capabilities.
-        if negotiated_afi_safis.is_empty() && !peer_capabilities.multiprotocol.is_empty() {
+        if negotiated.multiprotocol.is_empty() && !peer_capabilities.multiprotocol.is_empty() {
             warn!(peer_ip = %self.addr, "no common AFI/SAFI with peer");
-            let data: Vec<u8> = local_afi_safis
+            let data: Vec<u8> = local_capabilities
+                .afi_safis()
                 .iter()
                 .flat_map(|afi_safi| Capability::new_multiprotocol(afi_safi).to_bytes())
                 .collect();
@@ -341,25 +338,7 @@ impl Peer {
                 "no common AFI/SAFI",
             ));
         }
-
-        // Negotiate Four-Octet ASN capability (RFC 6793)
-        // Both must advertise for it to be negotiated
-        let negotiated_four_octet_asn = peer_capabilities.four_octet_asn;
-
-        // Negotiate ADD-PATH capability (RFC 7911)
-        // Send is negotiated when local advertised send AND peer advertised receive
-        // Receive is negotiated when local advertised receive AND peer advertised send
-        let negotiated_add_path = self.negotiate_add_path(peer_capabilities);
-
-        self.capabilities = PeerCapabilities {
-            multiprotocol: negotiated_afi_safis,
-            route_refresh: peer_capabilities.route_refresh,
-            enhanced_route_refresh: peer_capabilities.enhanced_route_refresh,
-            four_octet_asn: negotiated_four_octet_asn,
-            graceful_restart: peer_capabilities.graceful_restart.clone(),
-            add_path: negotiated_add_path,
-            llgr: peer_capabilities.llgr.clone(),
-        };
+        self.capabilities = negotiated;
 
         // RFC 4724: Update FSM with GR status
         // GR is active if peer advertised it (received, not what we sent)
@@ -369,7 +348,7 @@ impl Peer {
         // RFC 6793 Section 4.2.1: Peering between NEW and OLD speakers is only
         // possible if the NEW speaker has a two-octet AS number
         let local_asn = self.local_config.asn;
-        if local_asn > MAX_2BYTE_ASN && negotiated_four_octet_asn.is_none() {
+        if local_asn > MAX_2BYTE_ASN && self.capabilities.four_octet_asn.is_none() {
             // We have a large ASN but peer doesn't support 4-byte ASNs
             // This violates RFC 6793 - the session cannot function correctly
             warn!(local_asn = local_asn,
@@ -680,38 +659,6 @@ impl Peer {
                 // RFC 7313 Section 5: unknown subtypes silently ignored
                 debug!(peer_ip = %self.addr, subtype = val, "ignoring ROUTE_REFRESH with unknown subtype");
             }
-        }
-    }
-
-    /// Negotiate ADD-PATH capability (RFC 7911)
-    /// Local send is negotiated when local config has send enabled AND peer advertised receive.
-    /// Local receive is negotiated when local config has receive enabled AND peer advertised send.
-    fn negotiate_add_path(&self, peer_caps: &PeerCapabilities) -> Option<AddPathCapability> {
-        let local_send = !matches!(self.config.add_path_send, AddPathSend::Disabled);
-        let local_receive = self.config.add_path_receive;
-
-        let peer_add_path = peer_caps.add_path.as_ref()?;
-
-        if !local_send && !local_receive {
-            return None;
-        }
-
-        let mut entries = Vec::new();
-        for (afi_safi, peer_mode) in &peer_add_path.entries {
-            let can_send = local_send && peer_mode.can_receive();
-            let can_recv = local_receive && peer_mode.can_send();
-
-            let mode = AddPathMode::from_flags(can_send, can_recv);
-
-            if let Some(mode) = mode {
-                entries.push((*afi_safi, mode));
-            }
-        }
-
-        if entries.is_empty() {
-            None
-        } else {
-            Some(AddPathCapability { entries })
         }
     }
 
