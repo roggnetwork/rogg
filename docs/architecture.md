@@ -67,7 +67,9 @@ Server                              Peer task
 
 The peer task batches received routes (`pending_routes`) and sends them to
 the server in one `PeerUpdate`. One batch can hold routes from several
-UPDATE messages.
+UPDATE messages, so `handle_peer_update` validates each attribute set
+(`Arc<PathAttrs>`, one per UPDATE) separately (`withdraw_invalid_routes`),
+not the batch as a whole.
 
 ## FSM
 
