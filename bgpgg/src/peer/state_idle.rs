@@ -56,6 +56,13 @@ impl Peer {
                             self.try_process_event(&FsmEvent::AutomaticStartPassive).await;
                             return false;
                         }
+                        Some(PeerOp::ManualStop) => {
+                            debug!(peer_ip = %self.addr, "ManualStop received");
+                            // Re-enter Idle without the IdleHoldTimer
+                            self.manually_stopped = true;
+                            self.fsm.reset_connect_retry_counter();
+                            return false;
+                        }
                         Some(PeerOp::Shutdown(_)) => return true,
                         Some(PeerOp::GetStatistics(response)) => {
                             let _ = response.send(self.statistics.clone());
@@ -102,6 +109,13 @@ impl Peer {
                         Some(PeerOp::AutomaticStart) => {
                             debug!(peer_ip = %self.addr, "AutomaticStart received");
                             self.try_process_event(&FsmEvent::AutomaticStart).await;
+                            return false;
+                        }
+                        Some(PeerOp::ManualStop) => {
+                            debug!(peer_ip = %self.addr, "ManualStop received");
+                            // Re-enter Idle without the IdleHoldTimer
+                            self.manually_stopped = true;
+                            self.fsm.reset_connect_retry_counter();
                             return false;
                         }
                         Some(PeerOp::Shutdown(_)) => return true,
