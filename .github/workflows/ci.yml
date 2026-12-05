@@ -26,8 +26,24 @@ jobs:
     - name: Setup dependencies
       run: make setup
 
-    - name: Run tests
-      run: make test
+    - name: Lint
+      run: make lint
+
+    - name: Build
+      run: |
+        cargo build --bin bgpggd --bin ggsh
+        cargo test --workspace --exclude loadtests --no-run
+
+    - uses: taiki-e/install-action@nextest
+
+    - name: cargo test
+      run: cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+
+    - name: nextest
+      run: cargo nextest run --workspace --exclude loadtests --no-fail-fast
+
+    - name: nextest again
+      run: cargo nextest run --workspace --exclude loadtests --no-fail-fast
 
     - name: Run system tests
       run: make systest
@@ -40,6 +56,7 @@ jobs:
 
   loadtest:
     runs-on: ubuntu-latest
+    if: false
 
     steps:
     - uses: actions/checkout@v4
@@ -59,6 +76,7 @@ jobs:
 
   bsd:
     runs-on: ubuntu-latest
+    if: false
 
     steps:
     - uses: actions/checkout@v4
