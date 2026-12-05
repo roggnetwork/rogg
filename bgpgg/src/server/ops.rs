@@ -353,7 +353,7 @@ impl BgpServer {
         } else if was_established {
             // Only propagate withdrawals if the disconnected connection was Established
             let delta = self.loc_rib.remove_routes_from_peer(peer_ip);
-            self.propagate_routes(delta, Some(peer_ip)).await;
+            self.propagate_routes(delta).await;
         }
 
         // BMP: Peer Down notification (only if a PeerUp was emitted and no
@@ -516,7 +516,7 @@ impl BgpServer {
                 );
             }
         }
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
     }
 
     /// Cancel LLGR timer (if any) and sweep remaining stale routes for this AFI/SAFI.
@@ -526,14 +526,14 @@ impl BgpServer {
         }
 
         let delta = self.loc_rib.remove_peer_routes_stale(peer_ip, &[afi_safi]);
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
     }
 
     /// Sweep stale routes on reconnect (GR + LLGR) and propagate.
     async fn sweep_stale(&mut self, peer_ip: IpAddr, capabilities: &PeerCapabilities) {
         let mut delta = self.sweep_gr_stale(peer_ip, capabilities);
         delta.extend(self.sweep_llgr_stale(peer_ip, capabilities));
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
     }
 
     /// RFC 4724 Section 4.2: Sweep stale routes where F-bit=0,
@@ -598,7 +598,7 @@ impl BgpServer {
 
         // Remove routes from loc-rib and propagate withdrawals
         let delta = self.loc_rib.remove_routes_from_peer(peer_ip);
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
 
         // BMP PeerDown
         if let Some((peer_as, peer_bgp_id, use_4byte_asn)) = bmp_info {
@@ -697,14 +697,14 @@ impl BgpServer {
         } else {
             info!(%peer_ip, ?afi, ?safi, "EoRR: no stale routes to purge (RFC 7313)");
         }
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
     }
 
     /// RFC 7313: Stale TTL expired without receiving EoRR. Sweep remaining stale routes.
     async fn handle_enhanced_rr_stale_expired(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) {
         info!(%peer_ip, %afi_safi, "enhanced RR stale TTL expired (RFC 7313)");
         let delta = self.loc_rib.remove_peer_routes_stale(peer_ip, &[afi_safi]);
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
     }
 
     /// Process a peer UPDATE on the server: store in adj-rib-in, validate,
@@ -832,7 +832,7 @@ impl BgpServer {
 
         info!(%peer_ip, "UPDATE processing complete");
 
-        self.propagate_routes(delta, Some(peer_ip)).await;
+        self.propagate_routes(delta).await;
 
         // BMP route monitoring (uses validated routes, not pre-validation snapshot)
         if let (Some(asn), Some(bgp_id)) = (bmp_peer_asn, bmp_peer_bgp_id) {
@@ -866,7 +866,7 @@ impl BgpServer {
 
         let delta = self.reevaluate_routes(self.affected_routes(&affected));
         if delta.has_changes() {
-            self.propagate_routes(delta, None).await;
+            self.propagate_routes(delta).await;
         }
     }
 

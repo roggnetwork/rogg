@@ -27,7 +27,6 @@ use crate::bgp::msg_update_types::{
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::log::{error, info, warn};
 use crate::net::IpNetwork;
-use crate::peer::BgpState;
 use crate::peer::PeerCapabilities;
 use crate::peer::PeerOp;
 use crate::policy::{AfiSafiPolicies, PolicyResult};
@@ -166,23 +165,6 @@ fn should_filter_by_community(communities: &[u32], local_asn: u32, peer_asn: u32
     let is_ebgp = local_asn != peer_asn;
 
     is_ebgp && (communities.contains(&NO_EXPORT) || communities.contains(&NO_EXPORT_SUBCONFED))
-}
-
-/// Check if we should propagate routes to this peer
-pub fn should_propagate_to_peer(
-    peer_addr: IpAddr,
-    peer_state: BgpState,
-    originating_peer: Option<IpAddr>,
-) -> bool {
-    // Skip the peer that sent us the original update (if any)
-    if let Some(orig_peer) = originating_peer {
-        if peer_addr == orig_peer {
-            return false;
-        }
-    }
-
-    // Only send to established peers
-    peer_state == BgpState::Established
 }
 
 /// Build AS path for export to a peer
@@ -940,37 +922,6 @@ mod tests {
             capabilities,
             send_rpki_community,
         }
-    }
-
-    #[test]
-    fn test_should_propagate_to_peer() {
-        // Should propagate to established peer when no originating peer
-        assert!(should_propagate_to_peer(
-            test_ip(2),
-            BgpState::Established,
-            None
-        ));
-
-        // Should propagate to established peer when different from originating peer
-        assert!(should_propagate_to_peer(
-            test_ip(2),
-            BgpState::Established,
-            Some(test_ip(1))
-        ));
-
-        // Should NOT propagate to same peer that sent the route
-        assert!(!should_propagate_to_peer(
-            test_ip(2),
-            BgpState::Established,
-            Some(test_ip(2))
-        ));
-
-        // Should NOT propagate to non-established peer
-        assert!(!should_propagate_to_peer(
-            test_ip(3),
-            BgpState::Connect,
-            Some(test_ip(1))
-        ));
     }
 
     #[test]

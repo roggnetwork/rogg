@@ -869,7 +869,7 @@ impl BgpServer {
 
         match self.loc_rib.add_local_route(key, attrs) {
             Ok(delta) => {
-                self.propagate_routes(delta, None).await;
+                self.propagate_routes(delta).await;
                 let _ = response.send(Ok(()));
             }
             Err(err) => {
@@ -886,7 +886,7 @@ impl BgpServer {
         info!(?key, "removing route via request");
 
         let delta = self.loc_rib.remove_local_route(&key);
-        self.propagate_routes(delta, None).await;
+        self.propagate_routes(delta).await;
 
         let _ = response.send(Ok(()));
     }

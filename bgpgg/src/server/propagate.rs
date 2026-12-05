@@ -17,9 +17,7 @@ use crate::bgp::msg::{AddPathMask, MessageFormat};
 use crate::bgp::msg_update::UpdateMessage;
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::log::{info, warn};
-use crate::peer::outgoing::{
-    batch_announcements, propagate_routes_to_peer, should_propagate_to_peer, PeerExportContext,
-};
+use crate::peer::outgoing::{batch_announcements, propagate_routes_to_peer, PeerExportContext};
 use crate::rib::rib_loc::RouteDelta;
 use crate::rib::{split_withdrawals, RouteKey, RoutePath, Withdrawal};
 use conf::bgp::PeerConfig;
@@ -36,19 +34,17 @@ impl BgpServer {
         }
     }
 
-    /// Propagate route changes to all established peers (except the originating peer)
-    /// If originating_peer is None, propagates to all peers (used for locally originated routes)
+    /// Propagate route changes to all established peers.
+    ///
+    /// This includes the peer whose UPDATE caused the change: it may need a withdraw
+    /// or a replacement path. Split horizon is applied per path on export.
     ///
     /// Loops per-AFI/SAFI so ADD-PATH is checked per address family, not globally.
     ///
     /// RFC 4456 Route Reflector filtering is handled by compute_export_path based on:
     /// - path.source.is_rr_client(): whether source peer was an RR client
     /// - rr_client: whether peer is an RR client
-    pub(crate) async fn propagate_routes(
-        &mut self,
-        delta: RouteDelta,
-        originating_peer: Option<IpAddr>,
-    ) {
+    pub(crate) async fn propagate_routes(&mut self, delta: RouteDelta) {
         if !delta.has_changes() {
             return;
         }
@@ -71,10 +67,6 @@ impl BgpServer {
             let Some(conn) = entry.established_conn() else {
                 continue;
             };
-
-            if !should_propagate_to_peer(*peer_addr, conn.state, originating_peer) {
-                continue;
-            }
 
             let peer_tx = entry.peer_tx.clone();
             let Some(capabilities) = conn.capabilities.clone() else {

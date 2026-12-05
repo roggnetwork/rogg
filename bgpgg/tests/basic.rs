@@ -1380,3 +1380,60 @@ async fn test_large_withdrawal_is_split() {
     }
     assert_eq!(withdrawn, prefixes.len());
 }
+
+// The peer whose UPDATE changes the best path must also get the resulting
+// withdrawal or replacement.
+#[tokio::test]
+async fn test_best_path_change_updates_originating_peer() {
+    let (hub, [spoke1, spoke2]) =
+        setup_hub_spoke_servers(65000, [65001, 65002], PeerConfig::default()).await;
+    apply_permit_all_routes(&hub, &spoke1).await;
+    apply_permit_all_routes(&hub, &spoke2).await;
+    let prefix = "10.0.0.0/24";
+    let route = |as_path| {
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: prefix.to_string(),
+            next_hop: "192.168.1.1".to_string(),
+            as_path,
+            ..Default::default()
+        }))
+    };
+    // Longer AS_PATH, so spoke2's path is preferred by the hub.
+    announce_route(&spoke1, route(vec![as_sequence(vec![65100])])).await;
+    poll_until(
+        || has_adj_out_route(&hub, &spoke2, prefix),
+        "hub did not advertise spoke1's path to spoke2",
+    )
+    .await;
+
+    // spoke2 takes over the best path: the hub withdraws what it sent spoke2.
+    announce_route(&spoke2, route(vec![])).await;
+    poll_until(
+        || async { !has_adj_out_route(&hub, &spoke2, prefix).await },
+        "hub did not withdraw the old path from spoke2",
+    )
+    .await;
+
+    // spoke2 withdraws: the hub sends it spoke1's path again.
+    spoke2
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::Prefix(prefix.to_string())),
+        })
+        .await
+        .expect("Failed to withdraw route");
+    poll_rib(&[(
+        &spoke2,
+        vec![expected_route(
+            prefix,
+            PathParams {
+                as_path: vec![as_sequence(vec![65000, 65001, 65100])],
+                next_hop: hub.address.to_string(),
+                peer_address: hub.address.to_string(),
+                local_pref: Some(100),
+                ..PathParams::from_peer(&hub)
+            },
+        )],
+    )])
+    .await;
+}
