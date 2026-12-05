@@ -189,7 +189,6 @@ pub fn build_export_as_path(path: &Path, ctx: &PeerExportContext) -> Vec<AsPathS
             // eBGP: AS_PATH = [local_asn]
             vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 1,
                 asn_list: vec![ctx.local_asn],
             }]
         } else {
@@ -216,7 +215,6 @@ fn prepend_local_asn(as_path: &[AsPathSegment], local_asn: u32) -> Vec<AsPathSeg
             new_asn_list.extend_from_slice(&first.asn_list);
             new_segments.push(AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: new_asn_list.len() as u8,
                 asn_list: new_asn_list,
             });
             new_segments.extend_from_slice(&as_path[1..]);
@@ -224,7 +222,6 @@ fn prepend_local_asn(as_path: &[AsPathSegment], local_asn: u32) -> Vec<AsPathSeg
             // First segment is AS_SET, create new AS_SEQUENCE segment
             new_segments.push(AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 1,
                 asn_list: vec![local_asn],
             });
             new_segments.extend_from_slice(as_path);
@@ -233,7 +230,6 @@ fn prepend_local_asn(as_path: &[AsPathSegment], local_asn: u32) -> Vec<AsPathSeg
         // Empty AS_PATH, create new AS_SEQUENCE
         new_segments.push(AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 1,
             asn_list: vec![local_asn],
         });
     }
@@ -853,7 +849,6 @@ mod tests {
     fn as_seq(asns: Vec<u32>) -> AsPathSegment {
         AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: asns.len() as u8,
             asn_list: asns,
         }
     }
@@ -959,7 +954,6 @@ mod tests {
                 name: "learned route to eBGP: prepend local ASN",
                 path_as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 }],
                 path_source: RouteSource::Ebgp {
@@ -975,7 +969,6 @@ mod tests {
                 name: "learned route to iBGP: preserve AS_PATH",
                 path_as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65003],
                 }],
                 path_source: RouteSource::Ibgp {
@@ -992,7 +985,6 @@ mod tests {
                 name: "RS client: preserve AS_PATH (no prepending)",
                 path_as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 }],
                 path_source: RouteSource::Ebgp {
@@ -1049,7 +1041,6 @@ mod tests {
             RouteSource::Local,
             vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 1,
                 asn_list: vec![65000],
             }],
             NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)),
@@ -1059,7 +1050,6 @@ mod tests {
             RouteSource::Local,
             vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 1,
                 asn_list: vec![65000],
             }],
             NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 2)),
@@ -1123,12 +1113,10 @@ mod tests {
             vec![
                 AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 },
                 AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 3,
                     asn_list: vec![65003, 65004, 65005],
                 },
             ],
@@ -1156,12 +1144,10 @@ mod tests {
             vec![
                 AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 },
                 AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65003],
                 },
             ],
@@ -1191,12 +1177,10 @@ mod tests {
             vec![
                 AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 },
                 AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 3,
                     asn_list: vec![65003, 65004, 65005],
                 },
             ],
@@ -1440,7 +1424,6 @@ mod tests {
                 name: "local route with non-empty AS_PATH to eBGP",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65099], // Different from local_asn
                 }],
                 source: RouteSource::Local,
@@ -1454,7 +1437,6 @@ mod tests {
                 name: "route from our AS to iBGP",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 source: RouteSource::Ibgp {
@@ -1471,7 +1453,6 @@ mod tests {
                 name: "route from our AS to eBGP",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 source: RouteSource::Ibgp {
@@ -1489,7 +1470,6 @@ mod tests {
                 name: "route from external AS to iBGP",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65000],
                 }],
                 source: RouteSource::Ibgp {
@@ -1506,7 +1486,6 @@ mod tests {
                 name: "route from external AS to eBGP (must strip MED)",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65000],
                 }],
                 source: RouteSource::Ibgp {
@@ -1524,7 +1503,6 @@ mod tests {
                 name: "AS_SET as first segment to eBGP (must strip MED)",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 2,
                     asn_list: vec![65001, 65003],
                 }],
                 source: RouteSource::Ibgp {
@@ -1541,7 +1519,6 @@ mod tests {
                 name: "AS_SET as first segment to iBGP",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 2,
                     asn_list: vec![65001, 65003],
                 }],
                 source: RouteSource::Ibgp {
@@ -1559,7 +1536,6 @@ mod tests {
                 name: "RS client always preserves MED",
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65000],
                 }],
                 source: RouteSource::Ebgp {
@@ -1632,7 +1608,6 @@ mod tests {
             }
             as_path.push(AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 255,
                 asn_list,
             });
         }

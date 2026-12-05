@@ -388,7 +388,6 @@ impl TryFrom<u8> for Origin {
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub struct AsPathSegment {
     pub segment_type: AsPathSegmentType,
-    pub segment_len: u8,
     pub asn_list: Vec<u32>,
 }
 

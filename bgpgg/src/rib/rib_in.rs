@@ -206,7 +206,6 @@ mod tests {
         let path2 = create_test_path_with(peer_ip, test_bgp_id(), |p| {
             p.attrs_mut().as_path = vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 2,
                 asn_list: vec![300, 400],
             }];
         });
@@ -220,7 +219,6 @@ mod tests {
             routes[0].paths[0].as_path(),
             &vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 2,
                 asn_list: vec![300, 400],
             }]
         );
@@ -335,7 +333,6 @@ mod tests {
             p.remote_path_id = Some(2);
             p.attrs_mut().as_path = vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: 3,
                 asn_list: vec![100, 200, 300],
             }];
         });

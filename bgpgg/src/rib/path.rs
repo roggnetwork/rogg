@@ -432,7 +432,6 @@ mod tests {
                 origin: Origin::IGP,
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 next_hop: NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)),
@@ -514,12 +513,10 @@ mod tests {
         let mut path2 = make_base_path();
         path1.attrs_mut().as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 1,
             asn_list: vec![65001],
         }];
         path2.attrs_mut().as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 2,
             asn_list: vec![65001, 65002],
         }];
 
@@ -533,13 +530,11 @@ mod tests {
         // path1: AS_SET with 3 ASNs (counts as length 1)
         path1.attrs_mut().as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSet,
-            segment_len: 3,
             asn_list: vec![65001, 65002, 65003],
         }];
         // path2: AS_SEQUENCE with 2 ASNs (counts as length 2)
         path2.attrs_mut().as_path = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
-            segment_len: 2,
             asn_list: vec![65001, 65002],
         }];
 
@@ -710,7 +705,6 @@ mod tests {
                 origin: Origin::IGP,
                 as_path: vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 next_hop: NextHopAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1)),
@@ -754,7 +748,6 @@ mod tests {
                 "AS_SEQUENCE with multiple ASNs",
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 }],
                 Some(65001),
@@ -765,12 +758,10 @@ mod tests {
                 vec![
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSet,
-                        segment_len: 2,
                         asn_list: vec![65001, 65002],
                     },
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSequence,
-                        segment_len: 1,
                         asn_list: vec![65003],
                     },
                 ],
@@ -796,7 +787,6 @@ mod tests {
                 },
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 Some(50),
@@ -806,7 +796,6 @@ mod tests {
                 },
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 Some(100),
@@ -820,7 +809,6 @@ mod tests {
                 },
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 Some(100),
@@ -830,7 +818,6 @@ mod tests {
                 },
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65002],
                 }],
                 Some(10),
@@ -857,7 +844,6 @@ mod tests {
                 },
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 Some(10),
@@ -924,7 +910,6 @@ mod tests {
                 "normal AS_SEQUENCE with two ASNs",
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 }],
                 Some(65002),
@@ -933,7 +918,6 @@ mod tests {
                 "single AS in AS_SEQUENCE",
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 Some(65001),
@@ -943,7 +927,6 @@ mod tests {
                 "AS_SET as final segment",
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsSet,
-                    segment_len: 2,
                     asn_list: vec![65001, 65002],
                 }],
                 Some(0),
@@ -952,7 +935,6 @@ mod tests {
                 "AS_CONFED_SEQUENCE as final segment",
                 vec![AsPathSegment {
                     segment_type: AsPathSegmentType::AsConfedSequence,
-                    segment_len: 1,
                     asn_list: vec![65001],
                 }],
                 Some(0),
@@ -962,12 +944,10 @@ mod tests {
                 vec![
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSequence,
-                        segment_len: 1,
                         asn_list: vec![65001],
                     },
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSet,
-                        segment_len: 1,
                         asn_list: vec![65002],
                     },
                 ],
@@ -978,12 +958,10 @@ mod tests {
                 vec![
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSet,
-                        segment_len: 1,
                         asn_list: vec![65001],
                     },
                     AsPathSegment {
                         segment_type: AsPathSegmentType::AsSequence,
-                        segment_len: 2,
                         asn_list: vec![65002, 65003],
                     },
                 ],

@@ -129,7 +129,6 @@ impl PeerRoute {
         } else {
             vec![AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
-                segment_len: self.as_path.len() as u8,
                 asn_list: self.as_path.iter().map(|&asn| asn as u32).collect(),
             }]
         };
