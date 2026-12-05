@@ -75,10 +75,7 @@ impl Peer {
 
             (BgpState::Established, FsmEvent::BgpKeepaliveReceived)
             | (BgpState::Established, FsmEvent::BgpUpdateReceived) => {
-                // RFC 4271: Reset HoldTimer if negotiated HoldTime is non-zero
-                if self.fsm.timers.hold_time.as_secs() > 0 {
-                    self.fsm.timers.reset_hold_timer();
-                }
+                self.fsm.timers.reset_hold_timer();
                 if let Some(established_at) = self.established_at {
                     let stability_threshold = self.fsm.timers.hold_time;
                     if established_at.elapsed() >= stability_threshold
