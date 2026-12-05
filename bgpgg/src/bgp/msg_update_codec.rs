@@ -14,22 +14,20 @@
 
 use super::bgpls_attr::parse_ls_attr;
 use super::bgpls_nlri::{parse_ls_nlri_list, write_ls_nlri_list, RD_LEN};
+use super::byte_reader::{exact, ByteReader, Truncated, WrongLength};
 use super::msg::MessageFormat;
 use super::msg_notification::{BgpError, UpdateMessageError};
-use super::msg_update::{TOTAL_ATTR_LENGTH_SIZE, WITHDRAWN_ROUTES_LENGTH_SIZE};
 use super::msg_update_types::{
     attr_type_code, malformed_attr_action, Aggregator, AsPath, AsPathSegment, AsPathSegmentType,
     AttrType, LargeCommunity, MpReachNlri, MpUnreachNlri, NextHopAddr, Nlri, Origin, PathAttrError,
     PathAttrFlag, PathAttrValue, PathAttribute,
 };
 use super::multiprotocol::{Afi, AfiSafi, Safi};
-use super::utils::{
-    is_valid_unicast_ipv4, parse_nlri_list, parse_nlri_v6_list, read_u32, ParserError,
-};
+use super::utils::{is_valid_unicast_ipv4, parse_nlri_list, parse_nlri_v6_list, ParserError};
 use crate::log::warn;
 use crate::net::IpNetwork;
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv4Addr;
 
 pub(super) fn validate_attribute_flags(
     flags: u8,
@@ -117,31 +115,6 @@ pub(super) fn validate_attribute_length(
     Ok(())
 }
 
-pub(super) fn validate_update_message_lengths(
-    withdrawn_routes_len: usize,
-    total_path_attributes_len: usize,
-    body_length: usize,
-) -> Result<(), ParserError> {
-    // RFC 4271 Section 6.3: If Withdrawn Routes Length + Total Attribute Length + 23
-    // exceeds the message Length, then Error Subcode MUST be set to Malformed Attribute List.
-    // Since we work with body (message_length - 19), check becomes:
-    // withdrawn_routes_len + total_path_attributes_len + 4 > body_length
-    let length_fields_size = WITHDRAWN_ROUTES_LENGTH_SIZE + TOTAL_ATTR_LENGTH_SIZE;
-    let claimed_size = withdrawn_routes_len + total_path_attributes_len + length_fields_size;
-
-    if claimed_size > body_length {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList),
-            data: Vec::new(),
-        });
-    }
-
-    Ok(())
-}
-
-/// RFC 7606: Missing well-known mandatory attributes -> treat-as-withdraw.
-/// Returns true if all mandatory attributes are present (valid).
-/// Only call this when the UPDATE contains NLRI (RFC 4271 Section 5).
 pub(super) fn validate_well_known_mandatory_attributes(path_attributes: &[PathAttribute]) -> bool {
     let has_origin = path_attributes
         .iter()
@@ -196,8 +169,9 @@ pub(super) fn format_bytes_hex(bytes: &[u8]) -> String {
             .collect::<Vec<_>>()
             .join(" ")
     } else {
-        let truncated: String = bytes[..MAX_BYTES]
+        let truncated: String = bytes
             .iter()
+            .take(MAX_BYTES)
             .map(|byte| format!("{:02x}", byte))
             .collect::<Vec<_>>()
             .join(" ");
@@ -212,13 +186,24 @@ fn optional_attribute_error(attr_bytes: &[u8]) -> ParserError {
     }
 }
 
-fn validate_mp_reach_buffer(
+fn attribute_length_error() -> ParserError {
+    ParserError::BgpError {
+        error: BgpError::UpdateMessageError(UpdateMessageError::AttributeLengthError),
+        data: Vec::new(),
+    }
+}
+
+fn invalid_next_hop() -> ParserError {
+    ParserError::BgpError {
+        error: BgpError::UpdateMessageError(UpdateMessageError::InvalidNextHopAttribute),
+        data: Vec::new(),
+    }
+}
+
+fn validate_mp_next_hop_len(
     afi: &Afi,
     safi: &Safi,
     next_hop_len: usize,
-    bytes: &[u8],
-    header_size: usize,
-    reserved_size: usize,
 ) -> Result<(), ParserError> {
     // Validate next hop length based on AFI/SAFI.
     // IPv4=4, IPv6=16 or 32 (global or global+link-local per RFC 2545).
@@ -238,87 +223,64 @@ fn validate_mp_reach_buffer(
         _ => false,
     };
     if !valid {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::AttributeLengthError),
-            data: Vec::new(),
-        });
+        return Err(attribute_length_error());
     }
-
-    let min_total_size = header_size + next_hop_len + reserved_size;
-    if bytes.len() < min_total_size {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::AttributeLengthError),
-            data: Vec::new(),
-        });
-    }
-
     Ok(())
 }
 
-fn parse_mp_next_hop(
-    bytes: &[u8],
-    offset: usize,
-    afi: Afi,
-    next_hop_len: usize,
-) -> Result<NextHopAddr, ParserError> {
+/// Parse an MP_REACH_NLRI next hop. Its length is already validated.
+fn parse_mp_next_hop(next_hop: &[u8], afi: Afi) -> Result<NextHopAddr, ParserError> {
     match afi {
         Afi::Ipv4 => {
-            let addr = parse_ipv4_addr(bytes, offset);
+            let addr = exact::<4>(next_hop)
+                .map(Ipv4Addr::from)
+                .map_err(|_| invalid_next_hop())?;
             if !is_valid_unicast_ipv4(u32::from(addr)) {
-                return Err(ParserError::BgpError {
-                    error: BgpError::UpdateMessageError(
-                        UpdateMessageError::InvalidNextHopAttribute,
-                    ),
-                    data: Vec::new(),
-                });
+                return Err(invalid_next_hop());
             }
             Ok(NextHopAddr::Ipv4(addr))
         }
-        Afi::Ipv6 => Ok(parse_ipv6_next_hop(bytes, offset, next_hop_len)),
+        Afi::Ipv6 => parse_ipv6_next_hop(next_hop),
         // RFC 9552 Section 5.5: BGP-LS next-hop has no forwarding semantic,
         // so skip unicast validation (e.g. 0.0.0.0 is valid).
         // VPN (SAFI 72) prepends 8-byte all-zero RD: skip it to reach the address.
-        Afi::LinkState => match next_hop_len {
-            4 => Ok(parse_ipv4_next_hop(bytes, offset)),
-            n if n == RD_LEN + 4 => Ok(parse_ipv4_next_hop(bytes, offset + RD_LEN)),
-            16 | 32 => Ok(parse_ipv6_next_hop(bytes, offset, next_hop_len)),
-            n if n == RD_LEN + 16 => Ok(parse_ipv6_next_hop(bytes, offset + RD_LEN, 16)),
-            _ => Err(ParserError::BgpError {
-                error: BgpError::UpdateMessageError(UpdateMessageError::InvalidNextHopAttribute),
-                data: Vec::new(),
-            }),
-        },
+        Afi::LinkState => {
+            let addr = match next_hop.len() {
+                n if n == RD_LEN + 4 || n == RD_LEN + 16 => next_hop
+                    .split_at_checked(RD_LEN)
+                    .map_or(next_hop, |(_rd, addr)| addr),
+                _ => next_hop,
+            };
+            match addr.len() {
+                4 => exact::<4>(addr)
+                    .map(|octets| NextHopAddr::Ipv4(octets.into()))
+                    .map_err(|_| invalid_next_hop()),
+                _ => parse_ipv6_next_hop(addr),
+            }
+        }
     }
 }
 
-fn parse_ipv4_addr(bytes: &[u8], offset: usize) -> Ipv4Addr {
-    let mut octets = [0u8; 4];
-    octets.copy_from_slice(&bytes[offset..offset + 4]);
-    Ipv4Addr::from(octets)
-}
-
-fn parse_ipv4_next_hop(bytes: &[u8], offset: usize) -> NextHopAddr {
-    NextHopAddr::Ipv4(parse_ipv4_addr(bytes, offset))
-}
-
-fn parse_ipv6_next_hop(bytes: &[u8], offset: usize, len: usize) -> NextHopAddr {
-    let mut global = [0u8; 16];
-    global.copy_from_slice(&bytes[offset..offset + 16]);
-    if len == 32 {
-        // RFC 2545: 32-byte form carries global + link-local
-        let mut link_local = [0u8; 16];
-        link_local.copy_from_slice(&bytes[offset + 16..offset + 32]);
-        NextHopAddr::Ipv6WithLinkLocal(Ipv6Addr::from(global), Ipv6Addr::from(link_local))
-    } else {
-        NextHopAddr::Ipv6(Ipv6Addr::from(global))
+/// IPv6 next hop: 16-byte global, or 32-byte global + link-local (RFC 2545).
+fn parse_ipv6_next_hop(bytes: &[u8]) -> Result<NextHopAddr, ParserError> {
+    if bytes.len() == 16 {
+        let global = exact::<16>(bytes).map_err(|_| invalid_next_hop())?;
+        return Ok(NextHopAddr::Ipv6(global.into()));
     }
+    let (global, link_local) = bytes.split_at_checked(16).ok_or_else(invalid_next_hop)?;
+    let (Ok(global), Ok(link_local)) = (exact::<16>(global), exact::<16>(link_local)) else {
+        return Err(invalid_next_hop());
+    };
+    Ok(NextHopAddr::Ipv6WithLinkLocal(
+        global.into(),
+        link_local.into(),
+    ))
 }
 
 pub(super) fn parse_attr_type(
-    bytes: &[u8],
+    attr_bytes: &[u8],
     flags: &PathAttrFlag,
     attr_type_code: u8,
-    attr_len: u16,
 ) -> Result<Option<AttrType>, ParserError> {
     match AttrType::try_from(attr_type_code) {
         Ok(attr_type) => Ok(Some(attr_type)),
@@ -326,15 +288,11 @@ pub(super) fn parse_attr_type(
             // Unrecognized well-known attribute (OPTIONAL=0)
             // RFC 4271 Section 6.3: return error with full attribute data
             if flags.0 & PathAttrFlag::OPTIONAL == 0 {
-                let header_len = flags.header_len();
-                let total_attr_len = header_len + attr_len as usize;
-                let attr_data = bytes[..total_attr_len.min(bytes.len())].to_vec();
-
                 Err(ParserError::BgpError {
                     error: BgpError::UpdateMessageError(
                         UpdateMessageError::UnrecognizedWellKnownAttribute,
                     ),
-                    data: attr_data,
+                    data: attr_bytes.to_vec(),
                 })
             } else {
                 // RFC 4271 Section 6.3: optional attributes (transitive or non-transitive)
@@ -356,64 +314,44 @@ pub(super) fn read_attr_as_path(bytes: &[u8], use_4byte_asn: bool) -> Result<AsP
     try_read_as_path(bytes, asn_size)
 }
 
+fn malformed_as_path() -> ParserError {
+    ParserError::BgpError {
+        error: BgpError::UpdateMessageError(UpdateMessageError::MalformedASPath),
+        data: Vec::new(),
+    }
+}
+
 fn try_read_as_path(bytes: &[u8], asn_size: usize) -> Result<AsPath, ParserError> {
+    let mut reader = ByteReader::new(bytes);
     let mut segments = vec![];
-    let mut cursor = 0;
 
-    while cursor < bytes.len() {
-        if cursor + 2 > bytes.len() {
-            return Err(ParserError::BgpError {
-                error: BgpError::UpdateMessageError(UpdateMessageError::MalformedASPath),
-                data: Vec::new(),
-            });
-        }
-
-        let segment_type = AsPathSegmentType::try_from(bytes[cursor])?;
-        let segment_len = bytes[cursor + 1] as usize;
+    while !reader.is_empty() {
+        let (Ok(segment_type), Ok(segment_len)) = (reader.u8(), reader.u8()) else {
+            return Err(malformed_as_path());
+        };
+        let segment_type = AsPathSegmentType::try_from(segment_type)?;
 
         // Path segment length cannot be zero
         if segment_len == 0 {
-            return Err(ParserError::BgpError {
-                error: BgpError::UpdateMessageError(UpdateMessageError::MalformedASPath),
-                data: Vec::new(),
-            });
+            return Err(malformed_as_path());
         }
 
-        let segment_data_size = segment_len * asn_size;
-        let segment_total_size = 2 + segment_data_size;
-
-        if cursor + segment_total_size > bytes.len() {
-            return Err(ParserError::BgpError {
-                error: BgpError::UpdateMessageError(UpdateMessageError::MalformedASPath),
-                data: Vec::new(),
-            });
+        let mut segment = reader
+            .take(usize::from(segment_len) * asn_size)
+            .map_err(|_| malformed_as_path())?;
+        let mut asn_list = Vec::with_capacity(segment_len.into());
+        while !segment.is_empty() {
+            let asn = match asn_size {
+                4 => segment.u32(),
+                _ => segment.u16().map(u32::from),
+            };
+            asn_list.push(asn.map_err(|_| malformed_as_path())?);
         }
-
-        let asn_list = (0..segment_len)
-            .map(|i| {
-                let pos = cursor + 2 + (i * asn_size);
-                if asn_size == 4 {
-                    u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                } else {
-                    u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as u32
-                }
-            })
-            .collect();
 
         segments.push(AsPathSegment {
             segment_type,
-            segment_len: segment_len as u8,
+            segment_len,
             asn_list,
-        });
-
-        cursor += segment_total_size;
-    }
-
-    // Verify we consumed all bytes
-    if cursor != bytes.len() {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::MalformedASPath),
-            data: Vec::new(),
         });
     }
 
@@ -452,38 +390,39 @@ pub(super) fn read_attr_as4_path(bytes: &[u8]) -> Result<AsPath, ParserError> {
     Ok(path)
 }
 
-pub(super) fn read_attr_next_hop(bytes: &[u8]) -> NextHopAddr {
-    // Length already validated by validate_attribute_length
-    let mut octets = [0u8; 4];
-    octets.copy_from_slice(&bytes[0..4]);
-    NextHopAddr::Ipv4(Ipv4Addr::from(octets))
+/// NEXT_HOP is exactly 4 bytes (RFC 4271 Section 5.1.3).
+pub(super) fn read_attr_next_hop(bytes: &[u8]) -> Result<Ipv4Addr, WrongLength> {
+    exact::<4>(bytes).map(Ipv4Addr::from)
 }
 
-pub(super) fn read_attr_aggregator(bytes: &[u8]) -> Aggregator {
-    // RFC 6793: AGGREGATOR can be 6 bytes (2-byte ASN) or 8 bytes (4-byte ASN)
-    // depending on whether both peers support 4-byte ASN capability
-    if bytes.len() == 8 {
-        // 4-byte ASN encoding (NEW speaker to NEW speaker)
-        let asn = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let ip_addr = Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]);
-        Aggregator { asn, ip_addr }
-    } else {
-        // 2-byte ASN encoding (OLD speaker or to OLD speaker)
-        let asn = u16::from_be_bytes([bytes[0], bytes[1]]) as u32;
-        let ip_addr = Ipv4Addr::new(bytes[2], bytes[3], bytes[4], bytes[5]);
-        Aggregator { asn, ip_addr }
-    }
+/// AGGREGATOR is exactly 8 bytes with 4-byte ASNs, 6 without (RFC 6793).
+pub(super) fn read_attr_aggregator(bytes: &[u8]) -> Result<Aggregator, WrongLength> {
+    let (asn, ip_addr) = match bytes.len() {
+        8 => {
+            let [a0, a1, a2, a3, ip @ ..] = exact::<8>(bytes)?;
+            (u32::from_be_bytes([a0, a1, a2, a3]), ip)
+        }
+        _ => {
+            let [a0, a1, ip @ ..] = exact::<6>(bytes)?;
+            (u16::from_be_bytes([a0, a1]).into(), ip)
+        }
+    };
+    Ok(Aggregator {
+        asn,
+        ip_addr: Ipv4Addr::from(ip_addr),
+    })
 }
 
 pub(super) fn read_attr_as4_aggregator(bytes: &[u8]) -> Result<Aggregator, ParserError> {
+    let optional_attribute_error = || ParserError::BgpError {
+        error: BgpError::UpdateMessageError(UpdateMessageError::OptionalAttributeError),
+        data: Vec::new(),
+    };
     if bytes.len() != 8 {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::OptionalAttributeError),
-            data: Vec::new(),
-        });
+        return Err(optional_attribute_error());
     }
 
-    Ok(read_attr_aggregator(bytes))
+    read_attr_aggregator(bytes).map_err(|_| optional_attribute_error())
 }
 
 /// Check if a segment type is a confederation segment
@@ -620,10 +559,8 @@ pub(super) fn read_attr_large_communities(
 }
 
 /// RFC 4456: Read ORIGINATOR_ID attribute (4 bytes = IPv4 address)
-pub(super) fn read_attr_originator_id(bytes: &[u8]) -> Ipv4Addr {
-    let mut octets = [0u8; 4];
-    octets.copy_from_slice(&bytes[0..4]);
-    Ipv4Addr::from(octets)
+pub(super) fn read_attr_originator_id(bytes: &[u8]) -> Result<Ipv4Addr, WrongLength> {
+    exact::<4>(bytes).map(Ipv4Addr::from)
 }
 
 /// RFC 4456: Read CLUSTER_LIST attribute (N*4 bytes = list of IPv4 addresses)
@@ -641,29 +578,23 @@ pub(super) fn read_attr_mp_reach_nlri(
     format: MessageFormat,
 ) -> Result<MpReachNlri, ParserError> {
     // MP_REACH_NLRI: AFI(2) + SAFI(1) + NextHopLen(1) + NextHop + Reserved(1) + NLRI
-    const HEADER_SIZE: usize = 4; // AFI(2) + SAFI(1) + NextHopLen(1)
-    const RESERVED_SIZE: usize = 1;
-    const MIN_SIZE: usize = HEADER_SIZE + RESERVED_SIZE; // Minimum without next hop address
-
-    if bytes.len() < MIN_SIZE {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::OptionalAttributeError),
-            data: Vec::new(),
-        });
-    }
-
-    let afi = Afi::try_from(u16::from_be_bytes([bytes[0], bytes[1]]))?;
-    let safi = Safi::try_from(bytes[2])?;
-    let next_hop_len = bytes[3] as usize;
+    let mut reader = ByteReader::new(bytes);
+    let (Ok(afi), Ok(safi), Ok(next_hop_len)) = (reader.u16(), reader.u8(), reader.u8()) else {
+        return Err(optional_attribute_error(&[]));
+    };
+    let afi = Afi::try_from(afi)?;
+    let safi = Safi::try_from(safi)?;
+    let next_hop_len = usize::from(next_hop_len);
 
     // Resolve ADD-PATH from the AFI/SAFI declared in this attribute
     let add_path = format.add_path.contains(&AfiSafi::new(afi, safi));
 
-    validate_mp_reach_buffer(&afi, &safi, next_hop_len, bytes, HEADER_SIZE, RESERVED_SIZE)?;
-
-    let next_hop = parse_mp_next_hop(bytes, HEADER_SIZE, afi, next_hop_len)?;
-    let cursor = HEADER_SIZE + next_hop_len;
-    let nlri_bytes = &bytes[cursor + RESERVED_SIZE..];
+    validate_mp_next_hop_len(&afi, &safi, next_hop_len)?;
+    let (Ok(next_hop), Ok(_reserved)) = (reader.bytes(next_hop_len), reader.u8()) else {
+        return Err(attribute_length_error());
+    };
+    let next_hop = parse_mp_next_hop(next_hop, afi)?;
+    let nlri_bytes = reader.rest();
 
     let (nlri, ls_nlri) = match afi {
         Afi::Ipv4 => (parse_nlri_list(nlri_bytes, add_path)?, vec![]),
@@ -684,20 +615,18 @@ pub(super) fn read_attr_mp_unreach_nlri(
     bytes: &[u8],
     format: MessageFormat,
 ) -> Result<MpUnreachNlri, ParserError> {
-    if bytes.len() < 3 {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::OptionalAttributeError),
-            data: Vec::new(),
-        });
-    }
-
-    let afi = Afi::try_from(u16::from_be_bytes([bytes[0], bytes[1]]))?;
-    let safi = Safi::try_from(bytes[2])?;
+    // MP_UNREACH_NLRI: AFI(2) + SAFI(1) + Withdrawn Routes
+    let mut reader = ByteReader::new(bytes);
+    let (Ok(afi), Ok(safi)) = (reader.u16(), reader.u8()) else {
+        return Err(optional_attribute_error(&[]));
+    };
+    let afi = Afi::try_from(afi)?;
+    let safi = Safi::try_from(safi)?;
 
     // Resolve ADD-PATH from the AFI/SAFI declared in this attribute
     let add_path = format.add_path.contains(&AfiSafi::new(afi, safi));
 
-    let nlri_bytes = &bytes[3..];
+    let nlri_bytes = reader.rest();
     let (withdrawn_routes, ls_withdrawn) = match afi {
         Afi::Ipv4 => (parse_nlri_list(nlri_bytes, add_path)?, vec![]),
         Afi::Ipv6 => (parse_nlri_v6_list(nlri_bytes, add_path)?, vec![]),
@@ -800,13 +729,13 @@ fn parse_attr_value(
     let use_4byte_asn = format.use_4byte_asn;
 
     let value = match attr_type {
-        AttrType::Origin => match attr_data[0] {
-            0 => PathAttrValue::Origin(Origin::IGP),
-            1 => PathAttrValue::Origin(Origin::EGP),
-            2 => PathAttrValue::Origin(Origin::INCOMPLETE),
+        AttrType::Origin => match attr_data {
+            [0] => PathAttrValue::Origin(Origin::IGP),
+            [1] => PathAttrValue::Origin(Origin::EGP),
+            [2] => PathAttrValue::Origin(Origin::INCOMPLETE),
             value => {
                 warn!(
-                    "invalid ORIGIN value {}, treat-as-withdraw per RFC 7606",
+                    "invalid ORIGIN value {:?}, treat-as-withdraw per RFC 7606",
                     value
                 );
                 return None;
@@ -819,17 +748,16 @@ fn parse_attr_value(
                 return None;
             }
         },
-        AttrType::NextHop => {
-            let next_hop = read_attr_next_hop(attr_data);
-            if let NextHopAddr::Ipv4(addr) = next_hop {
-                if !is_valid_unicast_ipv4(u32::from(addr)) {
-                    warn!("invalid NEXT_HOP per RFC 7606");
-                    return None;
-                }
+        AttrType::NextHop => match read_attr_next_hop(attr_data) {
+            Ok(addr) if is_valid_unicast_ipv4(u32::from(addr)) => {
+                PathAttrValue::NextHop(NextHopAddr::Ipv4(addr))
             }
-            PathAttrValue::NextHop(next_hop)
-        }
-        AttrType::MultiExtiDisc => match read_u32(attr_data) {
+            _ => {
+                warn!("invalid NEXT_HOP per RFC 7606");
+                return None;
+            }
+        },
+        AttrType::MultiExtiDisc => match exact(attr_data).map(u32::from_be_bytes) {
             Ok(med) => PathAttrValue::MultiExtiDisc(med),
             Err(_) => {
                 warn!("malformed MED per RFC 7606");
@@ -841,7 +769,7 @@ fn parse_attr_value(
                 warn!("discarding LOCAL_PREF from eBGP peer");
                 return None;
             }
-            match read_u32(attr_data) {
+            match exact(attr_data).map(u32::from_be_bytes) {
                 Ok(local_pref) => PathAttrValue::LocalPref(local_pref),
                 Err(_) => {
                     warn!("malformed LOCAL_PREF per RFC 7606");
@@ -850,7 +778,13 @@ fn parse_attr_value(
             }
         }
         AttrType::AtomicAggregate => PathAttrValue::AtomicAggregate,
-        AttrType::Aggregator => PathAttrValue::Aggregator(read_attr_aggregator(attr_data)),
+        AttrType::Aggregator => match read_attr_aggregator(attr_data) {
+            Ok(aggregator) => PathAttrValue::Aggregator(aggregator),
+            Err(_) => {
+                warn!("malformed AGGREGATOR per RFC 7606");
+                return None;
+            }
+        },
         AttrType::Communities => match read_attr_communities(attr_data) {
             Ok(communities) => PathAttrValue::Communities(communities),
             Err(_) => {
@@ -863,7 +797,13 @@ fn parse_attr_value(
                 warn!("discarding ORIGINATOR_ID from eBGP peer");
                 return None;
             }
-            PathAttrValue::OriginatorId(read_attr_originator_id(attr_data))
+            match read_attr_originator_id(attr_data) {
+                Ok(originator_id) => PathAttrValue::OriginatorId(originator_id),
+                Err(_) => {
+                    warn!("malformed ORIGINATOR_ID per RFC 7606");
+                    return None;
+                }
+            }
         }
         AttrType::ClusterList => {
             if format.is_ebgp {
@@ -949,6 +889,18 @@ impl PathAttrResult {
     }
 }
 
+/// Read an attribute header: flags, type code and length (1 or 2 bytes,
+/// RFC 4271 Section 4.3).
+fn read_attr_header(reader: &mut ByteReader) -> Result<(PathAttrFlag, u8, u16), Truncated> {
+    let flags = PathAttrFlag(reader.u8()?);
+    let type_code = reader.u8()?;
+    let len = match flags.extended_len() {
+        true => reader.u16()?,
+        false => reader.u8()?.into(),
+    };
+    Ok((flags, type_code, len))
+}
+
 /// Returns `(result, bytes_consumed)`.
 ///
 /// Only returns Err for session-reset-level errors (unrecognized well-known
@@ -957,14 +909,12 @@ pub(super) fn read_path_attribute(
     bytes: &[u8],
     format: MessageFormat,
 ) -> Result<(PathAttrResult, u16), ParserError> {
-    let attribute_flag = PathAttrFlag(bytes[0]);
-    let header_len = attribute_flag.header_len();
+    let mut reader = ByteReader::new(bytes);
 
     // RFC 7606 Section 4: remaining bytes must fit the attribute header
-    if bytes.len() < header_len {
+    let Ok((attribute_flag, attr_type_code, attr_len)) = read_attr_header(&mut reader) else {
         warn!(
             remaining = bytes.len(),
-            header_len,
             attr_hex = %format_bytes_hex(bytes),
             "truncated attribute header, treat-as-withdraw per RFC 7606 Section 4"
         );
@@ -972,18 +922,12 @@ pub(super) fn read_path_attribute(
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw),
             bytes.len() as u16,
         ));
-    }
-
-    let attr_type_code = bytes[1];
-    let attr_len = match attribute_flag.extended_len() {
-        true => u16::from_be_bytes([bytes[2], bytes[3]]),
-        false => bytes[2] as u16,
     };
-
-    let total_offset = header_len + attr_len as usize;
+    let header_len = attribute_flag.header_len();
+    let total_offset = header_len + usize::from(attr_len);
 
     // RFC 7606 Section 4: attribute length exceeds remaining buffer
-    if total_offset > bytes.len() {
+    let Ok(attr_data) = reader.bytes(attr_len.into()) else {
         warn!(
             attr_type_code,
             claimed = total_offset,
@@ -995,19 +939,19 @@ pub(super) fn read_path_attribute(
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw),
             bytes.len() as u16,
         ));
-    }
+    };
+    // Header and value, for NOTIFICATION data and logs
+    let attr_bytes = bytes.get(..total_offset).unwrap_or(bytes);
 
     // Unrecognized well-known attribute -> always session reset
-    let known_type = parse_attr_type(bytes, &attribute_flag, attr_type_code, attr_len)?;
+    let known_type = parse_attr_type(attr_bytes, &attribute_flag, attr_type_code)?;
 
     let attr_val = match known_type {
         Some(attr_type) => {
-            let attr_bytes = &bytes[..total_offset];
-
             // RFC 7606 Section 3(c): flag errors SHOULD use treat-as-withdraw,
             // except ATOMIC_AGGREGATE/AGGREGATOR which use attribute-discard per Section 3(f).
             if let Err(err) =
-                validate_attribute_flags(bytes[0], &attr_type, attr_type_code, attr_len)
+                validate_attribute_flags(attribute_flag.0, &attr_type, attr_type_code, attr_len)
             {
                 warn!(
                     type_code = attr_type_code,
@@ -1045,8 +989,6 @@ pub(super) fn read_path_attribute(
                 return Ok((malformed_result, total_offset as u16));
             }
 
-            let attr_data = &bytes[header_len..header_len + attr_len as usize];
-
             match parse_attr_value(&attr_type, attr_data, format) {
                 Some(value) => value,
                 None => {
@@ -1065,7 +1007,7 @@ pub(super) fn read_path_attribute(
         None => {
             // Unknown optional attribute
             // RFC 4271 Section 6.3: set PARTIAL bit for transitive, store raw data
-            let data = bytes[header_len..header_len + attr_len as usize].to_vec();
+            let data = attr_data.to_vec();
 
             let mut flags = attribute_flag.0;
             if flags & PathAttrFlag::TRANSITIVE != 0 {
@@ -1104,14 +1046,17 @@ pub(super) fn read_path_attributes(
     bytes: &[u8],
     format: MessageFormat,
 ) -> Result<(Vec<PathAttribute>, bool), ParserError> {
-    let mut cursor = 0;
+    let mut reader = ByteReader::new(bytes);
     let mut path_attributes: Vec<PathAttribute> = Vec::new();
     let mut seen_type_codes: HashSet<u8> = HashSet::new();
     let mut treat_as_withdraw = false;
 
-    while cursor < bytes.len() {
-        let (result, offset) = read_path_attribute(&bytes[cursor..], format)?;
-        let offset_usize = offset as usize;
+    while !reader.is_empty() {
+        let (result, consumed) = read_path_attribute(reader.rest(), format)?;
+        // read_path_attribute consumes at least one byte and never more than it got
+        if consumed == 0 || reader.bytes(consumed.into()).is_err() {
+            break;
+        }
 
         match result {
             PathAttrResult::Parsed(attribute) => {
@@ -1135,7 +1080,6 @@ pub(super) fn read_path_attributes(
                         type_code = type_code,
                         "discarded duplicate attribute per RFC 7606"
                     );
-                    cursor += offset_usize;
                     continue;
                 }
                 path_attributes.push(attribute);
@@ -1145,8 +1089,6 @@ pub(super) fn read_path_attributes(
             }
             PathAttrResult::Malformed(PathAttrError::Discard) => {}
         }
-
-        cursor += offset_usize;
     }
 
     Ok((path_attributes, treat_as_withdraw))
@@ -3098,12 +3040,41 @@ mod tests {
     fn test_read_attr_originator_id() {
         assert_eq!(
             read_attr_originator_id(&[192, 168, 1, 1]),
-            Ipv4Addr::new(192, 168, 1, 1)
+            Ok(Ipv4Addr::new(192, 168, 1, 1))
         );
         assert_eq!(
             read_attr_originator_id(&[10, 0, 0, 1]),
-            Ipv4Addr::new(10, 0, 0, 1)
+            Ok(Ipv4Addr::new(10, 0, 0, 1))
         );
+        assert!(read_attr_originator_id(&[10, 0, 0]).is_err());
+        assert!(read_attr_originator_id(&[10, 0, 0, 1, 0]).is_err());
+    }
+
+    #[test]
+    fn test_read_attr_aggregator() {
+        let ip_addr = Ipv4Addr::new(10, 0, 0, 1);
+        let cases: Vec<(&[u8], Option<Aggregator>)> = vec![
+            (
+                &[0xfd, 0xe9, 10, 0, 0, 1],
+                Some(Aggregator {
+                    asn: 65001,
+                    ip_addr,
+                }),
+            ),
+            (
+                &[0x00, 0x01, 0x00, 0x00, 10, 0, 0, 1],
+                Some(Aggregator {
+                    asn: 65536,
+                    ip_addr,
+                }),
+            ),
+            (&[0xfd, 0xe9, 10, 0, 0], None),
+            (&[0xfd, 0xe9, 10, 0, 0, 1, 0], None),
+            (&[0x00, 0x01, 0x00, 0x00, 10, 0, 0, 1, 0], None),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(read_attr_aggregator(bytes).ok(), expected, "{bytes:?}");
+        }
     }
 
     #[test]
