@@ -134,8 +134,9 @@ async fn test_rs_addpath_no_path_hiding() {
     )
     .await;
 
-    // Client3 should receive BOTH paths (no path hiding!)
-    poll_rib(&[(
+    // Client3 should receive BOTH paths (no path hiding!), in either order:
+    // both come from the RS, so which one is best depends on arrival order.
+    poll_rib_addpath(&[(
         &client3,
         vec![Route {
             paths: vec![

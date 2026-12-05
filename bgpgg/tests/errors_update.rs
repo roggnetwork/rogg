@@ -1979,3 +1979,55 @@ async fn test_update_addpath_bare_path_id() {
         assert_eq!(notif.error(), &expected, "{}", name);
     }
 }
+
+/// RFC 4271 Section 9.1.2: UPDATEs coalesced into one batch are validated
+/// separately. An AS_PATH loop in one rejects only that UPDATE's routes.
+#[tokio::test]
+async fn test_update_batch_validated_per_update() {
+    let clean = build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &attr_as_path_2byte(vec![65002]),
+            &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
+        ],
+        &[24, 10, 0, 0], // 10.0.0.0/24
+        None,
+    );
+    let looped = build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &attr_as_path_2byte(vec![65002, 65001]), // contains local AS
+            &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
+        ],
+        &[24, 10, 1, 0], // 10.1.0.0/24
+        None,
+    );
+    let (server, mut peer) = setup_server_and_fake_peer().await;
+    // One write, so both UPDATEs land in the same batch
+    peer.send_raw(&[clean, looped].concat()).await;
+
+    poll_peer_stats(
+        &server,
+        &peer.address,
+        ExpectedStats {
+            update_received: Some(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| {
+                    routes.len() == 1 && route_has_prefix(&routes[0], "10.0.0.0/24")
+                })
+        },
+        "only the clean route should be installed",
+    )
+    .await;
+}

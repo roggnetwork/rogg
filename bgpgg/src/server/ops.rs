@@ -29,7 +29,7 @@ use crate::net::{get_interface_link_local, IpNetwork};
 use crate::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
 use crate::policy::{AfiSafiPolicies, PolicyResult};
 use crate::rib::rib_loc::RouteDelta;
-use crate::rib::{Path, RouteKey, RoutePath};
+use crate::rib::{Path, PathAttrs, RouteKey, RoutePath};
 use crate::rpki::vrp::{Vrp, VrpTable};
 use crate::types::PeerDownReason;
 use conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
@@ -758,19 +758,13 @@ impl BgpServer {
             return;
         }
 
-        // Treat-as-withdraw: if any check fails, all announcements
-        // in the batch are rejected (BGP UPDATE shares attrs across all NLRI)
-        if let Some(first_path) = announced.first().map(|prefix_path| &*prefix_path.path) {
-            if (is_ebgp
-                && peer_cfg.enforce_first_as
-                && !check_first_as(first_path, peer_asn, peer_ip))
-                || is_next_hop_local(first_path, local_address)
-                || has_as_path_loop(first_path, local_asn)
-                || (!is_ebgp && has_route_reflector_loop(first_path, local_bgp_id, cluster_id))
-            {
-                reject_announcements(&mut routes);
-            }
-        }
+        // Treat-as-withdraw routes that fail a check
+        withdraw_invalid_routes(&mut routes, |path| {
+            (is_ebgp && peer_cfg.enforce_first_as && !check_first_as(path, peer_asn, peer_ip))
+                || is_next_hop_local(path, local_address)
+                || has_as_path_loop(path, local_asn)
+                || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
+        });
 
         // eBGP attribute scrubbing (applied directly to routes)
         if is_ebgp {
@@ -975,10 +969,19 @@ fn check_first_as(path: &Path, peer_asn: u32, peer_ip: IpAddr) -> bool {
     true
 }
 
-/// Convert all Announce entries to Withdraw in-place (treat-as-withdraw).
-fn reject_announcements(routes: &mut [PendingRoute]) {
+/// Turn announcements whose path fails `is_invalid` into withdrawals. A batch
+/// can hold several UPDATEs, so each attribute set (shared by one UPDATE's
+/// NLRI) is checked once.
+fn withdraw_invalid_routes(routes: &mut [PendingRoute], is_invalid: impl Fn(&Path) -> bool) {
+    let mut verdicts: HashMap<*const PathAttrs, bool> = HashMap::new();
     for route in routes.iter_mut() {
-        if let PendingRoute::Announce(route_path) = route {
+        let PendingRoute::Announce(route_path) = route else {
+            continue;
+        };
+        let invalid = *verdicts
+            .entry(Arc::as_ptr(&route_path.path.attrs))
+            .or_insert_with(|| is_invalid(&route_path.path));
+        if invalid {
             *route =
                 PendingRoute::Withdraw((route_path.key.clone(), route_path.path.remote_path_id));
         }
