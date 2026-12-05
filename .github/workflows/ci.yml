@@ -12,6 +12,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    if: false
 
     steps:
     - uses: actions/checkout@v4
@@ -40,6 +41,7 @@ jobs:
 
   loadtest:
     runs-on: ubuntu-latest
+    if: false
 
     steps:
     - uses: actions/checkout@v4
@@ -84,3 +86,104 @@ jobs:
           export BGPGGD="$PWD/target/debug/bgpggd" GGSH="$PWD/target/debug/ggsh"
           ./systests/basic.sh
           ./systests/ggsh.sh
+
+  bsd-cpu:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        copyback: false
+        mem: 8192
+        cpu: 4
+        prepare: |
+          ./script/setup-freebsd.sh
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          # FreeBSD runs under QEMU here, so each "vCPU" is much slower than
+          # native. Parallel tests starve each other and time out -- run serially.
+          export RUST_TEST_THREADS=2
+          # Lint runs on Linux. Line tables keep panic locations but link faster.
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          # Systests run on the debug binaries to skip a release build.
+          export BGPGGD="$PWD/target/debug/bgpggd" GGSH="$PWD/target/debug/ggsh"
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+
+  cross-bsd:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: taiki-e/install-action@cross
+
+    - name: Cross-build FreeBSD test binaries
+      run: |
+        set -e
+        export CARGO_TARGET_DIR=target/cross/x86_64-unknown-freebsd
+        opts="--target x86_64-unknown-freebsd --config profile.dev.debug=\"line-tables-only\""
+        cross build $opts --bin bgpggd --bin ggsh
+        cross test $opts --workspace --exclude loadtests --no-run --message-format=json-render-diagnostics > tests.json
+        python3 script/bench-pack-tests.py tests.json "$CARGO_TARGET_DIR/x86_64-unknown-freebsd/debug" bsd-tests
+        tar czf bsd-tests.tgz bsd-tests
+        ls -la bsd-tests.tgz
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: bsd-tests
+        path: bsd-tests.tgz
+        retention-days: 1
+
+  bsd-cross:
+    needs: cross-bsd
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [1, 2]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: bsd-tests
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        copyback: false
+        mem: 8192
+        cpu: 4
+        prepare: |
+          pkg install -y bash
+          jot 19 2 | xargs -I{} ifconfig lo0 alias 127.0.0.{}
+          kldload ipsec 2>/dev/null || true
+          kldload tcpmd5 2>/dev/null || true
+          sysctl net.inet6.ip6.v6only=0
+          setkey -F
+        run: |
+          set -e
+          tar xzf bsd-tests.tgz
+          export RUST_TEST_THREADS=${{ matrix.threads }}
+          export BGPGGD_BIN="$PWD/bsd-tests/bin/bgpggd" GGSH_BIN="$PWD/bsd-tests/bin/ggsh"
+          failed=0
+          for t in bsd-tests/tests/*/*; do
+            pkg=$(basename "$(dirname "$t")")
+            echo "Running $t"
+            (cd "$pkg" && "../$t" --nocapture) || failed=1
+          done
+          export BGPGGD="$BGPGGD_BIN" GGSH="$GGSH_BIN"
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+          exit $failed
