@@ -786,10 +786,11 @@ impl BgpServer {
                                   "max prefix limit exceeded");
                             if peer_cfg.allow_automatic_stop {
                                 self.handle_max_prefix_terminate(peer_ip).await;
-                            } else {
-                                warn!(%peer_ip, "allow_automatic_stop=false, discarding update");
+                                return;
                             }
-                            return;
+                            warn!(%peer_ip, %family,
+                                  "allow_automatic_stop=false, discarding announcements");
+                            discard_families.insert(*family);
                         }
                         MaxPrefixAction::Discard => {
                             warn!(%peer_ip, %family, limit = setting.limit, current,

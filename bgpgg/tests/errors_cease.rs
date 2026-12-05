@@ -19,7 +19,8 @@ pub use utils::*;
 
 use bgpgg::bgp::msg_notification::{BgpError, CeaseSubcode};
 use bgpgg::grpc::proto::{
-    AdminState, BgpState, ListRoutesRequest, MaxPrefixAction, MaxPrefixSetting, Peer, SessionConfig,
+    remove_route_request, AdminState, BgpState, ListRoutesRequest, MaxPrefixAction,
+    MaxPrefixSetting, Peer, RemoveRouteRequest, SessionConfig,
 };
 use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
@@ -157,6 +158,94 @@ async fn test_max_prefix_limit() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn test_max_prefix_over_limit_applies_withdrawals() {
+    let server1 = start_test_server(BgpConfig::new(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        300,
+    ))
+    .await;
+    let server2 = start_test_server(BgpConfig::new(
+        65002,
+        "127.0.0.2:0",
+        Ipv4Addr::new(2, 2, 2, 2),
+        300,
+    ))
+    .await;
+
+    server1.add_peer(&server2).await;
+    server2
+        .client
+        .add_peer(
+            "127.0.0.1".to_string(),
+            Some(SessionConfig {
+                port: Some(server1.bgp_port as u32),
+                max_prefix: Some(MaxPrefixSetting {
+                    limit: 2,
+                    action: MaxPrefixAction::Terminate as i32,
+                }),
+                allow_automatic_stop: Some(false),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("Failed to add peer");
+    apply_permit_all_routes(&server1, &server2).await;
+    poll_until(
+        || async { verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await },
+        "Timeout waiting for peering",
+    )
+    .await;
+
+    // Two routes fit, the other two are over the limit
+    let prefixes: Vec<String> = (0..4).map(|i| format!("10.{}.0.0/24", i)).collect();
+    for (count, prefix) in prefixes.iter().enumerate() {
+        announce_route(
+            &server1,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: prefix.clone(),
+                next_hop: "1.1.1.1".to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+        poll_peer_stats(
+            &server2,
+            &server1.address.to_string(),
+            ExpectedStats {
+                min_update_received: Some(count as u64 + 1),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
+    // Still over the limit after this withdrawal
+    server1
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::Prefix(prefixes[0].clone())),
+        })
+        .await
+        .expect("Failed to remove route");
+
+    poll_until(
+        || async {
+            let routes = server2
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .expect("Failed to get routes");
+            routes.len() == 1
+        },
+        "Timeout waiting for the withdrawal to be applied",
+    )
+    .await;
+    assert!(verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await);
 }
 
 #[tokio::test]
