@@ -23,6 +23,10 @@ use tokio::io::AsyncReadExt;
 
 pub const BGP_HEADER_SIZE_BYTES: usize = 19;
 pub const MAX_MESSAGE_SIZE: u16 = 4096;
+/// Header + Withdrawn Routes Length (2) + Total Path Attribute Length (2)
+const MIN_UPDATE_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 4;
+/// Header + Error Code (1) + Error Subcode (1)
+const MIN_NOTIFICATION_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 2;
 
 /// Per-AFI/SAFI ADD-PATH bitmask (RFC 7911).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,8 +298,16 @@ fn validate_length(message_length: u16, message_type: u8) -> Result<(), ParserEr
         });
     }
 
-    // NOTIFICATION minimum length is 21 (19 header + 2 for error code/subcode)
-    if message_type == MessageType::Notification.as_u8() && message_length < 21 {
+    // RFC 4271 Section 4.3
+    if message_type == MessageType::Update.as_u8() && message_length < MIN_UPDATE_SIZE {
+        return Err(ParserError::BgpError {
+            error: BgpError::MessageHeaderError(MessageHeaderError::BadMessageLength),
+            data: message_length.to_be_bytes().to_vec(),
+        });
+    }
+
+    // RFC 4271 Section 4.5
+    if message_type == MessageType::Notification.as_u8() && message_length < MIN_NOTIFICATION_SIZE {
         return Err(ParserError::BgpError {
             error: BgpError::MessageHeaderError(MessageHeaderError::BadMessageLength),
             data: message_length.to_be_bytes().to_vec(),
@@ -380,6 +392,31 @@ mod tests {
                 assert_eq!(data, vec![0x00, 0x12]); // Erroneous length field
             }
             _ => panic!("Expected BadMessageLength error"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_update_length_too_small() {
+        // RFC 4271 Section 4.3: UPDATE is at least 23 bytes
+        for body in [vec![], vec![0x00], vec![0x00, 0x00, 0x00]] {
+            let length = (BGP_HEADER_SIZE_BYTES + body.len()) as u16;
+            let mut msg = BGP_MARKER.to_vec();
+            msg.extend_from_slice(&length.to_be_bytes());
+            msg.push(MessageType::Update.as_u8());
+            msg.extend_from_slice(&body);
+            match read_bgp_message(Cursor::new(msg), DEFAULT_FORMAT).await {
+                Err(ParserError::BgpError { error, data }) => {
+                    assert_eq!(
+                        error,
+                        BgpError::MessageHeaderError(MessageHeaderError::BadMessageLength)
+                    );
+                    assert_eq!(data, length.to_be_bytes().to_vec());
+                }
+                other => panic!(
+                    "length {}: expected BadMessageLength, got {:?}",
+                    length, other
+                ),
+            }
         }
     }
 

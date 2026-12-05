@@ -19,10 +19,11 @@ pub use utils::*;
 
 use bgpgg::bgp::msg::MessageType;
 use bgpgg::bgp::msg::BGP_MARKER;
-use bgpgg::bgp::msg_notification::{BgpError, UpdateMessageError};
+use bgpgg::bgp::msg_notification::{BgpError, MessageHeaderError, UpdateMessageError};
 use bgpgg::bgp::msg_update::{attr_flags, attr_type_code, Origin};
-use bgpgg::grpc::proto::{BgpState, ListRoutesRequest};
-use std::net::Ipv4Addr;
+use bgpgg::grpc::proto::{BgpState, ListRoutesRequest, SessionConfig};
+use conf::bgp::BgpConfig;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// RFC 7606: missing well-known mandatory attribute -> treat-as-withdraw (session stays up)
 #[tokio::test]
@@ -1844,4 +1845,137 @@ async fn test_discard_only_no_nlri_no_escalation() {
         verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await,
         "Peer should stay established (discard-only error, no Section 5.2 escalation)"
     );
+}
+
+/// UPDATE whose length fields don't fit the body -> NOTIFICATION, no panic.
+#[tokio::test]
+async fn test_update_truncated_length_fields() {
+    let bad_length = BgpError::MessageHeaderError(MessageHeaderError::BadMessageLength);
+    let malformed = BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList);
+    let test_cases: Vec<(&str, Vec<u8>, BgpError)> = vec![
+        ("empty body", vec![], bad_length.clone()),
+        ("1-byte body", vec![0x00], bad_length.clone()),
+        ("3-byte body", vec![0x00, 0x00, 0x00], bad_length),
+        (
+            "withdrawn len exceeds body",
+            vec![0x00, 0x10, 0x00, 0x00],
+            malformed.clone(),
+        ),
+        (
+            "body ends inside attr len",
+            vec![0x00, 0x01, 0x08, 0x00],
+            malformed,
+        ),
+    ];
+
+    for (name, body, expected) in test_cases {
+        let (_server, mut peer) = setup_server_and_fake_peer().await;
+        let msg = build_raw_message(BGP_MARKER, None, MessageType::Update.as_u8(), &body);
+        peer.send_raw(&msg).await;
+
+        let notif = peer.read_notification().await;
+        assert_eq!(notif.error(), &expected, "{}", name);
+    }
+}
+
+/// Server with an ADD-PATH (IPv4 + IPv6 receive) session to a FakePeer.
+async fn setup_addpath_fake_peer() -> (TestServer, FakePeer) {
+    let server = start_test_server(BgpConfig::new(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        90,
+    ))
+    .await;
+    let mut fake = FakePeer::new("127.0.0.2:0", 65002).await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                port: Some(fake.port() as u32),
+                add_path_receive: Some(true),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    fake.accept_and_handshake(
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+            // One ADD-PATH capability, send+receive for IPv4 and IPv6 unicast
+            vec![69, 8, 0, 1, 1, 3, 0, 2, 1, 3],
+        ]),
+    )
+    .await;
+    poll_peer_established(&server, &fake.address).await;
+    (server, fake)
+}
+
+/// MP_REACH_NLRI attribute with the given AFI, next hop and raw NLRI bytes.
+fn attr_mp_reach(afi: u16, next_hop: &[u8], nlri: &[u8]) -> Vec<u8> {
+    let mut value = afi.to_be_bytes().to_vec();
+    value.push(1); // SAFI unicast
+    value.push(next_hop.len() as u8);
+    value.extend_from_slice(next_hop);
+    value.push(0); // Reserved
+    value.extend_from_slice(nlri);
+    build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_REACH_NLRI,
+        value.len() as u8,
+        &value,
+    )
+}
+
+/// RFC 7911: ADD-PATH NLRI that ends right after the path ID -> NOTIFICATION, no panic.
+#[tokio::test]
+async fn test_update_addpath_bare_path_id() {
+    // Valid as plain NLRI (four 0.0.0.0/0), so only the ADD-PATH parser rejects it
+    let bare_path_id: &[u8] = &[0, 0, 0, 0];
+    let v4_next_hop = Ipv4Addr::new(10, 0, 0, 1).octets();
+    let v6_next_hop = "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets();
+    let base_attrs = [
+        attr_origin_igp(),
+        attr_as_path_2byte(vec![65002]),
+        attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
+    ];
+
+    let test_cases: Vec<(&str, Vec<u8>, &[u8], BgpError)> = vec![
+        (
+            "ipv4 nlri field",
+            vec![],
+            bare_path_id,
+            BgpError::UpdateMessageError(UpdateMessageError::InvalidNetworkField),
+        ),
+        (
+            "mp_reach ipv4",
+            attr_mp_reach(1, &v4_next_hop, bare_path_id),
+            &[],
+            BgpError::UpdateMessageError(UpdateMessageError::OptionalAttributeError),
+        ),
+        (
+            "mp_reach ipv6",
+            attr_mp_reach(2, &v6_next_hop, bare_path_id),
+            &[],
+            BgpError::UpdateMessageError(UpdateMessageError::OptionalAttributeError),
+        ),
+    ];
+
+    for (name, mp_attr, nlri, expected) in test_cases {
+        let (_server, mut peer) = setup_addpath_fake_peer().await;
+        let mut attrs: Vec<&[u8]> = base_attrs.iter().map(|a| a.as_slice()).collect();
+        if !mp_attr.is_empty() {
+            attrs.push(&mp_attr);
+        }
+        let msg = build_raw_update(&[], &attrs, nlri, None);
+        peer.send_raw(&msg).await;
+
+        let notif = peer.read_notification().await;
+        assert_eq!(notif.error(), &expected, "{}", name);
+    }
 }

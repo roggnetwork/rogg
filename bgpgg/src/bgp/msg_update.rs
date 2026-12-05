@@ -20,10 +20,12 @@ pub use super::msg_update_types::{
 
 use super::bgpls_attr::LsAttr;
 use super::bgpls_nlri::LsNlri;
+use super::byte_reader::ByteReader;
 use super::msg::{Message, MessageFormat, MessageType};
+use super::msg_notification::{BgpError, UpdateMessageError};
 use super::msg_update_codec::{
-    format_bytes_hex, read_path_attributes, validate_update_message_lengths,
-    validate_well_known_mandatory_attributes, write_nlri_list, write_path_attributes,
+    format_bytes_hex, read_path_attributes, validate_well_known_mandatory_attributes,
+    write_nlri_list, write_path_attributes,
 };
 use super::msg_update_types::{
     make_nlri_list, MpReachNlri, MpUnreachNlri, Nlri, AS_TRANS, MAX_2BYTE_ASN,
@@ -35,8 +37,12 @@ use crate::net::IpNetwork;
 use crate::rib::Path;
 use std::collections::HashSet;
 
-pub(super) const WITHDRAWN_ROUTES_LENGTH_SIZE: usize = 2;
-pub(super) const TOTAL_ATTR_LENGTH_SIZE: usize = 2;
+fn malformed_attribute_list() -> ParserError {
+    ParserError::BgpError {
+        error: BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList),
+        data: Vec::new(),
+    }
+}
 
 impl UpdateMessage {
     /// Create an UPDATE for IP routes. IPv4 -> traditional NLRI + NEXT_HOP attr,
@@ -638,23 +644,29 @@ impl UpdateMessage {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, format: MessageFormat) -> Result<UpdateMessage, ParserError> {
-        let body_length = bytes.len();
-        let data = &bytes[..];
+        let data = bytes.as_slice();
 
         // Standard withdrawn/NLRI fields are always IPv4 Unicast (RFC 4271)
         let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
         let ipv4_add_path = format.add_path.contains(&ipv4_unicast);
 
-        let mut offset = 0;
-
-        let withdrawn_routes_len = u16::from_be_bytes([data[0], data[1]]) as usize;
-        offset += WITHDRAWN_ROUTES_LENGTH_SIZE;
+        // RFC 4271 Section 4.3 layout. Length fields that don't fit the body
+        // are Malformed Attribute List (RFC 4271 Section 6.3).
+        let mut body = ByteReader::new(data);
+        let withdrawn_routes_len = body.u16().map_err(|_| malformed_attribute_list())?;
+        let withdrawn = body
+            .bytes(withdrawn_routes_len.into())
+            .map_err(|_| malformed_attribute_list())?;
+        let total_path_attributes_len = body.u16().map_err(|_| malformed_attribute_list())?;
+        let attrs = body
+            .bytes(total_path_attributes_len.into())
+            .map_err(|_| malformed_attribute_list())?;
+        let nlri = body.rest();
 
         // RFC 7606 Section 3: syntactically incorrect Withdrawn Routes field
-        // SHOULD be handled as treat-as-withdraw. Skip ahead using
-        // withdrawn_routes_len and treat the entire UPDATE as a withdrawal.
+        // SHOULD be handled as treat-as-withdraw.
         let (withdrawn_routes, mut treat_as_withdraw) =
-            match parse_nlri_list(&data[offset..offset + withdrawn_routes_len], ipv4_add_path) {
+            match parse_nlri_list(withdrawn, ipv4_add_path) {
                 Ok(routes) => (routes, false),
                 Err(_) => {
                     warn!(
@@ -664,26 +676,13 @@ impl UpdateMessage {
                     (vec![], true)
                 }
             };
-        offset += withdrawn_routes_len;
 
-        let total_path_attributes_len =
-            u16::from_be_bytes([data[offset], data[offset + 1]]) as usize;
-
-        validate_update_message_lengths(
-            withdrawn_routes_len,
-            total_path_attributes_len,
-            body_length,
-        )?;
-        offset += TOTAL_ATTR_LENGTH_SIZE;
-
-        let (path_attributes, attr_treat_as_withdraw) =
-            read_path_attributes(&data[offset..offset + total_path_attributes_len], format)?;
+        let (path_attributes, attr_treat_as_withdraw) = read_path_attributes(attrs, format)?;
         treat_as_withdraw |= attr_treat_as_withdraw;
-        offset += total_path_attributes_len;
 
         let nlri_list: Vec<Nlri> = match total_path_attributes_len {
             0 => vec![],
-            _ => parse_nlri_list(&data[offset..], ipv4_add_path)?,
+            _ => parse_nlri_list(nlri, ipv4_add_path)?,
         };
 
         // RFC 4271 Section 5 + RFC 4760 Section 3: ORIGIN and AS_PATH must
@@ -700,15 +699,10 @@ impl UpdateMessage {
                 &nlri_list,
                 has_mp_reach_nlri,
                 &path_attributes,
-                total_path_attributes_len,
+                total_path_attributes_len.into(),
             ) {
                 warn!("treat-as-withdraw with no reachable NLRI, escalating to session reset per RFC 7606 Section 5.2");
-                return Err(ParserError::BgpError {
-                    error: super::msg_notification::BgpError::UpdateMessageError(
-                        super::msg_notification::UpdateMessageError::MalformedAttributeList,
-                    ),
-                    data: Vec::new(),
-                });
+                return Err(malformed_attribute_list());
             }
 
             // Collect all routes from every source into withdrawals
@@ -729,9 +723,9 @@ impl UpdateMessage {
             ))
         } else {
             Ok(UpdateMessage {
-                withdrawn_routes_len: withdrawn_routes_len as u16,
+                withdrawn_routes_len,
                 withdrawn_routes,
-                total_path_attributes_len: total_path_attributes_len as u16,
+                total_path_attributes_len,
                 path_attributes,
                 nlri_list,
                 format,
@@ -1564,26 +1558,34 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_attribute_list_lengths_too_large() {
-        // Create a message with Withdrawn Routes Length + Total Attribute Length + 4 > body_length
-        let input: &[u8] = &[
-            0x00, 0x04, // Withdrawn routes length = 4
-            0x18, 0x0a, 0x0b, 0x0c, // Withdrawn route data (4 bytes: /24 prefix)
-            0x00,
-            0x64, // Total path attribute length = 100
-                  // Body ends here (8 bytes total), but we claim 100 bytes of attributes
-                  // Check: 4 + 100 + 4 = 108 > 8, should error
+    fn test_malformed_attribute_list_lengths() {
+        // RFC 4271 Section 6.3: length fields that don't fit the body
+        let test_cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty body", vec![]),
+            ("1-byte body", vec![0x00]),
+            ("withdrawn len only", vec![0x00, 0x00]),
+            ("withdrawn len exceeds body", vec![0x00, 0x10]),
+            ("no attr len after withdrawn", vec![0x00, 0x01, 0x08]),
+            ("1-byte attr len", vec![0x00, 0x01, 0x08, 0x00]),
+            (
+                "attr len exceeds body",
+                vec![0x00, 0x04, 0x18, 0x0a, 0x0b, 0x0c, 0x00, 0x64],
+            ),
         ];
 
-        match UpdateMessage::from_bytes(input.to_vec(), DEFAULT_FORMAT) {
-            Err(ParserError::BgpError { error, data }) => {
-                assert_eq!(
-                    error,
-                    BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList)
-                );
-                assert_eq!(data, Vec::<u8>::new());
+        for (name, input) in test_cases {
+            match UpdateMessage::from_bytes(input, DEFAULT_FORMAT) {
+                Err(ParserError::BgpError { error, data }) => {
+                    assert_eq!(
+                        error,
+                        BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList),
+                        "{}",
+                        name
+                    );
+                    assert_eq!(data, Vec::<u8>::new(), "{}", name);
+                }
+                other => panic!("{}: expected MalformedAttributeList, got {:?}", name, other),
             }
-            _ => panic!("Expected MalformedAttributeList error"),
         }
     }
 

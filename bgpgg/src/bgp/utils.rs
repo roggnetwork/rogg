@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::byte_reader::ByteReader;
 use super::msg_notification::{BgpError, UpdateMessageError};
 use super::msg_update_types::Nlri;
 use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
@@ -21,32 +22,37 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 const MAX_IPV4_PREFIX_LEN: u8 = 32;
 const MAX_IPV6_PREFIX_LEN: u8 = 128;
-const PATH_ID_LEN: usize = 4;
 
-/// Validate prefix length and calculate byte length for NLRI
-fn validate_and_calculate_byte_len(
-    prefix_length: u8,
+fn invalid_network_field() -> ParserError {
+    ParserError::BgpError {
+        error: BgpError::UpdateMessageError(UpdateMessageError::InvalidNetworkField),
+        data: Vec::new(),
+    }
+}
+
+/// Read one NLRI entry: optional path ID (RFC 7911 Section 3), prefix length
+/// and prefix bytes, zero-padded to N octets.
+fn read_nlri_entry<const N: usize>(
+    reader: &mut ByteReader,
+    add_path: bool,
     max_prefix_len: u8,
-    remaining_bytes: usize,
-) -> Result<usize, ParserError> {
-    // Check prefix length before calculating byte_len
+) -> Result<(Option<u32>, [u8; N], u8), ParserError> {
+    let path_id = match add_path {
+        true => Some(reader.u32().map_err(|_| invalid_network_field())?),
+        false => None,
+    };
+    let prefix_length = reader.u8().map_err(|_| invalid_network_field())?;
     if prefix_length > max_prefix_len {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::InvalidNetworkField),
-            data: Vec::new(),
-        });
+        return Err(invalid_network_field());
     }
-
-    let byte_len: usize = (prefix_length as usize).div_ceil(8);
-
-    if byte_len > remaining_bytes {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::InvalidNetworkField),
-            data: Vec::new(),
-        });
+    let prefix = reader
+        .bytes(usize::from(prefix_length).div_ceil(8))
+        .map_err(|_| invalid_network_field())?;
+    let mut octets = [0u8; N];
+    for (dst, src) in octets.iter_mut().zip(prefix) {
+        *dst = *src;
     }
-
-    Ok(byte_len)
+    Ok((path_id, octets, prefix_length))
 }
 
 #[derive(Debug, PartialEq)]
@@ -69,55 +75,23 @@ impl Display for ParserError {
 
 impl Error for ParserError {}
 
-/// Parse optional 4-byte path identifier (RFC 7911).
-fn parse_path_id(bytes: &[u8], add_path: bool) -> Result<Option<u32>, ParserError> {
-    if !add_path {
-        return Ok(None);
-    }
-    if bytes.len() < PATH_ID_LEN {
-        return Err(ParserError::BgpError {
-            error: BgpError::UpdateMessageError(UpdateMessageError::InvalidNetworkField),
-            data: Vec::new(),
-        });
-    }
-    Ok(Some(u32::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-    ])))
-}
-
 /// Parse IPv4 NLRI list. When add_path is true (RFC 7911), each entry is
 /// preceded by a 4-byte path identifier.
 pub fn parse_nlri_list(bytes: &[u8], add_path: bool) -> Result<Vec<Nlri>, ParserError> {
-    let mut cursor = 0;
+    let mut reader = ByteReader::new(bytes);
     let mut nlri_list = Vec::new();
 
-    while cursor < bytes.len() {
-        let path_id = parse_path_id(&bytes[cursor..], add_path)?;
-        if path_id.is_some() {
-            cursor += PATH_ID_LEN;
-        }
-
-        let prefix_length = bytes[cursor];
-        cursor += 1;
-
-        let byte_len = validate_and_calculate_byte_len(
-            prefix_length,
-            MAX_IPV4_PREFIX_LEN,
-            bytes.len() - cursor,
-        )?;
-
-        let mut ip_buffer = [0; 4];
-        ip_buffer[..byte_len].copy_from_slice(&bytes[cursor..(byte_len + cursor)]);
-
+    while !reader.is_empty() {
+        let (path_id, octets, prefix_length) =
+            read_nlri_entry::<4>(&mut reader, add_path, MAX_IPV4_PREFIX_LEN)?;
         let net = Ipv4Net {
-            address: Ipv4Addr::from(ip_buffer),
+            address: Ipv4Addr::from(octets),
             prefix_length,
         };
 
         // Semantic check: skip multicast prefixes (RFC 4271 Section 6.3)
         if net.is_multicast() {
             eprintln!("Warning: ignoring multicast NLRI prefix {:?}", net);
-            cursor += byte_len;
             continue;
         }
 
@@ -125,7 +99,6 @@ pub fn parse_nlri_list(bytes: &[u8], add_path: bool) -> Result<Vec<Nlri>, Parser
             prefix: IpNetwork::V4(net),
             path_id,
         });
-        cursor += byte_len;
     }
 
     Ok(nlri_list)
@@ -134,52 +107,22 @@ pub fn parse_nlri_list(bytes: &[u8], add_path: bool) -> Result<Vec<Nlri>, Parser
 /// Parse IPv6 NLRI list. When add_path is true (RFC 7911), each entry is
 /// preceded by a 4-byte path identifier.
 pub fn parse_nlri_v6_list(bytes: &[u8], add_path: bool) -> Result<Vec<Nlri>, ParserError> {
-    let mut cursor = 0;
+    let mut reader = ByteReader::new(bytes);
     let mut nlri_list = Vec::new();
 
-    while cursor < bytes.len() {
-        let path_id = parse_path_id(&bytes[cursor..], add_path)?;
-        if path_id.is_some() {
-            cursor += PATH_ID_LEN;
-        }
-
-        let prefix_length = bytes[cursor];
-        cursor += 1;
-
-        let byte_len = validate_and_calculate_byte_len(
-            prefix_length,
-            MAX_IPV6_PREFIX_LEN,
-            bytes.len() - cursor,
-        )?;
-
-        let mut ip_buffer = [0; 16];
-        ip_buffer[..byte_len].copy_from_slice(&bytes[cursor..(byte_len + cursor)]);
-
-        let net = Ipv6Net {
-            address: Ipv6Addr::from(ip_buffer),
-            prefix_length,
-        };
-
+    while !reader.is_empty() {
+        let (path_id, octets, prefix_length) =
+            read_nlri_entry::<16>(&mut reader, add_path, MAX_IPV6_PREFIX_LEN)?;
         nlri_list.push(Nlri {
-            prefix: IpNetwork::V6(net),
+            prefix: IpNetwork::V6(Ipv6Net {
+                address: Ipv6Addr::from(octets),
+                prefix_length,
+            }),
             path_id,
         });
-        cursor += byte_len;
     }
 
     Ok(nlri_list)
-}
-
-pub fn read_u32(bytes: &[u8]) -> Result<u32, ParserError> {
-    match bytes.len() {
-        4 => Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-        _ => Err(ParserError::BgpError {
-            error: super::msg_notification::BgpError::UpdateMessageError(
-                super::msg_notification::UpdateMessageError::AttributeLengthError,
-            ),
-            data: Vec::new(),
-        }),
-    }
 }
 
 /// Validates if an IPv4 address is a valid unicast host address.
@@ -355,6 +298,12 @@ mod tests {
                 true,
             ),
             ("add_path truncated path_id", vec![0x00, 0x01], true),
+            ("add_path bare path_id", vec![0, 0, 0, 1], true),
+            (
+                "add_path bare path_id after valid entry",
+                vec![0, 0, 0, 1, 24, 0x0a, 0x0b, 0x0c, 0, 0, 0, 2],
+                true,
+            ),
         ];
 
         for (name, data, add_path) in test_cases {
@@ -535,6 +484,12 @@ mod tests {
                 true,
             ),
             ("add_path truncated path_id", vec![0x00, 0x01], true),
+            ("add_path bare path_id", vec![0, 0, 0, 1], true),
+            (
+                "add_path bare path_id after valid entry",
+                vec![0, 0, 0, 1, 32, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 2],
+                true,
+            ),
         ];
 
         for (name, data, add_path) in test_cases {

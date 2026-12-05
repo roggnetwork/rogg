@@ -15,6 +15,7 @@
 pub mod bgpls;
 pub mod bgpls_attr;
 pub mod bgpls_nlri;
+pub mod byte_reader;
 pub mod community;
 pub mod ext_community;
 pub mod large_community;
