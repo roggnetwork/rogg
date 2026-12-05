@@ -19,7 +19,12 @@ mod utils;
 pub use utils::bmp::*;
 pub use utils::*;
 
+use bgpgg::bgp::msg::{AddPathMask, MessageFormat, BGP_HEADER_SIZE_BYTES, MAX_MESSAGE_SIZE};
+use bgpgg::bgp::msg_update::UpdateMessage;
+use bgpgg::bgp::msg_update_types::{attr_flags, attr_type_code};
+use bgpgg::bmp::msg::MessageType as BmpMessageType;
 use bgpgg::bmp::msg_termination::TerminationReason;
+use bgpgg::bmp::utils::PEER_HEADER_SIZE;
 use bgpgg::grpc::proto::{
     remove_route_request, BgpState, ListRoutesRequest, RemoveRouteRequest, SessionConfig,
 };
@@ -557,4 +562,104 @@ async fn test_configured_bmp_server() {
     let servers = server.client.get_bmp_servers().await.unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0], bmp_addr.to_string());
+}
+
+/// BMP mirrors received UPDATEs, but the peer task coalesces back-to-back
+/// UPDATEs into one batch (up to ROUTE_FLUSH_WATERMARK, 1000 routes). The
+/// mirrored withdrawals must still fit 4096 octets (RFC 4271 Section 4).
+#[tokio::test]
+async fn test_route_monitoring_large_withdrawal_is_split() {
+    let mut bmp_server = FakeBmpServer::new().await;
+    let mut server = setup_server_with_passive_peer().await;
+    let mut peer = FakePeer::connect_and_handshake(
+        None,
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_capability_4byte_asn(65002)]),
+    )
+    .await;
+    setup_bmp_monitoring(&mut server, &mut bmp_server).await;
+    let _peer_up = bmp_server.read_peer_up().await;
+
+    // 1800 /24s, 600 per UPDATE: two UPDATEs (1200 routes, 4800 octets) share a batch
+    let prefixes: Vec<[u8; 4]> = (0..1800u32)
+        .map(|i| [24, 10, (i / 256) as u8, (i % 256) as u8])
+        .collect();
+    let as_path = build_attr_bytes(
+        attr_flags::TRANSITIVE,
+        attr_type_code::AS_PATH,
+        6,
+        &[2, 1, 0x00, 0x00, 0xfd, 0xea], // AS_SEQUENCE [65002]
+    );
+    let attrs = [
+        attr_origin_igp(),
+        as_path,
+        attr_next_hop(Ipv4Addr::new(192, 168, 1, 1)),
+    ];
+    let attrs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+    let per_update = 600;
+    let chunks: Vec<Vec<u8>> = prefixes
+        .chunks(per_update)
+        .map(|chunk| chunk.concat())
+        .collect();
+
+    let announce: Vec<u8> = chunks
+        .iter()
+        .flat_map(|nlri| build_raw_update(&[], &attrs, nlri, None))
+        .collect();
+    peer.send_raw(&announce).await;
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| routes.len() == prefixes.len())
+        },
+        "Timeout waiting for routes",
+    )
+    .await;
+
+    // All withdrawal UPDATEs in one write, so they are coalesced
+    let withdraw: Vec<u8> = chunks
+        .iter()
+        .flat_map(|nlri| build_raw_update(nlri, &[], &[], None))
+        .collect();
+    peer.send_raw(&withdraw).await;
+
+    let format = MessageFormat {
+        use_4byte_asn: true,
+        add_path: AddPathMask::NONE,
+        is_ebgp: false,
+        enhanced_rr: false,
+    };
+    let (mut withdrawn, mut coalesced) = (0, 0);
+    while withdrawn < prefixes.len() {
+        let (message_type, body) = bmp_server.read_message().await;
+        if message_type != BmpMessageType::RouteMonitoring.as_u8() {
+            continue;
+        }
+        let bgp = &body[PEER_HEADER_SIZE..];
+        let update =
+            UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format).unwrap();
+        let count = update.withdrawn_routes().len();
+        if count > 0 {
+            let length = u16::from_be_bytes([bgp[16], bgp[17]]);
+            assert!(
+                length <= MAX_MESSAGE_SIZE,
+                "withdrawal UPDATE of {length} octets"
+            );
+        }
+        // More than one received UPDATE's worth: coalesced, then split to fit
+        if count > per_update {
+            coalesced += 1;
+        }
+        withdrawn += count;
+    }
+    assert_eq!(withdrawn, prefixes.len());
+    assert!(
+        coalesced > 0,
+        "withdrawals were not coalesced, test proves nothing"
+    );
 }

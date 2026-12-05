@@ -367,55 +367,32 @@ fn build_export_unknown_attrs(path: &Path, ctx: &PeerExportContext) -> Vec<PathA
     }
 }
 
-/// Send a serialized UPDATE to a peer with logging.
-fn send_update(ctx: &PeerExportContext, msg: UpdateMessage, count: usize, label: &str) {
-    let serialized = msg.serialize();
-    if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(serialized)) {
-        error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send {label} to peer");
-    } else {
-        info!(count, peer_addr = %ctx.peer_addr, "propagated {label} to peer");
-    }
-}
-
-/// Send withdrawal messages to a peer, splitting IP, LS, and LS-VPN into separate UPDATEs.
+/// Send withdrawal messages to a peer: IP, LS, and LS-VPN in separate UPDATEs,
+/// each split to fit MAX_MESSAGE_SIZE.
 fn send_withdrawals(ctx: &PeerExportContext, withdrawn: Vec<Withdrawal>, format: MessageFormat) {
-    if withdrawn.is_empty() {
-        return;
-    }
-
+    let count = withdrawn.len();
     let (ip_withdrawn, ls_withdrawn, ls_vpn_withdrawn) = split_withdrawals(&withdrawn);
+    let ls = AfiSafi::new(Afi::LinkState, Safi::LinkState);
+    let ls_vpn = AfiSafi::new(Afi::LinkState, Safi::LinkStateVpn);
 
-    if !ip_withdrawn.is_empty() {
-        let count = ip_withdrawn.len();
-        send_update(
-            ctx,
-            UpdateMessage::new_withdraw(ip_withdrawn, format),
-            count,
-            "withdrawals",
-        );
+    let updates = UpdateMessage::new_withdraws(ip_withdrawn, format)
+        .into_iter()
+        .chain(UpdateMessage::new_ls_withdraws(ls_withdrawn, ls, format))
+        .chain(UpdateMessage::new_ls_withdraws(
+            ls_vpn_withdrawn,
+            ls_vpn,
+            format,
+        ));
+    let mut sent = 0;
+    for update in updates {
+        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(update.serialize())) {
+            error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send withdrawals to peer");
+            return;
+        }
+        sent += 1;
     }
-
-    let ls_afi_safi = AfiSafi::new(Afi::LinkState, Safi::LinkState);
-    let ls_vpn_afi_safi = AfiSafi::new(Afi::LinkState, Safi::LinkStateVpn);
-
-    if !ls_withdrawn.is_empty() {
-        let count = ls_withdrawn.len();
-        send_update(
-            ctx,
-            UpdateMessage::new_ls_withdraw(ls_withdrawn, ls_afi_safi, format),
-            count,
-            "LS withdrawals",
-        );
-    }
-
-    if !ls_vpn_withdrawn.is_empty() {
-        let count = ls_vpn_withdrawn.len();
-        send_update(
-            ctx,
-            UpdateMessage::new_ls_withdraw(ls_vpn_withdrawn, ls_vpn_afi_safi, format),
-            count,
-            "LS-VPN withdrawals",
-        );
+    if sent > 0 {
+        info!(count, updates = sent, peer_addr = %ctx.peer_addr, "propagated withdrawals to peer");
     }
 }
 

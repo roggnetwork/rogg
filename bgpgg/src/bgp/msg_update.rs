@@ -19,9 +19,9 @@ pub use super::msg_update_types::{
 };
 
 use super::bgpls_attr::LsAttr;
-use super::bgpls_nlri::LsNlri;
+use super::bgpls_nlri::{write_ls_nlri_list, LsNlri};
 use super::byte_reader::ByteReader;
-use super::msg::{Message, MessageFormat, MessageType};
+use super::msg::{Message, MessageFormat, MessageType, MAX_MESSAGE_SIZE, MIN_UPDATE_SIZE};
 use super::msg_notification::{BgpError, UpdateMessageError};
 use super::msg_update_codec::{
     format_bytes_hex, read_path_attributes, validate_well_known_mandatory_attributes,
@@ -36,6 +36,37 @@ use crate::log::warn;
 use crate::net::IpNetwork;
 use crate::rib::Path;
 use std::collections::HashSet;
+use std::mem;
+use std::slice;
+
+/// MP_UNREACH_NLRI attribute header: flags, type, extended length (2), AFI (2), SAFI (1).
+const MP_UNREACH_HEADER_SIZE: usize = 7;
+
+/// Room left for withdrawn NLRI in one UPDATE: in Withdrawn Routes, or
+/// inside MP_UNREACH_NLRI (RFC 4271 Section 4).
+const WITHDRAWN_ROUTES_BUDGET: usize = (MAX_MESSAGE_SIZE - MIN_UPDATE_SIZE) as usize;
+const MP_UNREACH_BUDGET: usize = WITHDRAWN_ROUTES_BUDGET - MP_UNREACH_HEADER_SIZE;
+
+/// Split `items` in order into chunks whose encoded size fits `budget`. An item
+/// larger than `budget` gets a chunk of its own.
+fn chunk_by_size<T>(items: Vec<T>, budget: usize, size: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+    let mut chunks = Vec::new();
+    let mut chunk = Vec::new();
+    let mut used = 0;
+    for item in items {
+        let item_size = size(&item);
+        if !chunk.is_empty() && used + item_size > budget {
+            chunks.push(mem::take(&mut chunk));
+            used = 0;
+        }
+        used += item_size;
+        chunk.push(item);
+    }
+    if !chunk.is_empty() {
+        chunks.push(chunk);
+    }
+    chunks
+}
 
 fn malformed_attribute_list() -> ParserError {
     ParserError::BgpError {
@@ -163,6 +194,34 @@ impl UpdateMessage {
             nlri_list: vec![],
             format,
         }
+    }
+
+    /// Withdrawal UPDATEs of at most MAX_MESSAGE_SIZE octets (RFC 4271 Section 4).
+    /// IPv4 goes in Withdrawn Routes and IPv6 in MP_UNREACH_NLRI, in separate UPDATEs.
+    pub fn new_withdraws(withdrawn: Vec<Nlri>, format: MessageFormat) -> Vec<Self> {
+        let (ipv4, ipv6): (Vec<_>, Vec<_>) = withdrawn
+            .into_iter()
+            .partition(|nlri| matches!(nlri.prefix, IpNetwork::V4(_)));
+        let size = |nlri: &Nlri| write_nlri_list(slice::from_ref(nlri)).len();
+        let ipv4 = chunk_by_size(ipv4, WITHDRAWN_ROUTES_BUDGET, size);
+        let ipv6 = chunk_by_size(ipv6, MP_UNREACH_BUDGET, size);
+        ipv4.into_iter()
+            .chain(ipv6)
+            .map(|chunk| Self::new_withdraw(chunk, format))
+            .collect()
+    }
+
+    /// BGP-LS withdrawal UPDATEs of at most MAX_MESSAGE_SIZE octets.
+    pub fn new_ls_withdraws(
+        ls_withdrawn: Vec<LsNlri>,
+        afi_safi: AfiSafi,
+        format: MessageFormat,
+    ) -> Vec<Self> {
+        let size = |nlri: &LsNlri| write_ls_nlri_list(slice::from_ref(nlri)).len();
+        chunk_by_size(ls_withdrawn, MP_UNREACH_BUDGET, size)
+            .into_iter()
+            .map(|chunk| Self::new_ls_withdraw(chunk, afi_safi, format))
+            .collect()
     }
 
     /// Create a withdrawal UPDATE for BGP-LS routes via MP_UNREACH_NLRI.
@@ -1295,6 +1354,88 @@ mod tests {
         // 192.168.1.0/24 = 1 byte (prefix length) + 3 bytes (address) = 4 bytes
         // Total = 8 bytes
         assert_eq!(message.withdrawn_routes_len, 8);
+    }
+
+    #[test]
+    fn test_chunk_by_size() {
+        // Each item is (name, size); expected chunks list item names
+        type Case = (&'static str, Vec<(char, usize)>, Vec<&'static str>);
+        let budget = 10;
+        let cases: Vec<Case> = vec![
+            ("empty", vec![], vec![]),
+            ("all fit", vec![('a', 3), ('b', 3), ('c', 3)], vec!["abc"]),
+            ("exactly budget", vec![('a', 5), ('b', 5)], vec!["ab"]),
+            (
+                "one over",
+                vec![('a', 5), ('b', 5), ('c', 1)],
+                vec!["ab", "c"],
+            ),
+            (
+                "several chunks",
+                vec![('a', 4), ('b', 4), ('c', 4), ('d', 4), ('e', 4)],
+                vec!["ab", "cd", "e"],
+            ),
+            (
+                "keeps order",
+                vec![('a', 6), ('b', 2), ('c', 6), ('d', 2)],
+                vec!["ab", "cd"],
+            ),
+            (
+                "item over budget",
+                vec![('a', 2), ('b', 12), ('c', 2)],
+                vec!["a", "b", "c"],
+            ),
+        ];
+        for (name, items, expected) in cases {
+            let chunks: Vec<String> = chunk_by_size(items, budget, |(_, size)| *size)
+                .into_iter()
+                .map(|chunk| chunk.into_iter().map(|(item, _)| item).collect())
+                .collect();
+            assert_eq!(chunks, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_new_withdraws_fit_max_message_size() {
+        let ipv4 = |i: u32| Nlri {
+            prefix: IpNetwork::V4(Ipv4Net {
+                address: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
+                prefix_length: 24,
+            }),
+            path_id: None,
+        };
+        let ipv6 = |i: u32| Nlri {
+            prefix: IpNetwork::V6(Ipv6Net {
+                address: Ipv6Addr::from((0x2001_0db8_u128 << 96) + (u128::from(i) << 80)),
+                prefix_length: 48,
+            }),
+            path_id: Some(i),
+        };
+        // (IPv4 count, IPv6 count, format, expected UPDATE count)
+        let cases = [
+            (0, 0, DEFAULT_FORMAT, 0),
+            (1, 0, DEFAULT_FORMAT, 1),
+            (1, 1, DEFAULT_FORMAT, 2),
+            (1018, 0, DEFAULT_FORMAT, 1), // 1018 * 4 bytes = 4072, just fits
+            (1019, 0, DEFAULT_FORMAT, 2),
+            (3000, 700, ADDPATH_FORMAT, 5), // 3 IPv4 + 2 IPv6 (11 bytes each with path ID)
+        ];
+        for (v4_count, v6_count, format, expected) in cases {
+            let withdrawn: Vec<Nlri> = (0..v4_count)
+                .map(ipv4)
+                .chain((0..v6_count).map(ipv6))
+                .collect();
+            let updates = UpdateMessage::new_withdraws(withdrawn.clone(), format);
+            assert_eq!(updates.len(), expected, "{v4_count}/{v6_count}");
+
+            let mut sent = Vec::new();
+            for update in &updates {
+                let bytes = update.serialize();
+                assert!(bytes.len() <= MAX_MESSAGE_SIZE as usize, "{}", bytes.len());
+                sent.extend(update.withdrawn_routes());
+            }
+            assert_eq!(sent, withdrawn, "{v4_count}/{v6_count}");
+        }
     }
 
     #[test]
