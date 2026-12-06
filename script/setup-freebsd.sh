@@ -10,6 +10,15 @@ pkg install -y bash protobuf curl gmake sudo
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 (cd "$(dirname "$0")/.." && "$HOME/.cargo/bin/rustup" toolchain install)
 
+# cargo-nextest has no FreeBSD package; use the release binary.
+NEXTEST_VERSION=0.9.152
+NEXTEST_SHA256=0b2bcb3ad7887140e6ca7a42a0277c14eaa2931aad080b5ca3796ce917c346df
+NEXTEST_TAR=/tmp/cargo-nextest.tar.gz
+curl --proto '=https' --tlsv1.2 -sSfL -o "$NEXTEST_TAR" \
+    "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-freebsd.tar.gz"
+[ "$(sha256 -q "$NEXTEST_TAR")" = "$NEXTEST_SHA256" ]
+tar xzf "$NEXTEST_TAR" -C "$HOME/.cargo/bin"
+
 # Loopback aliases for tests (FreeBSD requires explicit aliases unlike Linux)
 jot 19 2 | xargs -I{} ifconfig lo0 alias 127.0.0.{}
 

@@ -27,7 +27,7 @@ use bgpgg::grpc::proto::{
 use conf::bgp::BgpConfig;
 use conf::language_bgp::OriginateRoute;
 use std::net::Ipv4Addr;
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 
 #[tokio::test]
 async fn test_add_peer_failure() {
@@ -40,30 +40,24 @@ async fn test_add_peer_failure() {
     let peers = server1.client.get_peers().await.unwrap();
     assert_eq!(peers.len(), 0);
 
-    // Start a listener that accepts then immediately closes connections
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let reject_port = listener.local_addr().unwrap().port();
-    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let _ = listener.accept().await;
-        let _ = accepted_tx.send(());
-    });
+    // Bind a port without listening, so connections to it are refused. The
+    // socket stays bound for the whole test: if the port were freed, a
+    // retry could pick it as its source port and connect to itself.
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
 
-    // Add peer pointing at the rejecting listener
     let result = server1
         .client
         .add_peer(
             "127.0.0.1".to_string(),
             Some(SessionConfig {
-                port: Some(reject_port as u32),
+                port: Some(closed_port as u32),
                 ..Default::default()
             }),
         )
         .await;
     assert!(result.is_ok());
-
-    // Wait for TCP connection to be accepted (proves peer left initial Idle)
-    accepted_rx.await.unwrap();
 
     // Connection failures cycle Connect (dialing) <-> Active (listening,
     // ConnectRetry armed); the peer never reaches Established.

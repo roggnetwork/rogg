@@ -19,6 +19,7 @@
 
 #![allow(dead_code)]
 
+use std::env;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -350,16 +351,19 @@ fn ggsh_bin_path() -> PathBuf {
 }
 
 /// Resolve a binary location: explicit env var first, then
-/// `<workspace-target>/debug/<name>`. Falls through to `release` when
-/// debug isn't built so `cargo test --release` still works.
+/// `<target-dir>/debug/<name>`, where target-dir is the one this test was
+/// built into, so a custom CARGO_TARGET_DIR works. Falls through to
+/// `release` when debug isn't built so `cargo test --release` still works.
 fn bin_path(env_var: &str, name: &str) -> PathBuf {
-    if let Some(p) = std::env::var_os(env_var) {
+    if let Some(p) = env::var_os(env_var) {
         return PathBuf::from(p);
     }
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace = manifest.parent().expect("workspace root");
+    // Cargo sets CARGO_TARGET_TMPDIR to <target-dir>/tmp for integration tests.
+    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .expect("target dir");
     for profile in ["debug", "release"] {
-        let candidate = workspace.join("target").join(profile).join(name);
+        let candidate = target_dir.join(profile).join(name);
         if candidate.exists() {
             return candidate;
         }
