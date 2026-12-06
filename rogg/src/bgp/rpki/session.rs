@@ -360,15 +360,22 @@ impl CacheSession {
 
                 // Refresh timer -> send Serial Query
                 _ = time::sleep_until(self.refresh_deadline) => {
-                    if let (Some(session_id), Some(serial)) = (self.session_id, self.serial_number) {
-                        let query = Message::SerialQuery(SerialQuery { session_id, serial });
-                        if let Err(err) = writer.write_all(&query.serialize()).await {
-                            warn!(%addr, %err, "failed to send serial query");
-                            return SessionResult::Disconnected;
+                    // No session yet, e.g. after No Data Available: ask for the full table.
+                    let query = match (self.session_id, self.serial_number) {
+                        (Some(session_id), Some(serial)) => {
+                            debug!(%addr, ?serial, "sending refresh serial query");
+                            Message::SerialQuery(SerialQuery { session_id, serial })
                         }
-                        self.syncing = false;
-                        debug!(%addr, ?serial, "sent refresh serial query");
+                        _ => {
+                            debug!(%addr, "sending refresh reset query");
+                            Message::ResetQuery(ResetQuery)
+                        }
+                    };
+                    if let Err(err) = writer.write_all(&query.serialize()).await {
+                        warn!(%addr, %err, "failed to send refresh query");
+                        return SessionResult::Disconnected;
                     }
+                    self.syncing = false;
                     self.refresh_deadline = Instant::now() + Duration::from_secs(self.refresh_interval);
                 }
 
@@ -643,12 +650,15 @@ impl CacheSession {
         None
     }
 
-    fn handle_msg_error_report(&self, report: ErrorReport) -> Option<SessionResult> {
+    fn handle_msg_error_report(&mut self, report: ErrorReport) -> Option<SessionResult> {
         let addr = self.config.addr;
         // Never send Error Report in response to Error Report (RFC 8210)
         match report.error_code {
             ErrorCode::NoDataAvailable => {
                 info!(%addr, "cache has no data available, will retry");
+                // RFC 8210 Section 8.4: retry with Reset Queries.
+                self.reset_session();
+                self.refresh_deadline = Instant::now() + Duration::from_secs(self.retry_interval);
                 None
             }
             _ => {
