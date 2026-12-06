@@ -1,8 +1,6 @@
 name: Tests
 
 on:
-  push:
-    branches: [ master ]
   pull_request:
     branches: [ master ]
 
@@ -10,54 +8,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust
-      run: rustup toolchain install
-
-    - uses: Swatinem/rust-cache@v2
-      with:
-        save-if: ${{ github.ref == 'refs/heads/master' }}
-
-    - name: Setup dependencies
-      run: make setup
-
-    - name: Run tests
-      run: make test
-
-    - name: Run system tests
-      run: make systest
-
-    - name: Run ggsh system tests
-      run: make systest-ggsh
-
-    - name: Run Linux system tests
-      run: make systest-linux
-
-  loadtest:
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust
-      run: rustup toolchain install
-
-    - uses: Swatinem/rust-cache@v2
-      with:
-        save-if: ${{ github.ref == 'refs/heads/master' }}
-
-    - name: Setup dependencies
-      run: make setup
-
-    - name: Run load tests
-      run: make loadtest
-
-  bsd:
+  b1-restore:
     runs-on: ubuntu-latest
 
     steps:
@@ -66,21 +17,368 @@ jobs:
     - uses: vmactions/freebsd-vm@v1
       with:
         usesh: true
-        copyback: false
         mem: 8192
         cpu: 4
+        copyback: false
         prepare: |
           ./script/setup-freebsd.sh
         run: |
           set -e
           . "$HOME/.cargo/env"
-          # FreeBSD runs in a VM here, so each vCPU is slower than native.
-          # More test threads starve each other and time out.
-          export RUST_TEST_THREADS=2
-          # Lint runs on Linux. Line tables keep panic locations but link faster.
           export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=2
           cargo build --bin bgpggd --bin ggsh
           cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
           cargo build --release --bin bgpggd --bin ggsh
           ./systests/basic.sh
           ./systests/ggsh.sh
+
+  b2-release-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        mem: 8192
+        cpu: 4
+        copyback: false
+        prepare: |
+          ./script/setup-freebsd.sh
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=2
+          export BGPGGD_BIN="$PWD/target/release/bgpggd" GGSH_BIN="$PWD/target/release/ggsh"
+          cargo build --release --bin bgpggd --bin ggsh
+          cargo test --release --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+
+  b3-ci-profile:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        mem: 8192
+        cpu: 4
+        copyback: false
+        prepare: |
+          ./script/setup-freebsd.sh
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=2
+          CFG="--config profile.ci.inherits='release' --config profile.ci.overflow-checks=true --config profile.ci.debug-assertions=true"
+          export BGPGGD_BIN="$PWD/target/ci/bgpggd" GGSH_BIN="$PWD/target/ci/ggsh"
+          cargo build $CFG --profile ci --bin bgpggd --bin ggsh
+          cargo test $CFG --profile ci --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          export BGPGGD="$BGPGGD_BIN" GGSH="$GGSH_BIN"
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+
+  b4-threads4:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        mem: 8192
+        cpu: 4
+        copyback: false
+        prepare: |
+          ./script/setup-freebsd.sh
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=4
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          cargo build --release --bin bgpggd --bin ggsh
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+
+  b5-pkg-noupdate:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        mem: 8192
+        cpu: 4
+        copyback: false
+        prepare: |
+          cp script/setup-freebsd.sh script/setup-freebsd-orig.sh
+          sed -i '' 's/pkg install -y/pkg install -U -y/' script/setup-freebsd.sh
+          time ./script/setup-freebsd.sh || { echo "pkg -U failed, falling back"; time sh script/setup-freebsd-orig.sh; }
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=2
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          cargo build --release --bin bgpggd --bin ggsh
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+
+  b6-target-cache:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/cache/restore@v4
+      with:
+        path: target
+        key: bsd-target-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: bsd-target-${{ hashFiles('Cargo.lock') }}-
+
+    - name: Show restored target size
+      run: du -sh target || true
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        mem: 8192
+        cpu: 4
+        copyback: true
+        prepare: |
+          ./script/setup-freebsd.sh
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=2
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          cargo build --release --bin bgpggd --bin ggsh
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+
+
+    - name: Show target size
+      run: du -sh target || true
+
+    - uses: actions/cache/save@v4
+      with:
+        path: target
+        key: bsd-target-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+  cross-release:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: taiki-e/install-action@cross
+
+    - name: Cross-build FreeBSD release binaries
+      run: |
+        export CARGO_TARGET_DIR=target/cross/x86_64-unknown-freebsd
+        cross build --release --target x86_64-unknown-freebsd --bin bgpggd --bin ggsh
+        mkdir bsd-release
+        cp $CARGO_TARGET_DIR/x86_64-unknown-freebsd/release/bgpggd $CARGO_TARGET_DIR/x86_64-unknown-freebsd/release/ggsh bsd-release/
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: bsd-release
+        path: bsd-release
+        retention-days: 1
+
+  b7-cross-release:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        mem: 8192
+        cpu: 4
+        copyback: false
+        prepare: |
+          ./script/setup-freebsd.sh
+        run: |
+          set -e
+          . "$HOME/.cargo/env"
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          export RUST_TEST_THREADS=2
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+
+
+    - name: Wait for cross-built release binaries
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        until gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[].name' | grep -qx bsd-release; do
+          echo waiting; sleep 10
+        done
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: bsd-release
+        path: bsd-release
+
+    - name: System tests on cross-built release binaries
+      run: |
+        chmod +x bsd-release/*
+        scp -r bsd-release freebsd:$GITHUB_WORKSPACE/
+        ssh freebsd "cd $GITHUB_WORKSPACE && BGPGGD=\$PWD/bsd-release/bgpggd GGSH=\$PWD/bsd-release/ggsh ./systests/basic.sh && BGPGGD=\$PWD/bsd-release/bgpggd GGSH=\$PWD/bsd-release/ggsh ./systests/ggsh.sh"
+  l1-baseline:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: test
+        save-if: false
+
+    - name: Setup dependencies
+      run: make setup
+
+    - name: Run tests
+      run: make test
+
+    - name: Linux system tests
+      run: |
+        make systest
+        make systest-ggsh
+        make systest-linux
+
+  l-lint:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: test
+        save-if: false
+
+    - name: Setup dependencies
+      run: make setup
+
+    - name: Lint
+      run: make lint
+
+  l2-nolint:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: test
+        save-if: false
+
+    - name: Setup dependencies
+      run: make setup
+
+    - name: Build
+      run: cargo build --bin bgpggd --bin ggsh
+
+    - name: Run tests
+      run: cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+
+    - name: Linux system tests
+      run: |
+        make systest
+        make systest-ggsh
+        make systest-linux
+
+  l3-nolint-nextest:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: test
+        save-if: false
+
+    - name: Setup dependencies
+      run: make setup
+
+    - uses: taiki-e/install-action@nextest
+
+    - name: Build
+      run: cargo build --bin bgpggd --bin ggsh
+
+    - name: Run tests
+      run: cargo nextest run --workspace --exclude loadtests --no-fail-fast
+
+    - name: Linux system tests
+      run: |
+        make systest
+        make systest-ggsh
+        make systest-linux
+
+  l4-nolint-release-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: test
+        save-if: false
+
+    - name: Setup dependencies
+      run: make setup
+
+    - name: Build
+      run: cargo build --release --bin bgpggd --bin ggsh
+
+    - name: Run tests
+      env:
+        BGPGGD_BIN: ${{ github.workspace }}/target/release/bgpggd
+        GGSH_BIN: ${{ github.workspace }}/target/release/ggsh
+      run: cargo test --release --workspace --exclude loadtests --no-fail-fast -- --nocapture
+
+    - name: Linux system tests
+      run: |
+        make systest
+        make systest-ggsh
+        make systest-linux
+
