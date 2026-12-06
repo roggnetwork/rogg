@@ -137,7 +137,7 @@ See [docs/testing.md](docs/testing.md) for the helpers.
 ## Gotchas
 
 - **Cross-platform**: CI runs the tests on Linux and on FreeBSD (in a slow
-  QEMU VM, `RUST_TEST_THREADS=1`). Put OS-specific socket code behind
+  QEMU VM, `RUST_TEST_THREADS=2`). Put OS-specific socket code behind
   `src/net/{linux,bsd}.rs` and `cfg(target_os)`. Don't assume Linux-only
   APIs. Tests with timing assumptions must be generous, or they flake on BSD.
 - **Wire encoding**: for bugs in what we send (e.g. attribute lengths,

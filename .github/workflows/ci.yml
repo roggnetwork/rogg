@@ -68,14 +68,15 @@ jobs:
         usesh: true
         copyback: false
         mem: 8192
+        cpu: 4
         prepare: |
           ./script/setup-freebsd.sh
         run: |
           set -e
           . "$HOME/.cargo/env"
-          # FreeBSD runs under QEMU here, so each "vCPU" is much slower than
-          # native. Parallel tests starve each other and time out -- run serially.
-          export RUST_TEST_THREADS=1
+          # FreeBSD runs in a VM here, so each vCPU is slower than native.
+          # More test threads starve each other and time out.
+          export RUST_TEST_THREADS=2
           # Lint runs on Linux. Line tables keep panic locations but link faster.
           export CARGO_PROFILE_DEV_DEBUG=line-tables-only
           cargo build --bin bgpggd --bin ggsh
