@@ -58,6 +58,23 @@ pub struct GracefulRestartState {
     pub loc_rib_received: HashMap<AfiSafi, bool>,
 }
 
+/// RFC 9494 Section 5: LLGR applies only to families we advertised it for.
+/// Stays Some if the peer sent the capability, so it still gets LLGR_STALE routes.
+fn negotiate_llgr(
+    local: Option<&LlgrCapability>,
+    peer: Option<&LlgrCapability>,
+) -> Option<LlgrCapability> {
+    let mut negotiated = peer?.clone();
+    negotiated.entries.retain(|entry| {
+        local.is_some_and(|cap| {
+            cap.entries
+                .iter()
+                .any(|ours| ours.afi_safi == entry.afi_safi)
+        })
+    });
+    Some(negotiated)
+}
+
 /// RFC 7911 Section 4: per AFI/SAFI, a side sends ADD-PATH if it can send
 /// and the other side can receive.
 fn negotiate_add_path(
@@ -121,7 +138,7 @@ impl PeerCapabilities {
             add_path: negotiate_add_path(local.add_path.as_ref(), peer.add_path.as_ref()),
             // RFC 4724 Section 4.2: helper procedures depend on the peer's capability
             graceful_restart: peer.graceful_restart.clone(),
-            llgr: peer.llgr.clone(),
+            llgr: negotiate_llgr(local.llgr.as_ref(), peer.llgr.as_ref()),
         }
     }
 
