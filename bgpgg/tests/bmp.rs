@@ -608,58 +608,65 @@ async fn test_route_monitoring_large_withdrawal_is_split() {
         .iter()
         .flat_map(|nlri| build_raw_update(&[], &attrs, nlri, None))
         .collect();
-    peer.send_raw(&announce).await;
-    poll_until(
-        || async {
-            server
-                .client
-                .list_routes(ListRoutesRequest::default())
-                .await
-                .is_ok_and(|routes| routes.len() == prefixes.len())
-        },
-        "Timeout waiting for routes",
-    )
-    .await;
-
-    // All withdrawal UPDATEs in one write, so they are coalesced
+    // All withdrawal UPDATEs in one write, so they are usually coalesced
     let withdraw: Vec<u8> = chunks
         .iter()
         .flat_map(|nlri| build_raw_update(nlri, &[], &[], None))
         .collect();
-    peer.send_raw(&withdraw).await;
-
     let format = MessageFormat {
         use_4byte_asn: true,
         add_path: AddPathMask::NONE,
         is_ebgp: false,
         enhanced_rr: false,
     };
-    let (mut withdrawn, mut coalesced) = (0, 0);
-    while withdrawn < prefixes.len() {
-        let (message_type, body) = bmp_server.read_message().await;
-        if message_type != BmpMessageType::RouteMonitoring.as_u8() {
-            continue;
+
+    // The 10ms flush timer can split the batch on a slow host, so retry
+    let mut coalesced = 0;
+    for _ in 0..10 {
+        peer.send_raw(&announce).await;
+        poll_until(
+            || async {
+                server
+                    .client
+                    .list_routes(ListRoutesRequest::default())
+                    .await
+                    .is_ok_and(|routes| routes.len() == prefixes.len())
+            },
+            "Timeout waiting for routes",
+        )
+        .await;
+
+        peer.send_raw(&withdraw).await;
+        let mut withdrawn = 0;
+        while withdrawn < prefixes.len() {
+            let (message_type, body) = bmp_server.read_message().await;
+            if message_type != BmpMessageType::RouteMonitoring.as_u8() {
+                continue;
+            }
+            let bgp = &body[PEER_HEADER_SIZE..];
+            let update =
+                UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format).unwrap();
+            let count = update.withdrawn_routes().len();
+            if count > 0 {
+                let length = u16::from_be_bytes([bgp[16], bgp[17]]);
+                assert!(
+                    length <= MAX_MESSAGE_SIZE,
+                    "withdrawal UPDATE of {length} octets"
+                );
+            }
+            // More than one received UPDATE's worth: coalesced, then split to fit
+            if count > per_update {
+                coalesced += 1;
+            }
+            withdrawn += count;
         }
-        let bgp = &body[PEER_HEADER_SIZE..];
-        let update =
-            UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format).unwrap();
-        let count = update.withdrawn_routes().len();
-        if count > 0 {
-            let length = u16::from_be_bytes([bgp[16], bgp[17]]);
-            assert!(
-                length <= MAX_MESSAGE_SIZE,
-                "withdrawal UPDATE of {length} octets"
-            );
+        assert_eq!(withdrawn, prefixes.len());
+        if coalesced > 0 {
+            break;
         }
-        // More than one received UPDATE's worth: coalesced, then split to fit
-        if count > per_update {
-            coalesced += 1;
-        }
-        withdrawn += count;
     }
-    assert_eq!(withdrawn, prefixes.len());
     assert!(
         coalesced > 0,
-        "withdrawals were not coalesced, test proves nothing"
+        "withdrawals were never coalesced, test proves nothing"
     );
 }
