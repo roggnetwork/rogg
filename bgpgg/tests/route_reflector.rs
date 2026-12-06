@@ -871,4 +871,42 @@ async fn test_rr_next_hop_self() {
         ),
     ])
     .await;
+
+    // RFC 4456 Section 10: a route reflected from another client keeps its
+    // NEXT_HOP, even toward client_nhs.
+    announce_route(
+        &client,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.1.0.0/24".to_string(),
+            next_hop: "192.168.4.1".to_string(),
+            ..Default::default()
+        })),
+    )
+    .await;
+
+    poll_rib(&[(
+        &client_nhs,
+        vec![
+            expected_route(
+                "10.0.0.0/24",
+                PathParams {
+                    next_hop: rr.address.to_string(),
+                    ..path_base.clone()
+                },
+            ),
+            expected_route(
+                "10.1.0.0/24",
+                PathParams {
+                    next_hop: "192.168.4.1".to_string(),
+                    peer_address: rr.address.to_string(),
+                    origin: Some(Origin::Igp),
+                    local_pref: Some(100),
+                    originator_id: Some("4.4.4.4".to_string()),
+                    cluster_list: vec!["2.2.2.2".to_string()],
+                    ..Default::default()
+                },
+            ),
+        ],
+    )])
+    .await;
 }
