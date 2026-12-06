@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::config::{commit_config, save_config};
+use super::config::{commit_config, save_config, ERR_NO_CONFIG_FILE};
 use super::{
     bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
     GetPeersResponse, PeerInfo, PolicyDirection, ResetType,
@@ -36,6 +36,7 @@ use conf::bgp::{
 
 use conf::fs::{list_snapshots, load_snapshot, SnapshotInfo, SNAPSHOT_COUNT};
 use regex::Regex;
+use std::fs::File;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -415,15 +416,29 @@ impl BgpServer {
                     .await;
             }
             MgmtOp::ListConfigSnapshots { response } => {
-                let _ = response.send(list_snapshots(&self.config_path, SNAPSHOT_COUNT));
+                let snapshots = match &self.config_path {
+                    Some(path) => list_snapshots(path, SNAPSHOT_COUNT),
+                    None => Vec::new(),
+                };
+                let _ = response.send(snapshots);
             }
         }
     }
 
+    /// Take the shared lock on rogg.conf so a configure session can't commit
+    /// underneath an imperative change. No-op without a config file.
+    fn shared_config_lock(&self) -> Result<Option<File>, String> {
+        match &self.config_path {
+            Some(path) => conf::fs::acquire_shared_lock(path).map(Some),
+            None => Ok(None),
+        }
+    }
+
     fn verify_session_uuid(&self, session_uuid: &str) -> Result<(), String> {
+        let path = self.config_path.as_ref().ok_or(ERR_NO_CONFIG_FILE)?;
         let parsed = uuid::Uuid::parse_str(session_uuid)
             .map_err(|_| "session_uuid is not a valid UUID".to_string())?;
-        match conf::fs::read_session_uuid(&self.config_path) {
+        match conf::fs::read_session_uuid(path) {
             Ok(Some(file_uuid)) => {
                 if file_uuid == parsed {
                     Ok(())
@@ -456,7 +471,11 @@ impl BgpServer {
             let _ = response.send(Err(e));
             return;
         }
-        let text = match load_snapshot(&self.config_path, index) {
+        let Some(path) = &self.config_path else {
+            let _ = response.send(Err(ERR_NO_CONFIG_FILE.to_string()));
+            return;
+        };
+        let text = match load_snapshot(path, index) {
             Ok(text) => text,
             Err(e) => {
                 let _ = response.send(Err(format!("failed to read snapshot {}: {}", index, e)));
@@ -501,7 +520,7 @@ impl BgpServer {
         response: oneshot::Sender<Result<(), String>>,
         bind_addr: SocketAddr,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -540,7 +559,7 @@ impl BgpServer {
         response: oneshot::Sender<Result<(), String>>,
         _bind_addr: SocketAddr,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -572,7 +591,7 @@ impl BgpServer {
         addr: String,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -605,7 +624,7 @@ impl BgpServer {
     }
 
     fn handle_enable_peer(&mut self, addr: String, response: oneshot::Sender<Result<(), String>>) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -787,7 +806,7 @@ impl BgpServer {
         enabled: bool,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1013,7 +1032,7 @@ impl BgpServer {
         response: oneshot::Sender<Result<(), String>>,
         _bind_addr: SocketAddr,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1038,7 +1057,7 @@ impl BgpServer {
         response: oneshot::Sender<Result<(), String>>,
         _bind_addr: SocketAddr,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1092,7 +1111,7 @@ impl BgpServer {
         response: oneshot::Sender<Result<(), String>>,
         _bind_addr: SocketAddr,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1132,7 +1151,7 @@ impl BgpServer {
         response: oneshot::Sender<Result<(), String>>,
         _bind_addr: SocketAddr,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1200,7 +1219,7 @@ impl BgpServer {
         set: DefinedSetConfig,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1364,7 +1383,7 @@ impl BgpServer {
         name: String,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1531,7 +1550,7 @@ impl BgpServer {
         statements: Vec<StatementConfig>,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1583,7 +1602,7 @@ impl BgpServer {
         name: String,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
@@ -1633,7 +1652,7 @@ impl BgpServer {
         _default_action: Option<crate::policy::PolicyResult>,
         response: oneshot::Sender<Result<(), String>>,
     ) {
-        let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
+        let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));

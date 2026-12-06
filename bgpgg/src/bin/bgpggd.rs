@@ -53,16 +53,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         process::exit(1);
     });
 
-    for peer_config in &server.config.peers {
-        if let Err(err) = peer_config.validate() {
-            eprintln!(
-                "Error: invalid peer configuration ({}): {}",
-                peer_config.address, err
-            );
-            process::exit(1);
-        }
-    }
-
     let level = match server.config.log_level.to_lowercase().as_str() {
         "error" => LevelFilter::ERROR,
         "warn" => LevelFilter::WARN,

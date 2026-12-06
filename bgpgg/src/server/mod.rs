@@ -135,6 +135,7 @@ pub enum ServerError {
     BindError(io::Error),
     IoError(io::Error),
     ConfigParse(String),
+    InvalidConfig(String),
 }
 
 impl std::fmt::Display for ServerError {
@@ -144,6 +145,7 @@ impl std::fmt::Display for ServerError {
             ServerError::BindError(e) => write!(f, "Failed to bind listener: {}", e),
             ServerError::IoError(e) => write!(f, "I/O error: {}", e),
             ServerError::ConfigParse(msg) => write!(f, "Failed to parse rogg.conf: {}", msg),
+            ServerError::InvalidConfig(msg) => write!(f, "Invalid config: {}", msg),
         }
     }
 }
@@ -556,8 +558,9 @@ pub struct BgpServer {
     pub(crate) vrp_table: VrpTable,
     /// Raw fd of the listener socket, stored for TCP MD5 setup on new peers
     pub(crate) listener_fd: Option<i32>,
-    /// Path to rogg.conf. Commits write here.
-    pub(crate) config_path: PathBuf,
+    /// Path to rogg.conf. Commits write here. `None` when started from a
+    /// `BgpConfig` value: changes stay in memory.
+    pub(crate) config_path: Option<PathBuf>,
     /// This daemon's telemetry. Bound to runtime threads at startup;
     /// hot reload swaps the sink through this handle.
     pub telemetry: Telemetry,
@@ -570,11 +573,22 @@ const METRICS_INTERVAL: Duration = Duration::from_secs(60);
 
 impl BgpServer {
     /// Read and parse `rogg.conf` from `config_path`, then construct the server.
-    /// `config_path` is the single source of truth -- the daemon owns the read,
-    /// not the caller.
+    /// Commits, saves and rollbacks persist to `config_path`.
     pub fn new(config_path: PathBuf) -> Result<Self, ServerError> {
         let config = BgpConfig::from_conf_file(&config_path)
             .map_err(|e| ServerError::ConfigParse(e.to_string()))?;
+        let mut server = Self::from_config(config)?;
+        server.config_path = Some(config_path);
+        Ok(server)
+    }
+
+    /// Construct the server from a config value. Nothing is read from or
+    /// written to disk: commit applies in memory, save and rollback fail.
+    pub fn from_config(config: BgpConfig) -> Result<Self, ServerError> {
+        for peer in &config.peers {
+            peer.validate()
+                .map_err(|e| ServerError::InvalidConfig(format!("peer {}: {}", peer.address, e)))?;
+        }
         let local_bgp_id = u32::from(config.router_id);
         let sock_addr: SocketAddr = config
             .listen_addr
@@ -585,8 +599,7 @@ impl BgpServer {
         let (mgmt_tx, mgmt_rx) = mpsc::channel(100);
         let (op_tx, op_rx) = mpsc::unbounded_channel();
 
-        let policy_ctx = PolicyContext::from_config(&config)
-            .map_err(|e| ServerError::IoError(io::Error::new(io::ErrorKind::InvalidData, e)))?;
+        let policy_ctx = PolicyContext::from_config(&config).map_err(ServerError::InvalidConfig)?;
 
         let telemetry = Telemetry::new(config.router_id.to_string());
         telemetry.set_sink(build_telemetry_sink(&config));
@@ -609,7 +622,7 @@ impl BgpServer {
             rpki_tx: None,
             vrp_table: VrpTable::new(),
             listener_fd: None,
-            config_path,
+            config_path: None,
             telemetry,
             prometheus_listener: None,
         })
@@ -1306,6 +1319,42 @@ mod tests {
         std::fs::write(&path, config.to_conf_str()).unwrap();
         let server = BgpServer::new(path).expect("valid config");
         (server, dir)
+    }
+
+    #[test]
+    fn test_from_config() {
+        let valid = BgpConfig::new(65000, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 180);
+
+        let mut bad_listen = valid.clone();
+        bad_listen.listen_addr = "not-an-addr".to_string();
+
+        let mut bad_peer = valid.clone();
+        bad_peer.peers.push(PeerConfig {
+            address: "10.0.0.1".to_string(),
+            rr_client: true,
+            rs_client: true,
+            ..Default::default()
+        });
+
+        let cases = [
+            ("valid", valid, None),
+            (
+                "bad listen addr",
+                bad_listen,
+                Some("Invalid listen address"),
+            ),
+            ("invalid peer", bad_peer, Some("peer 10.0.0.1")),
+        ];
+        for (name, config, want_err) in cases {
+            match (BgpServer::from_config(config), want_err) {
+                (Ok(server), None) => assert!(server.config_path.is_none(), "{name}"),
+                (Err(err), Some(want)) => {
+                    assert!(err.to_string().contains(want), "{name}: {err}")
+                }
+                (Ok(_), Some(want)) => panic!("{name}: expected error containing {want:?}"),
+                (Err(err), None) => panic!("{name}: unexpected error {err}"),
+            }
+        }
     }
 
     #[test]

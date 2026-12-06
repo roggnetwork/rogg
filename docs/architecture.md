@@ -247,3 +247,188 @@ unauthenticated, so keep it on loopback unless the network is trusted.
   labels.
 - Hot reload restarts the listener when the address changes
   (`reconfigure_prometheus`).
+
+## Library API (planned)
+
+Goal: rogg is programmable. A Rust program imports rogg, runs the protocols
+it needs (BGP now, OSPF, BFD and others later) in its own process, and drives
+them with typed calls and events. It doesn't need the daemons or gRPC. This
+section is the design. Most of it is not built yet. It covers the whole
+workspace, not only bgpgg.
+
+The user's program is the router. rogg gives it parts (a protocol, a RIB) and
+the program wires them together. There is no central object that owns them.
+
+```rust
+// BGP alone, no RIB.
+let bgp = rogg::bgp::Bgp::start(bgp_config).await?;
+bgp.add_peer(peer_config).await?;
+bgp.announce(route).await?;
+
+let mut events = bgp.subscribe();
+while let Ok(event) = events.recv().await {
+    match event {
+        bgp::Event::PeerUp { .. } => {}
+        bgp::Event::BestPathChanged { .. } => {}
+        _ => {}
+    }
+}
+bgp.shutdown().await;
+
+// Protocols that share a RIB, wired by the program.
+let rib = rogg::rib::Rib::start(rib_config).await?;
+let bgp = rogg::bgp::Bgp::start(bgp_config).with_rib(rib.client()).await?;
+let ospf = rogg::ospf::Ospf::start(ospf_config).with_rib(rib.client()).await?;
+```
+
+Use cases this has to serve, most need only one part:
+
+- route server or route injector: BGP only
+- BGP/BMP collector or looking glass: BGP only, no RIB
+- controller that peers with BGP and computes paths itself
+- test harness with many BGP speakers in one process
+- full router: several protocols, a RIB, a FIB
+
+### Today
+
+`bgpggd` is already a thin wrapper: it builds a `BgpServer`, runs
+`server.run()` and serves `BgpGrpcService` on `server.mgmt_tx`. Tests run
+servers in-process the same way. The engine embeds. What's missing is an API:
+
+- `BgpServer::from_config` builds a server from a `BgpConfig` value with no
+  file: commit applies in memory, save and rollback fail. `BgpServer::new`
+  reads `rogg.conf` and persists to it. (Step 1, done.)
+- `run(self)` loops forever. The only way to stop it is to drop the future.
+- The control surface is `MgmtOp`: callers build oneshot channels, pass
+  addresses as `String`, get `Result<_, String>`, and some fields are proto
+  values (`rib_type: Option<i32>`).
+- There are no events. A program that reacts to peer or route changes has
+  to poll `GetPeers` / `GetRoutes`.
+- Policy is config only. There is no Rust hook.
+- Telemetry is bound per thread (`telemetry::bound_runtime`). On a caller's
+  own runtime, `metric()` is a no-op.
+- Shared types live in bgpgg: `IpNetwork` is in `bgpgg/src/net`. Another
+  protocol can't use them without depending on BGP.
+- Every module is `pub`, so internals and API look the same to a user.
+- `conf` is already multi-protocol: `Root` holds a list of `Service` blocks,
+  and writeback keeps the blocks of other daemons.
+
+### Parts
+
+```
+             Rust program                  bgpggd / ospfd / ribd
+         (wires parts itself)            (each wraps one part, gRPC)
+          |        |        |                      |
+          v        v        v                      v
+     BgpHandle OspfHandle RibHandle   <---  same handles
+          |        |        |
+      BGP task OSPF task  RIB task
+          \________|________/
+          RibClient (optional)
+```
+
+- **Every protocol has the same shape.** A crate per protocol (`bgpgg`,
+  later `ospf`, `bfd`, ...) exposes:
+  - `start(config) -> Handle`: spawns the protocol on the caller's tokio
+    runtime. Returns once sockets are bound.
+  - a cloneable `Handle`: one async method per operation, typed errors,
+    `subscribe()` for that protocol's `Event`s, `shutdown()`.
+  - a gRPC service that wraps the `Handle` and only converts proto <-> Rust
+    types. The Rust API can't fall behind gRPC.
+  - its own internal op enum (`MgmtOp` for BGP), which is not public.
+- **A shared `Protocol` trait** covers what every protocol has in common:
+  name, start from its `conf` service block, apply a new config (hot
+  reload), shutdown. Code that manages protocols generically (the daemons,
+  the `rogg.conf` helper below) uses it. Protocol-specific calls stay on the
+  protocol's own `Handle`.
+- **Each part stands alone.** BGP runs without a RIB and keeps its own
+  Loc-RIB as it does today. Nothing requires another part to be running.
+- **The RIB is a part you can attach.** Protocols never talk to each other
+  directly. With a RIB attached, a protocol pushes its best routes through a
+  `RibClient`. The RIB picks across protocols (admin distance), publishes
+  changes and programs the FIB if asked. Redistribution (OSPF -> BGP and
+  back) is a RIB subscription plus policy. The program can inject routes with
+  its own source and watch the RIB too.
+- **Same boundary in one process or many.** `RibClient` is a trait with two
+  implementations: in-process channels (library) and gRPC (`bgpggd` talks to
+  `ribd`). Protocol code doesn't know which one it has. BFD works the same
+  way: protocols register sessions through a client and get up/down events.
+- **Events.** Each part publishes its own `Event` enum on a
+  `tokio::sync::broadcast` channel: BGP peer state and Loc-RIB best-path
+  changes, OSPF neighbors and SPF results, RIB best-route changes. The
+  program subscribes to the parts it cares about. A slow subscriber gets
+  `Lagged` and resyncs with a get call. It never blocks a protocol. Events
+  are sent only when there are subscribers.
+- **Config.** Each part starts from its typed config (`BgpConfig`, ...)
+  built in code. The config path is optional. Without one,
+  commit/save/rollback return an error.
+- **Shared crates.** Types every protocol needs (`IpNetwork`, next hop,
+  route source, admin distance, AFI) move out of bgpgg into a small shared
+  crate. `conf`, `telemetry` and `proto/` are already shared.
+- **`rogg` facade crate.** Re-exports the curated API: `rogg::bgp`,
+  `rogg::rib`, later `rogg::ospf`. A cargo feature per part, so a BGP-only
+  user doesn't compile OSPF. Internal modules move to `pub(crate)` over
+  time.
+- **No globals.** Several instances of any part in one process must work
+  (tests already run many BGP servers). The library emits `tracing` events
+  and never installs a subscriber. Telemetry is set per instance, not by
+  thread binding.
+- **Policy hooks (later).** A sync trait per protocol, called on import and
+  export after config policies. It runs on the protocol task, so it must be
+  fast and must not block. Open questions: ordering with config policies,
+  and route refresh when hook logic changes. RIB redistribution gets the same
+  kind of hook.
+
+### gRPC on top of the handle
+
+```
+ggsh / remote --gRPC--> BgpGrpcService --+
+                        (convert only)   |
+                                         v
+Rust program --------------------------> Bgp (handle) --MgmtOp--> server loop
+```
+
+| Layer | Owns |
+|---|---|
+| `Bgp` handle | the API, typed errors, semantic checks, streams, shutdown |
+| `server/` | state and behavior, no proto imports |
+| `grpc/convert.rs` | proto <-> Rust types, `Error -> Status` |
+| `grpc/service.rs` | parse, call the handle, convert back |
+| `grpc/client.rs` | remote client for ggsh and tests |
+
+- An RPC is: convert the request, call the handle, convert the result. The
+  oneshot/send/match boilerplate lives once, in the handle.
+- Conversions are `TryFrom` / `From` impls. `impl From<Error> for Status`
+  maps error kinds to status codes in one place.
+- Streaming RPCs map over a stream the handle returns.
+- Validation is split by who can get it wrong. gRPC checks wire format: a
+  string parses as an IP, a required field is set, an enum is in range. The
+  handle and server check meaning: next hop family, duplicate peer, missing
+  policy, `PeerConfig::validate`. Library users get the second kind too.
+- A shared `BgpApi` trait over `Bgp` and the remote `BgpClient` is possible
+  later. Not now: async traits with streams are awkward, and nobody needs it
+  yet.
+
+### Extras
+
+Conveniences on top of the parts. Not needed to use them.
+
+- **Start from `rogg.conf`.** Parse the file, start each `Service` block's
+  part, attach them to a RIB if one is configured. This is what a
+  single-process "all daemons in one" binary would use.
+- **Merged events.** One stream over several parts' events, for programs
+  that want a single loop.
+
+### Steps
+
+Each step is one PR. BGP goes first, and the shared pieces get pulled out as
+it does, so the second protocol only has to fill them in.
+
+1. `BgpServer` starts from a `BgpConfig` value. Optional config path. Done.
+2. `BgpHandle`, typed errors, `shutdown`. Move `BgpGrpcService` onto it.
+3. BGP events.
+4. Shared types crate. `Protocol` trait, implemented by BGP.
+5. `rogg` facade crate with `rogg::bgp`, `examples/`, user docs.
+6. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
+   paths to it when attached.
+7. Rust policy hooks.

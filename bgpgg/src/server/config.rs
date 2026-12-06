@@ -28,6 +28,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use telemetry::{metric, EmfSink, JsonSink, Sink, Unit};
 
+/// Error message for save, rollback and session checks on a server that has
+/// no rogg.conf (built with `BgpServer::from_config`).
+pub(crate) const ERR_NO_CONFIG_FILE: &str = "server was started without a config file";
+
 /// Validate, apply, persist. On apply failure, returns `Err` without
 /// reverting — operator uses `RollbackConfig` to recover.
 pub(crate) async fn commit_config(
@@ -81,10 +85,12 @@ async fn apply_config(
         server.telemetry.set_sink(build_telemetry_sink(&new_config));
     }
 
-    let service = Service::Bgp(new_config.to_bgp_service_body());
-    if let Err(e) = persist_service_config(&server.config_path, service) {
-        error!(error = %e, "failed to persist rogg.conf after in-memory commit");
-        return Err(format!("applied but failed to persist: {}", e));
+    if let Some(path) = &server.config_path {
+        let service = Service::Bgp(new_config.to_bgp_service_body());
+        if let Err(e) = persist_service_config(path, service) {
+            error!(error = %e, "failed to persist rogg.conf after in-memory commit");
+            return Err(format!("applied but failed to persist: {}", e));
+        }
     }
 
     server.config = new_config;
@@ -95,9 +101,9 @@ async fn apply_config(
 /// gRPC-imperative path which mutates `self.config` in place and asks the
 /// operator (or `auto-save`) to flush on demand.
 pub(crate) fn save_config(server: &BgpServer) -> Result<(), String> {
+    let path = server.config_path.as_ref().ok_or(ERR_NO_CONFIG_FILE)?;
     let service = Service::Bgp(server.config.to_bgp_service_body());
-    persist_service_config(&server.config_path, service)
-        .map_err(|e| format!("failed to persist rogg.conf: {}", e))
+    persist_service_config(path, service).map_err(|e| format!("failed to persist rogg.conf: {}", e))
 }
 
 /// Apply the new config to runtime, one subsystem at a time. First failure

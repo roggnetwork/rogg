@@ -572,7 +572,17 @@ pub fn test_config(asn: u32, ip_last_octet: u8) -> BgpConfig {
 }
 
 /// Starts a single BGP server with gRPC interface for testing
-pub async fn start_test_server(mut config: BgpConfig) -> TestServer {
+pub async fn start_test_server(config: BgpConfig) -> TestServer {
+    start_test_server_with(config, true).await
+}
+
+/// Like `start_test_server`, but the server is built from the config value
+/// with no rogg.conf: changes stay in memory.
+pub async fn start_test_server_in_memory(config: BgpConfig) -> TestServer {
+    start_test_server_with(config, false).await
+}
+
+async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestServer {
     use tokio::net::TcpListener;
 
     init_test_logging();
@@ -612,8 +622,12 @@ pub async fn start_test_server(mut config: BgpConfig) -> TestServer {
 
     let config_dir = TempDir::new().expect("create config tempdir");
     let config_path = config_dir.path().join("rogg.conf");
-    fs::write(&config_path, config.to_conf_str()).expect("write initial rogg.conf");
-    let server = BgpServer::new(config_path).expect("valid server config");
+    let server = if with_file {
+        fs::write(&config_path, config.to_conf_str()).expect("write initial rogg.conf");
+        BgpServer::new(config_path).expect("valid server config")
+    } else {
+        BgpServer::from_config(config).expect("valid server config")
+    };
     // TestServer.config mirrors what the daemon actually loaded -- not the
     // pre-write input. They diverge whenever the grammar can't round-trip
     // a field; tests should see what the daemon sees.

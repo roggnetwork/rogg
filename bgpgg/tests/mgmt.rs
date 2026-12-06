@@ -124,6 +124,30 @@ async fn test_add_peer_success() {
 }
 
 #[tokio::test]
+async fn test_server_without_config_file() {
+    let server1 = start_test_server_in_memory(test_config(65001, 1)).await;
+    let server2 = start_test_server(test_config(65002, 2)).await;
+
+    server1.add_peer(&server2).await;
+    server2.add_peer(&server1).await;
+    poll_until(
+        || async {
+            verify_peers(&server1, vec![server2.to_peer(BgpState::Established)]).await
+                && verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await
+        },
+        "Timeout waiting for peers to establish",
+    )
+    .await;
+
+    let err = server1
+        .client
+        .save_config(uuid::Uuid::new_v4())
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("without a config file"));
+}
+
+#[tokio::test]
 async fn test_remove_peer_not_found() {
     let server1 = start_test_server(BgpConfig::new(
         65001,
