@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::bgp::byte_reader::ByteReader;
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
 use std::collections::HashSet;
+use std::iter;
 
 pub(crate) const BGP_VERSION: u8 = 4;
 
@@ -135,10 +137,37 @@ impl StaleFilter for LlgrCapability {
     }
 }
 
+/// RFC 8950: Extended Next Hop Encoding capability. Each entry is an NLRI
+/// AFI/SAFI and the next hop AFI it may be advertised with.
+#[derive(Debug, PartialEq, Eq, Clone, Default)]
+pub struct ExtendedNextHopCapability {
+    pub entries: Vec<(AfiSafi, Afi)>,
+}
+
+impl ExtendedNextHopCapability {
+    pub fn contains(&self, afi_safi: &AfiSafi, next_hop_afi: Afi) -> bool {
+        self.entries
+            .iter()
+            .any(|(entry, nh_afi)| entry == afi_safi && *nh_afi == next_hop_afi)
+    }
+
+    /// Entries both sides advertised.
+    pub fn intersect(&self, other: &Self) -> Self {
+        let entries = self
+            .entries
+            .iter()
+            .filter(|(afi_safi, nh_afi)| other.contains(afi_safi, *nh_afi))
+            .copied()
+            .collect();
+        ExtendedNextHopCapability { entries }
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) enum BgpCapabiltyCode {
     Multiprotocol = 1,
     RouteRefresh = 2,
+    ExtendedNextHop = 5,
     GracefulRestart = 64,
     FourOctetAsn = 65,
     AddPath = 69,
@@ -152,6 +181,7 @@ impl From<u8> for BgpCapabiltyCode {
         match value {
             1 => BgpCapabiltyCode::Multiprotocol,
             2 => BgpCapabiltyCode::RouteRefresh,
+            5 => BgpCapabiltyCode::ExtendedNextHop,
             64 => BgpCapabiltyCode::GracefulRestart,
             65 => BgpCapabiltyCode::FourOctetAsn,
             69 => BgpCapabiltyCode::AddPath,
@@ -167,6 +197,7 @@ impl BgpCapabiltyCode {
         match self {
             BgpCapabiltyCode::Multiprotocol => 1,
             BgpCapabiltyCode::RouteRefresh => 2,
+            BgpCapabiltyCode::ExtendedNextHop => 5,
             BgpCapabiltyCode::GracefulRestart => 64,
             BgpCapabiltyCode::FourOctetAsn => 65,
             BgpCapabiltyCode::AddPath => 69,
@@ -304,6 +335,9 @@ impl Capability {
     const LLGR_TUPLE_LEN: usize = 7; // AFI(2) + SAFI(1) + Flags(1) + StaleTime(3)
     const LLGR_F_FLAG: u8 = 0x80; // F bit (MSB): forwarding state preserved
 
+    // RFC 8950 Extended Next Hop capability format constants
+    const EXT_NH_TUPLE_LEN: usize = 6; // NLRI AFI(2) + NLRI SAFI(2) + Next Hop AFI(2)
+
     // RFC 7911 ADD-PATH capability format constants
     const ADD_PATH_TUPLE_LEN: usize = 4; // AFI(2) + SAFI(1) + Send/Receive(1)
 
@@ -382,6 +416,41 @@ impl Capability {
             len: val.len() as u8,
             val,
         }
+    }
+
+    /// Create an Extended Next Hop Encoding capability (RFC 8950 Section 3)
+    pub(crate) fn new_extended_next_hop(entries: &[(AfiSafi, Afi)]) -> Self {
+        let mut val = Vec::new();
+        for (afi_safi, next_hop_afi) in entries {
+            val.extend_from_slice(&(afi_safi.afi as u16).to_be_bytes());
+            val.extend_from_slice(&(afi_safi.safi as u16).to_be_bytes());
+            val.extend_from_slice(&(*next_hop_afi as u16).to_be_bytes());
+        }
+        Capability {
+            code: BgpCapabiltyCode::ExtendedNextHop,
+            len: val.len() as u8,
+            val,
+        }
+    }
+
+    /// Extract Extended Next Hop Encoding info if this is that capability.
+    /// Tuples with unknown AFI/SAFI values are skipped.
+    pub(crate) fn as_extended_next_hop(&self) -> Option<ExtendedNextHopCapability> {
+        if !matches!(self.code, BgpCapabiltyCode::ExtendedNextHop) {
+            return None;
+        }
+
+        let mut reader = ByteReader::new(&self.val);
+        let entries = iter::from_fn(|| reader.take(Self::EXT_NH_TUPLE_LEN).ok())
+            .filter_map(|mut tuple| {
+                let afi = Afi::try_from(tuple.u16().ok()?).ok()?;
+                let safi = Safi::try_from(u8::try_from(tuple.u16().ok()?).ok()?).ok()?;
+                let next_hop_afi = Afi::try_from(tuple.u16().ok()?).ok()?;
+                Some((AfiSafi::new(afi, safi), next_hop_afi))
+            })
+            .collect();
+
+        Some(ExtendedNextHopCapability { entries })
     }
 
     /// Extract ADD-PATH capability info if this is an AddPath capability
@@ -689,6 +758,89 @@ mod tests {
             let parsed = cap.as_add_path().expect("should parse ADD-PATH capability");
             assert_eq!(parsed.entries, entries);
         }
+    }
+
+    #[test]
+    fn test_extended_next_hop_codec() {
+        let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        let ipv4_multicast = AfiSafi::new(Afi::Ipv4, Safi::Multicast);
+        type Entries = Vec<(AfiSafi, Afi)>;
+        // (name, wire value, parsed entries, whether we encode it this way)
+        let cases: Vec<(&str, Vec<u8>, Entries, bool)> = vec![
+            ("empty", vec![], vec![], true),
+            (
+                "IPv4 unicast over IPv6",
+                vec![0, 1, 0, 1, 0, 2],
+                vec![(ipv4_unicast, Afi::Ipv6)],
+                true,
+            ),
+            (
+                "two entries",
+                vec![0, 1, 0, 1, 0, 2, 0, 1, 0, 2, 0, 2],
+                vec![(ipv4_unicast, Afi::Ipv6), (ipv4_multicast, Afi::Ipv6)],
+                true,
+            ),
+            (
+                "unknown SAFI skipped",
+                vec![0, 1, 0, 128, 0, 2, 0, 1, 0, 1, 0, 2],
+                vec![(ipv4_unicast, Afi::Ipv6)],
+                false,
+            ),
+            (
+                "SAFI over 255 skipped",
+                vec![0, 1, 1, 1, 0, 2],
+                vec![],
+                false,
+            ),
+            (
+                "unknown next hop AFI skipped",
+                vec![0, 1, 0, 1, 0, 99],
+                vec![],
+                false,
+            ),
+            (
+                "trailing bytes ignored",
+                vec![0, 1, 0, 1, 0, 2, 0, 1],
+                vec![(ipv4_unicast, Afi::Ipv6)],
+                false,
+            ),
+        ];
+
+        for (name, val, expected, encodes) in cases {
+            let cap = if encodes {
+                let cap = Capability::new_extended_next_hop(&expected);
+                assert_eq!(cap.val, val, "{name}");
+                assert_eq!(cap.len as usize, val.len(), "{name}");
+                cap
+            } else {
+                Capability {
+                    code: BgpCapabiltyCode::ExtendedNextHop,
+                    len: val.len() as u8,
+                    val,
+                }
+            };
+            let parsed = cap.as_extended_next_hop().unwrap();
+            assert_eq!(parsed.entries, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_extended_next_hop_intersect() {
+        let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        let ipv4_multicast = AfiSafi::new(Afi::Ipv4, Safi::Multicast);
+        let local = ExtendedNextHopCapability {
+            entries: vec![(ipv4_unicast, Afi::Ipv6), (ipv4_multicast, Afi::Ipv6)],
+        };
+        let peer = ExtendedNextHopCapability {
+            entries: vec![(ipv4_unicast, Afi::Ipv6)],
+        };
+        let negotiated = local.intersect(&peer);
+        assert!(negotiated.contains(&ipv4_unicast, Afi::Ipv6));
+        assert!(!negotiated.contains(&ipv4_multicast, Afi::Ipv6));
+        assert!(local
+            .intersect(&ExtendedNextHopCapability::default())
+            .entries
+            .is_empty());
     }
 
     #[test]

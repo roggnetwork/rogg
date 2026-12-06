@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{BgpServer, BmpOp};
-use crate::bgp::msg::{AddPathMask, MessageFormat};
+use super::{bmp_route_format, BgpServer, BmpOp};
 use crate::bgp::msg_update::UpdateMessage;
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::log::{info, warn};
@@ -205,17 +204,7 @@ impl BgpServer {
         announced: &[RoutePath],
     ) {
         // Mirror the actual BGP session encoding
-        let peer_info = self.peers.get(&peer_ip);
-        let use_4byte_asn = peer_info.map(|p| p.supports_4byte_asn()).unwrap_or(true);
-        let add_path = peer_info
-            .map(|p| p.add_path_receive_mask())
-            .unwrap_or(AddPathMask::NONE);
-        let format = MessageFormat {
-            use_4byte_asn,
-            add_path,
-            is_ebgp: false,
-            enhanced_rr: false,
-        };
+        let format = bmp_route_format(self.peers.get(&peer_ip));
 
         // Send withdrawals: IP, LS, and LS-VPN in separate UPDATEs, each split
         // to fit MAX_MESSAGE_SIZE like on the BGP session

@@ -82,7 +82,7 @@ impl Message for RouteMonitoringMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bgp::msg::{AddPathMask, MessageFormat};
+    use crate::bgp::msg::{AfiSafiMask, MessageFormat};
     use std::net::IpAddr;
 
     #[test]
@@ -99,9 +99,10 @@ mod tests {
             withdrawn,
             MessageFormat {
                 use_4byte_asn: true,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: false,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
         );
 

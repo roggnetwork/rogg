@@ -198,6 +198,9 @@ pub async fn show_peer(
                 if let Some(true) = config.send_rpki_community {
                     println!("  RPKI Community: yes");
                 }
+                if let Some(true) = config.extended_next_hop {
+                    println!("  Extended Next Hop: yes");
+                }
                 if !config.afi_safis.is_empty() {
                     let families: Vec<String> = config
                         .afi_safis

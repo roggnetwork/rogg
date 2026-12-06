@@ -100,7 +100,8 @@ fn malformed_attribute_list() -> ParserError {
 
 impl UpdateMessage {
     /// Create an UPDATE for IP routes. IPv4 -> traditional NLRI + NEXT_HOP attr,
-    /// IPv6 -> MP_REACH_NLRI.
+    /// IPv6 -> MP_REACH_NLRI. IPv4 with an IPv6 next hop -> MP_REACH_NLRI
+    /// (RFC 8950 Section 4).
     pub fn new(path: &Path, nlri_list: Vec<IpNetwork>, format: MessageFormat) -> Self {
         let (ipv4_routes, ipv6_routes): (Vec<_>, Vec<_>) = nlri_list
             .into_iter()
@@ -108,19 +109,35 @@ impl UpdateMessage {
 
         let mut path_attributes = Self::build_common_path_attrs(path);
 
-        // Traditional NEXT_HOP attribute (attr 3) -- only for IPv4 unicast.
-        // Other families carry next-hop inside MP_REACH_NLRI (RFC 4760 Section 3).
-        if !ipv4_routes.is_empty() && matches!(path.next_hop(), NextHopAddr::Ipv4(_)) {
-            path_attributes.push(PathAttribute {
-                flags: PathAttrFlag(PathAttrFlag::TRANSITIVE),
-                value: PathAttrValue::NextHop(*path.next_hop()),
-            });
-        }
-
         let ipv4_path_id =
             path.path_id_for(&format.add_path, &AfiSafi::new(Afi::Ipv4, Safi::Unicast));
         let ipv6_path_id =
             path.path_id_for(&format.add_path, &AfiSafi::new(Afi::Ipv6, Safi::Unicast));
+
+        // IPv4 routes with an IPv4 next hop use the NEXT_HOP attribute and the
+        // UPDATE's NLRI field (RFC 4271 Section 4.3). Other routes go in
+        // MP_REACH_NLRI (RFC 4760 Section 3, RFC 8950 Section 4).
+        let mut ipv4_nlri = Vec::new();
+        if !ipv4_routes.is_empty() {
+            if matches!(path.next_hop(), NextHopAddr::Ipv4(_)) {
+                path_attributes.push(PathAttribute {
+                    flags: PathAttrFlag(PathAttrFlag::TRANSITIVE),
+                    value: PathAttrValue::NextHop(*path.next_hop()),
+                });
+                ipv4_nlri = make_nlri_list(&ipv4_routes, ipv4_path_id);
+            } else {
+                path_attributes.push(PathAttribute {
+                    flags: PathAttrFlag(PathAttrFlag::OPTIONAL),
+                    value: PathAttrValue::MpReachNlri(MpReachNlri {
+                        afi: Afi::Ipv4,
+                        safi: Safi::Unicast,
+                        next_hop: *path.next_hop(),
+                        nlri: make_nlri_list(&ipv4_routes, ipv4_path_id),
+                        ls_nlri: vec![],
+                    }),
+                });
+            }
+        }
 
         if !ipv6_routes.is_empty() {
             path_attributes.push(PathAttribute {
@@ -141,7 +158,7 @@ impl UpdateMessage {
             total_path_attributes_len: write_path_attributes(&path_attributes, format.use_4byte_asn)
                 .len() as u16,
             path_attributes,
-            nlri_list: make_nlri_list(&ipv4_routes, ipv4_path_id),
+            nlri_list: ipv4_nlri,
             format,
         }
     }
@@ -1031,6 +1048,7 @@ mod tests {
     use crate::bgp::bgpls_nlri::{
         build_ls_nlri, LsDescriptors, LsNlriType, LsProtocolId, NodeDescriptor,
     };
+    use crate::bgp::msg::AfiSafiMask;
     use crate::bgp::msg_notification::{BgpError, UpdateMessageError};
     use crate::bgp::msg_update_codec::{
         read_path_attribute, write_path_attribute, write_path_attributes, PathAttrResult,
@@ -2399,6 +2417,46 @@ mod tests {
         assert_eq!(decoded.next_hop(), Some(next_hop));
         assert_eq!(decoded.origin(), Some(Origin::IGP));
         assert_eq!(decoded.local_pref(), Some(100));
+    }
+
+    #[test]
+    fn test_update_message_ipv4_with_ipv6_next_hop() {
+        let prefix: IpNetwork = "10.0.0.0/24".parse().unwrap();
+        let global = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let link_local = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+        let format = MessageFormat {
+            extended_next_hop: AfiSafiMask::NONE.with(&AfiSafi::new(Afi::Ipv4, Safi::Unicast)),
+            ..DEFAULT_FORMAT
+        };
+
+        for next_hop in [
+            NextHopAddr::Ipv6(global),
+            NextHopAddr::Ipv6WithLinkLocal(global, link_local),
+        ] {
+            let mut path = test_path();
+            path.attrs_mut().next_hop = next_hop;
+            let msg = UpdateMessage::new(&path, vec![prefix], format);
+
+            // RFC 8950 Section 4: IPv4 NLRI in MP_REACH_NLRI, no NEXT_HOP attribute
+            assert!(msg.nlri_list.is_empty());
+            assert!(!msg
+                .path_attributes
+                .iter()
+                .any(|attr| matches!(attr.value, PathAttrValue::NextHop(_))));
+
+            let decoded = UpdateMessage::from_bytes(msg.to_bytes(), format).unwrap();
+            assert_eq!(decoded.nlri_prefixes(), vec![prefix]);
+            assert_eq!(decoded.next_hop(), Some(next_hop));
+            let mp_reach = decoded
+                .path_attributes
+                .iter()
+                .find_map(|attr| match &attr.value {
+                    PathAttrValue::MpReachNlri(mp) => Some(mp),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!((mp_reach.afi, mp_reach.safi), (Afi::Ipv4, Safi::Unicast));
+        }
     }
 
     #[test]

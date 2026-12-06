@@ -19,7 +19,7 @@ use crate::bgp::community;
 use crate::bgp::ext_community::{
     from_rpki_state_community, is_rpki_state_community, is_transitive,
 };
-use crate::bgp::msg::{AddPathMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
+use crate::bgp::msg::{AfiSafiMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
 use crate::bgp::msg_update::{AsPathSegment, AsPathSegmentType, UpdateMessage};
 use crate::bgp::msg_update_types::{
     NextHopAddr, PathAttribute, NO_ADVERTISE, NO_EXPORT, NO_EXPORT_SUBCONFED,
@@ -393,7 +393,7 @@ type BatchingKey = (AfiSafi, Arc<PathAttrs>, Option<u32>);
 /// Returns a vector of batches, where each batch contains a path and all prefixes sharing those attributes
 pub(crate) fn batch_announcements(
     to_announce: &[RoutePath],
-    add_path: &AddPathMask,
+    add_path: &AfiSafiMask,
 ) -> Vec<AnnouncementBatch> {
     let mut batches: HashMap<BatchingKey, AnnouncementBatch> = HashMap::new();
 
@@ -414,78 +414,66 @@ pub(crate) fn batch_announcements(
     batches.into_values().collect()
 }
 
-fn address_families_match(next_hop: &NextHopAddr, ip_addr: IpAddr) -> bool {
-    matches!(
-        (next_hop, ip_addr),
-        (NextHopAddr::Ipv4(_), IpAddr::V4(_))
-            | (NextHopAddr::Ipv6(_), IpAddr::V6(_))
-            | (NextHopAddr::Ipv6WithLinkLocal(_, _), IpAddr::V6(_))
-    )
+/// Whether `next_hop` can be advertised with `prefix`. IPv4 routes take an
+/// IPv6 next hop only if the peer negotiated it (RFC 8950 Section 4).
+fn next_hop_fits_prefix(prefix: &IpNetwork, next_hop: &NextHopAddr, ipv6_for_ipv4: bool) -> bool {
+    match (prefix, next_hop) {
+        (IpNetwork::V4(_), NextHopAddr::Ipv4(_)) => true,
+        (IpNetwork::V4(_), _) => ipv6_for_ipv4,
+        (IpNetwork::V6(_), NextHopAddr::Ipv4(_)) => false,
+        (IpNetwork::V6(_), _) => true,
+    }
 }
 
+/// Keep `next_hop` if it fits the prefix. Otherwise filter the route.
+fn checked_next_hop(
+    prefix: &IpNetwork,
+    next_hop: NextHopAddr,
+    ipv6_for_ipv4: bool,
+) -> Option<NextHopAddr> {
+    if next_hop_fits_prefix(prefix, &next_hop, ipv6_for_ipv4) {
+        return Some(next_hop);
+    }
+    warn!(%prefix, %next_hop, "filtering route: next hop not usable for the route's family");
+    None
+}
+
+/// eBGP: rewrite to the local address. If it doesn't fit the route's family,
+/// keep an explicit next hop (e.g. IPv6 route over an IPv4 session).
 fn build_ebgp_next_hop(
     path: &Path,
     local_next_hop: IpAddr,
     prefix: &IpNetwork,
+    ipv6_for_ipv4: bool,
 ) -> Option<NextHopAddr> {
-    if address_families_match(path.next_hop(), local_next_hop) {
-        // Same address family - rewrite to local interface
-        Some(local_next_hop.into())
-    } else if !path.next_hop().is_unspecified() {
-        // Cross-family with explicit next hop - preserve it
-        Some(*path.next_hop())
-    } else {
-        // Cross-family without explicit next hop - can't advertise
+    let local = NextHopAddr::from(local_next_hop);
+    if next_hop_fits_prefix(prefix, &local, ipv6_for_ipv4) {
+        return Some(local);
+    }
+    if path.next_hop().is_unspecified() {
         warn!(
             %prefix,
             "filtering cross-family route without explicit next hop"
         );
-        None
+        return None;
     }
+    checked_next_hop(prefix, *path.next_hop(), ipv6_for_ipv4)
 }
 
-/// next-hop-self: use the session's local address as NEXT_HOP if it is in the
-/// route's address family. Otherwise filter the route.
-fn build_next_hop_self(prefix: &IpNetwork, local_next_hop: IpAddr) -> Option<NextHopAddr> {
-    match (prefix, local_next_hop) {
-        (IpNetwork::V4(_), IpAddr::V4(_)) | (IpNetwork::V6(_), IpAddr::V6(_)) => {
-            Some(local_next_hop.into())
-        }
-        _ => {
-            warn!(
-                %prefix,
-                "filtering route: next-hop-self has no local address in the route's family"
-            );
-            None
-        }
-    }
-}
-
+/// iBGP: keep the path's next hop. Locally originated routes without one use
+/// the local address.
 fn build_ibgp_next_hop(
     path: &Path,
     local_next_hop: IpAddr,
     prefix: &IpNetwork,
+    ipv6_for_ipv4: bool,
 ) -> Option<NextHopAddr> {
-    if !path.source().is_local() {
-        // Learned route - preserve next hop
-        return Some(*path.next_hop());
-    }
-
-    // Locally originated route
-    if !path.next_hop().is_unspecified() {
-        // Explicit next hop - preserve it
-        Some(*path.next_hop())
-    } else if address_families_match(path.next_hop(), local_next_hop) {
-        // Same address family - use local interface
-        Some(local_next_hop.into())
+    let next_hop = if path.source().is_local() && path.next_hop().is_unspecified() {
+        local_next_hop.into()
     } else {
-        // Cross-family without explicit next hop - can't advertise
-        warn!(
-            %prefix,
-            "filtering cross-family route without explicit next hop"
-        );
-        None
-    }
+        *path.next_hop()
+    };
+    checked_next_hop(prefix, next_hop, ipv6_for_ipv4)
 }
 
 /// Build the NEXT_HOP for export to a peer
@@ -515,17 +503,22 @@ fn build_export_next_hop(
         RouteKey::LinkState(_) => return Some(*path.next_hop()),
     };
 
+    let ipv6_for_ipv4 = ctx
+        .send_format
+        .extended_next_hop
+        .contains(&route_key.afi_safi());
+
     // RFC 7947: Route servers preserve NEXT_HOP unchanged
     if ctx.rs_client {
-        return Some(*path.next_hop());
+        return checked_next_hop(prefix, *path.next_hop(), ipv6_for_ipv4);
     }
 
     let next_hop = if ctx.is_ebgp() {
-        build_ebgp_next_hop(path, ctx.local_next_hop, prefix)
+        build_ebgp_next_hop(path, ctx.local_next_hop, prefix, ipv6_for_ipv4)
     } else if ctx.is_next_hop_self(path) {
-        build_next_hop_self(prefix, ctx.local_next_hop)
+        checked_next_hop(prefix, ctx.local_next_hop.into(), ipv6_for_ipv4)
     } else {
-        build_ibgp_next_hop(path, ctx.local_next_hop, prefix)
+        build_ibgp_next_hop(path, ctx.local_next_hop, prefix, ipv6_for_ipv4)
     };
 
     // RFC 2545: for eBGP IPv6, include link-local in 32-byte next-hop
@@ -667,15 +660,32 @@ fn evaluate_export_policy(
 struct EncodedUpdates {
     /// Serialized UPDATEs, ready to send.
     updates: Vec<Vec<u8>>,
-    /// Routes not encoded because their path attributes are too large for
-    /// one UPDATE, as (route key, path ID or None without ADD-PATH).
-    unfit: HashSet<(RouteKey, Option<u32>)>,
+    /// Routes not encoded, as (route key, path ID or None without ADD-PATH).
+    skipped: HashSet<(RouteKey, Option<u32>)>,
+}
+
+impl EncodedUpdates {
+    fn skip(&mut self, batch: AnnouncementBatch, add_path: &AfiSafiMask) {
+        let path_id = batch.path.path_id_for(add_path, &batch.afi_safi);
+        self.skipped
+            .extend(batch.keys.into_iter().map(|key| (key, path_id)));
+    }
+}
+
+/// Whether the batch's next hop can be sent to the peer.
+fn next_hop_encodable(batch: &AnnouncementBatch, format: MessageFormat) -> bool {
+    match (batch.afi_safi.afi, batch.path.next_hop()) {
+        (Afi::Ipv4, NextHopAddr::Ipv4(_)) => true,
+        // RFC 8950 Section 4: IPv6 next hop for IPv4 routes, if negotiated
+        (Afi::Ipv4, _) => format.extended_next_hop.contains(&batch.afi_safi),
+        _ => true,
+    }
 }
 
 /// Batch announcements by shared path attributes and encode them into UPDATEs
-/// of at most MAX_MESSAGE_SIZE. If a batch's attributes are too large for
-/// that, its routes are not advertised (RFC 4271 Section 9.2) and go in
-/// `unfit` instead.
+/// of at most MAX_MESSAGE_SIZE. Routes go in `skipped` instead if their
+/// attributes are too large for that (RFC 4271 Section 9.2) or their next hop
+/// can't be encoded for the peer.
 fn encode_announcements(
     ctx: &PeerExportContext,
     routes: &[RoutePath],
@@ -683,9 +693,16 @@ fn encode_announcements(
 ) -> EncodedUpdates {
     let mut encoded = EncodedUpdates {
         updates: Vec::new(),
-        unfit: HashSet::new(),
+        skipped: HashSet::new(),
     };
     for batch in batch_announcements(routes, &format.add_path) {
+        if !next_hop_encodable(&batch, format) {
+            error!(peer_addr = %ctx.peer_addr, count = batch.keys.len(),
+                   next_hop = %batch.path.next_hop(),
+                   "IPv6 next hop for IPv4 routes not negotiated, not advertising");
+            encoded.skip(batch, &format.add_path);
+            continue;
+        }
         let updates: Vec<Vec<u8>> = batch
             .to_updates(format)
             .iter()
@@ -698,10 +715,7 @@ fn encode_announcements(
             error!(peer_addr = %ctx.peer_addr, count = batch.keys.len(),
                    max_size = MAX_MESSAGE_SIZE,
                    "path attributes exceed maximum UPDATE size, not advertising");
-            let path_id = batch.path.path_id_for(&format.add_path, &batch.afi_safi);
-            encoded
-                .unfit
-                .extend(batch.keys.into_iter().map(|key| (key, path_id)));
+            encoded.skip(batch, &format.add_path);
             continue;
         }
         encoded.updates.extend(updates);
@@ -826,10 +840,10 @@ pub fn propagate_routes_to_peer(
 
         let mut withdrawals: Vec<Withdrawal> = Vec::new();
         for (route_key, mut export_paths) in selected {
-            if !encoded.unfit.is_empty() {
+            if !encoded.skipped.is_empty() {
                 export_paths.retain(|route| {
                     let path_id = route.path.path_id_for(add_path, &afi_safi);
-                    !encoded.unfit.contains(&(route.key.clone(), path_id))
+                    !encoded.skipped.contains(&(route.key.clone(), path_id))
                 });
             }
             let stale_paths = adj_rib_out.stale_paths(route_key, &export_paths);
@@ -852,7 +866,7 @@ pub fn propagate_routes_to_peer(
         }
 
         send_withdrawals(ctx, withdrawals, ctx.send_format);
-        let count = announcements.len() - encoded.unfit.len();
+        let count = announcements.len() - encoded.skipped.len();
         send_announcements(ctx, encoded.updates, count);
     }
 }
@@ -964,9 +978,10 @@ mod tests {
             cluster_id: Ipv4Addr::new(1, 1, 1, 1),
             send_format: MessageFormat {
                 use_4byte_asn: false,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: local_asn != peer_asn,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
             negotiated_afi_safis: negotiated,
             next_hop_self,
@@ -1122,11 +1137,11 @@ mod tests {
         // (ADD-PATH mask, expected prefix groups)
         let cases = [
             (
-                AddPathMask::NONE,
+                AfiSafiMask::NONE,
                 vec![vec![prefix(1), prefix(3)], vec![prefix(2)]],
             ),
             (
-                AddPathMask::ALL,
+                AfiSafiMask::ALL,
                 vec![vec![prefix(1)], vec![prefix(2)], vec![prefix(3)]],
             ),
         ];
@@ -1459,49 +1474,208 @@ mod tests {
     }
 
     #[test]
-    fn test_build_export_next_hop_self_cross_family() {
-        let learned = RouteSource::Ebgp {
+    fn test_build_export_next_hop_cross_family() {
+        let ebgp_learned = RouteSource::Ebgp {
             peer_ip: test_ip(1),
             bgp_id: test_bgp_id(1),
         };
+        let ibgp_learned = RouteSource::Ibgp {
+            peer_ip: test_ip(1),
+            bgp_id: test_bgp_id(1),
+            rr_client: false,
+        };
+        let v4_nh = NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1));
+        let v6_nh = NextHopAddr::Ipv6("2001:db8::9".parse().unwrap());
+        let local_v6 = NextHopAddr::Ipv6("2001:db8::1".parse().unwrap());
 
         struct TestCase {
             name: &'static str,
             prefix: &'static str,
+            path_source: RouteSource,
             path_next_hop: NextHopAddr,
+            peer_asn: u32,
+            rs_client: bool,
+            next_hop_self: bool,
             local_next_hop: &'static str,
+            // RFC 8950 IPv4 Unicast with IPv6 next hop negotiated
+            extended_next_hop: bool,
             expected: Option<NextHopAddr>,
         }
 
         let test_cases = vec![
             TestCase {
-                name: "IPv6 route, IPv6 local next hop -> local",
+                name: "NHS: IPv6 route, IPv6 local next hop -> local",
                 prefix: "2001:db8:1::/48",
-                path_next_hop: NextHopAddr::Ipv6("2001:db8::9".parse().unwrap()),
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: true,
                 local_next_hop: "2001:db8::1",
-                expected: Some(NextHopAddr::Ipv6("2001:db8::1".parse().unwrap())),
+                extended_next_hop: false,
+                expected: Some(local_v6),
             },
             TestCase {
-                name: "IPv6 route, IPv4 local next hop -> filtered",
+                name: "NHS: IPv6 route, IPv4 local next hop -> filtered",
                 prefix: "2001:db8:1::/48",
-                path_next_hop: NextHopAddr::Ipv6("2001:db8::9".parse().unwrap()),
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: true,
                 local_next_hop: "1.1.1.1",
+                extended_next_hop: true,
                 expected: None,
             },
             TestCase {
-                name: "IPv4 route, IPv6 local next hop -> filtered",
+                name: "NHS: IPv4 route, IPv6 local next hop -> filtered",
                 prefix: "10.0.0.0/24",
-                path_next_hop: NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)),
+                path_source: ebgp_learned,
+                path_next_hop: v4_nh,
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: true,
                 local_next_hop: "2001:db8::1",
+                extended_next_hop: false,
                 expected: None,
+            },
+            TestCase {
+                name: "NHS + ENHE: IPv4 route, IPv6 local next hop -> local",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v4_nh,
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: true,
+                local_next_hop: "2001:db8::1",
+                extended_next_hop: true,
+                expected: Some(local_v6),
+            },
+            TestCase {
+                name: "eBGP: IPv4 route over IPv6 session -> preserve IPv4 NH",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v4_nh,
+                peer_asn: 65001,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "2001:db8::1",
+                extended_next_hop: false,
+                expected: Some(v4_nh),
+            },
+            TestCase {
+                name: "eBGP + ENHE: IPv4 route over IPv6 session -> local",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v4_nh,
+                peer_asn: 65001,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "2001:db8::1",
+                extended_next_hop: true,
+                expected: Some(local_v6),
+            },
+            TestCase {
+                name: "eBGP: IPv4 route with IPv6 NH over IPv6 session -> filtered",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65001,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "2001:db8::1",
+                extended_next_hop: false,
+                expected: None,
+            },
+            TestCase {
+                name: "eBGP: IPv4 route with IPv6 NH over IPv4 session -> local",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65001,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "1.1.1.1",
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1))),
+            },
+            TestCase {
+                name: "iBGP: IPv4 route with IPv6 NH -> filtered",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "1.1.1.1",
+                extended_next_hop: false,
+                expected: None,
+            },
+            TestCase {
+                name: "iBGP + ENHE: IPv4 route with IPv6 NH -> preserve",
+                prefix: "10.0.0.0/24",
+                path_source: ibgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "1.1.1.1",
+                extended_next_hop: true,
+                expected: Some(v6_nh),
+            },
+            TestCase {
+                name: "iBGP + ENHE: local IPv4 route without NH, IPv6 session -> local",
+                prefix: "10.0.0.0/24",
+                path_source: RouteSource::Local,
+                path_next_hop: NextHopAddr::Ipv4(Ipv4Addr::UNSPECIFIED),
+                peer_asn: 65000,
+                rs_client: false,
+                next_hop_self: false,
+                local_next_hop: "2001:db8::1",
+                extended_next_hop: true,
+                expected: Some(local_v6),
+            },
+            TestCase {
+                name: "RS client: IPv4 route with IPv6 NH -> filtered",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65001,
+                rs_client: true,
+                next_hop_self: false,
+                local_next_hop: "1.1.1.1",
+                extended_next_hop: false,
+                expected: None,
+            },
+            TestCase {
+                name: "RS client + ENHE: IPv4 route with IPv6 NH -> preserve",
+                prefix: "10.0.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: v6_nh,
+                peer_asn: 65001,
+                rs_client: true,
+                next_hop_self: false,
+                local_next_hop: "1.1.1.1",
+                extended_next_hop: true,
+                expected: Some(v6_nh),
             },
         ];
 
+        let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
         for test_case in test_cases {
             let prefix = RouteKey::Prefix(test_case.prefix.parse().unwrap());
-            let path = make_path(learned, vec![], test_case.path_next_hop);
-            let mut ctx = make_peer_export_ctx(65000, 65000, false, true, false);
+            let path = make_path(test_case.path_source, vec![], test_case.path_next_hop);
+            let mut ctx = make_peer_export_ctx(
+                65000,
+                test_case.peer_asn,
+                test_case.rs_client,
+                test_case.next_hop_self,
+                false,
+            );
             ctx.local_next_hop = test_case.local_next_hop.parse().unwrap();
+            if test_case.extended_next_hop {
+                ctx.send_format.extended_next_hop = AfiSafiMask::NONE.with(&ipv4_unicast);
+            }
 
             let result = build_export_next_hop(&path, &ctx, &prefix);
             assert_eq!(result, test_case.expected, "{}", test_case.name);
@@ -1818,9 +1992,10 @@ mod tests {
             cluster_id: Ipv4Addr::new(1, 1, 1, 1),
             send_format: MessageFormat {
                 use_4byte_asn: false,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: false,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
             negotiated_afi_safis: &negotiated,
             next_hop_self: false,
@@ -1833,9 +2008,42 @@ mod tests {
 
         assert!(encoded.updates.is_empty());
         assert_eq!(
-            encoded.unfit,
+            encoded.skipped,
             HashSet::from([(RouteKey::Prefix(prefix), None)])
         );
+    }
+
+    #[test]
+    fn test_encode_announcements_ipv6_next_hop() {
+        let prefix: IpNetwork = "10.0.0.0/24".parse().unwrap();
+        let ipv6_next_hop = NextHopAddr::Ipv6("2001:db8::1".parse().unwrap());
+        let ipv4_next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1));
+        let ctx = make_peer_export_ctx(65000, 65001, false, false, false);
+
+        // (name, next hop, IPv6 next hop negotiated, encoded)
+        let cases = vec![
+            ("IPv4 next hop", ipv4_next_hop, false, true),
+            ("IPv6 next hop negotiated", ipv6_next_hop, true, true),
+            ("IPv6 next hop not negotiated", ipv6_next_hop, false, false),
+        ];
+        for (name, next_hop, negotiated, expected) in cases {
+            let path = make_path(RouteSource::Local, vec![], next_hop);
+            let routes = vec![RoutePath {
+                key: RouteKey::Prefix(prefix),
+                path: Arc::new(path),
+            }];
+            let format = MessageFormat {
+                extended_next_hop: if negotiated {
+                    AfiSafiMask::NONE.with(&AfiSafi::new(Afi::Ipv4, Safi::Unicast))
+                } else {
+                    AfiSafiMask::NONE
+                },
+                ..ctx.send_format
+            };
+            let encoded = encode_announcements(&ctx, &routes, format);
+            assert_eq!(!encoded.updates.is_empty(), expected, "{name}");
+            assert_eq!(encoded.skipped.is_empty(), expected, "{name}");
+        }
     }
 
     #[test]
@@ -2129,9 +2337,10 @@ mod tests {
             cluster_id,
             send_format: MessageFormat {
                 use_4byte_asn: false,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: false,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
             negotiated_afi_safis: &negotiated,
             next_hop_self: false,

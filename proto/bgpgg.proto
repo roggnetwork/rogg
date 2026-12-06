@@ -194,6 +194,7 @@ message SessionConfig {
     optional bool send_rpki_community = 22;  // RFC 8097: attach RPKI state extended community on export
     repeated AfiSafiConfig afi_safis = 23;  // AFI/SAFIs to enable for this peer; if empty, IPv4 Unicast is the implicit default
     optional string interface = 24;  // Network interface for link-local IPv6 peers (e.g., "eth0")
+    optional bool extended_next_hop = 25;  // RFC 8950: IPv4 Unicast routes with IPv6 next hops
 }
 
 // Add peer request/response

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp_handshake;
-use bgpgg::bgp::msg::{AddPathMask, BgpMessage, MessageFormat};
+use bgpgg::bgp::msg::{AfiSafiMask, BgpMessage, MessageFormat};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -57,9 +57,10 @@ pub async fn run_receiver(
             &mut stream,
             MessageFormat {
                 use_4byte_asn: false,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: false,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
         )
         .await

@@ -28,11 +28,11 @@ pub(super) const MIN_UPDATE_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 4;
 /// Header + Error Code (1) + Error Subcode (1)
 const MIN_NOTIFICATION_SIZE: u16 = BGP_HEADER_SIZE_BYTES as u16 + 2;
 
-/// Per-AFI/SAFI ADD-PATH bitmask (RFC 7911).
+/// Set of AFI/SAFIs, e.g. those using ADD-PATH or an IPv6 next hop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AddPathMask(u32);
+pub struct AfiSafiMask(u32);
 
-impl AddPathMask {
+impl AfiSafiMask {
     pub const NONE: Self = Self(0);
     pub const ALL: Self = Self(u32::MAX);
 
@@ -41,12 +41,12 @@ impl AddPathMask {
         Self(self.0 | Self::from_afi_safi(afi_safi))
     }
 
-    /// Check if ADD-PATH is enabled for a specific AFI/SAFI
+    /// Check if the AFI/SAFI is in the set
     pub fn contains(&self, afi_safi: &AfiSafi) -> bool {
         self.0 & Self::from_afi_safi(afi_safi) != 0
     }
 
-    /// Returns true if no AFI/SAFI has ADD-PATH enabled
+    /// Returns true if the set is empty
     pub fn is_empty(&self) -> bool {
         self.0 == 0
     }
@@ -72,20 +72,24 @@ pub struct MessageFormat {
     /// Whether to use 4-byte ASN encoding (RFC 6793)
     pub use_4byte_asn: bool,
     /// Which AFI/SAFI combos use ADD-PATH encoding (RFC 7911)
-    pub add_path: AddPathMask,
+    pub add_path: AfiSafiMask,
     /// Whether this is an eBGP session (RFC 7606 error handling, attribute stripping)
     pub is_ebgp: bool,
     /// Whether Enhanced Route Refresh (RFC 7313) was negotiated
     pub enhanced_rr: bool,
+    /// Extended next hop (RFC 8950): IPv4 AFI/SAFIs whose routes may carry an
+    /// IPv6 next hop
+    pub extended_next_hop: AfiSafiMask,
 }
 
 /// Format for parsing OPEN messages, before capabilities are negotiated.
 /// OPEN always uses 2-byte ASN (RFC 6793) and no ADD-PATH.
 pub const PRE_OPEN_FORMAT: MessageFormat = MessageFormat {
     use_4byte_asn: false,
-    add_path: AddPathMask::NONE,
+    add_path: AfiSafiMask::NONE,
     is_ebgp: false,
     enhanced_rr: false,
+    extended_next_hop: AfiSafiMask::NONE,
 };
 
 // BGP header marker (16 bytes of 0xFF)

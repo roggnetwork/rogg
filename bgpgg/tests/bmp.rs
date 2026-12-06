@@ -19,7 +19,7 @@ mod utils;
 pub use utils::bmp::*;
 pub use utils::*;
 
-use bgpgg::bgp::msg::{AddPathMask, MessageFormat, BGP_HEADER_SIZE_BYTES, MAX_MESSAGE_SIZE};
+use bgpgg::bgp::msg::{AfiSafiMask, MessageFormat, BGP_HEADER_SIZE_BYTES, MAX_MESSAGE_SIZE};
 use bgpgg::bgp::msg_update::UpdateMessage;
 use bgpgg::bgp::msg_update_types::{attr_flags, attr_type_code};
 use bgpgg::bmp::msg::MessageType as BmpMessageType;
@@ -610,9 +610,10 @@ async fn read_route_monitoring_update(
     }
     let format = MessageFormat {
         use_4byte_asn: true,
-        add_path: AddPathMask::NONE,
+        add_path: AfiSafiMask::NONE,
         is_ebgp: false,
         enhanced_rr: false,
+        extended_next_hop: AfiSafiMask::NONE,
     };
     let bgp = &body[PEER_HEADER_SIZE..];
     let length = u16::from_be_bytes([bgp[16], bgp[17]]);

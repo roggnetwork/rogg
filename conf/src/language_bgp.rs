@@ -95,6 +95,7 @@ pub enum Setting {
     MinRouteAdvertisementIntervalSecs(u64),
     EnforceFirstAs(bool),
     SendRpkiCommunity(bool),
+    ExtendedNextHop(bool),
     AdminDown(bool),
 }
 
@@ -419,6 +420,7 @@ impl fmt::Display for Setting {
             }
             Setting::EnforceFirstAs(v) => write!(f, "enforce-first-as {}", v),
             Setting::SendRpkiCommunity(v) => write!(f, "send-rpki-community {}", v),
+            Setting::ExtendedNextHop(v) => write!(f, "extended-next-hop {}", v),
             Setting::AdminDown(v) => write!(f, "admin-down {}", v),
         }
     }
@@ -916,6 +918,7 @@ impl Setting {
             }
             "enforce-first-as" => Setting::EnforceFirstAs(parse_value(key, value)?),
             "send-rpki-community" => Setting::SendRpkiCommunity(parse_value(key, value)?),
+            "extended-next-hop" => Setting::ExtendedNextHop(parse_value(key, value)?),
             "admin-down" => Setting::AdminDown(parse_value(key, value)?),
             other => return Err(format!("unknown setting '{}'", other)),
         })
@@ -2185,6 +2188,7 @@ pub enum PeerKey {
     MinRouteAdvertisementIntervalSecs,
     EnforceFirstAs,
     SendRpkiCommunity,
+    ExtendedNextHop,
     AdminDown,
 }
 
@@ -2209,6 +2213,7 @@ impl PeerKey {
             PeerKey::MinRouteAdvertisementIntervalSecs,
             PeerKey::EnforceFirstAs,
             PeerKey::SendRpkiCommunity,
+            PeerKey::ExtendedNextHop,
             PeerKey::AdminDown,
         ]
     }
@@ -2233,6 +2238,7 @@ impl PeerKey {
             PeerKey::MinRouteAdvertisementIntervalSecs => "min-route-advertisement-interval-secs",
             PeerKey::EnforceFirstAs => "enforce-first-as",
             PeerKey::SendRpkiCommunity => "send-rpki-community",
+            PeerKey::ExtendedNextHop => "extended-next-hop",
             PeerKey::AdminDown => "admin-down",
         }
     }
@@ -2257,6 +2263,7 @@ impl PeerKey {
             PeerKey::MinRouteAdvertisementIntervalSecs => ValueKind::U64,
             PeerKey::EnforceFirstAs => ValueKind::Bool,
             PeerKey::SendRpkiCommunity => ValueKind::Bool,
+            PeerKey::ExtendedNextHop => ValueKind::Bool,
             PeerKey::AdminDown => ValueKind::Bool,
         }
     }
@@ -2281,6 +2288,7 @@ impl PeerKey {
             PeerKey::MinRouteAdvertisementIntervalSecs => "MinRouteAdvertisementInterval (seconds)",
             PeerKey::EnforceFirstAs => "Reject UPDATE if peer ASN is not first in AS_PATH",
             PeerKey::SendRpkiCommunity => "Append RPKI validation community to outbound",
+            PeerKey::ExtendedNextHop => "IPv4 routes with IPv6 next hops (RFC 8950)",
             PeerKey::AdminDown => "Administratively disable the peer",
         }
     }
@@ -2745,6 +2753,11 @@ service bgp {
             ("passive", Some("false"), Setting::Passive(false)),
             ("rr-client", Some("true"), Setting::RrClient(true)),
             ("rs-client", Some("true"), Setting::RsClient(true)),
+            (
+                "extended-next-hop",
+                Some("true"),
+                Setting::ExtendedNextHop(true),
+            ),
             (
                 "graceful-shutdown",
                 Some("true"),

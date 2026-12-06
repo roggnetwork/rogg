@@ -55,17 +55,19 @@ pub(crate) fn nlri_v4(a: u8, b: u8, c: u8, d: u8, len: u8, path_id: Option<u32>)
 #[cfg(test)]
 pub(crate) const DEFAULT_FORMAT: msg::MessageFormat = msg::MessageFormat {
     use_4byte_asn: true,
-    add_path: msg::AddPathMask::NONE,
+    add_path: msg::AfiSafiMask::NONE,
     is_ebgp: false,
     enhanced_rr: false,
+    extended_next_hop: msg::AfiSafiMask::NONE,
 };
 
 #[cfg(test)]
 pub(crate) const ADDPATH_FORMAT: msg::MessageFormat = msg::MessageFormat {
     use_4byte_asn: true,
-    add_path: msg::AddPathMask::ALL,
+    add_path: msg::AfiSafiMask::ALL,
     is_ebgp: false,
     enhanced_rr: false,
+    extended_next_hop: msg::AfiSafiMask::NONE,
 };
 
 #[cfg(test)]

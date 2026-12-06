@@ -15,7 +15,7 @@
 //! BMP testing utilities
 
 use super::common::TestServer;
-use bgpgg::bgp::msg::{AddPathMask, MessageFormat, BGP_HEADER_SIZE_BYTES};
+use bgpgg::bgp::msg::{AfiSafiMask, MessageFormat, BGP_HEADER_SIZE_BYTES};
 use bgpgg::bgp::msg_open::OpenMessage;
 use bgpgg::bgp::msg_update::UpdateMessage;
 use bgpgg::bmp::msg::BmpMessage;
@@ -322,9 +322,10 @@ impl FakeBmpServer {
             body[bgp_body_offset..].to_vec(),
             MessageFormat {
                 use_4byte_asn: true,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: false,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
         )
         .unwrap();
@@ -692,9 +693,10 @@ impl FakeBmpServer {
             body[bgp_body_offset..].to_vec(),
             MessageFormat {
                 use_4byte_asn: true,
-                add_path: AddPathMask::NONE,
+                add_path: AfiSafiMask::NONE,
                 is_ebgp: false,
                 enhanced_rr: false,
+                extended_next_hop: AfiSafiMask::NONE,
             },
         )
         .unwrap();
