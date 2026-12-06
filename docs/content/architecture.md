@@ -154,6 +154,21 @@ path ID, and we can send several to it.
 - Configure sending with `add-path-send all` in a peer's `family` block.
   Receiving can only be turned on over gRPC.
 
+RFC 7911 Section 4: "A BGP speaker that wishes to indicate support for
+multiple AFI/SAFIs MUST do so by including the information in a single
+instance of the ADD-PATH Capability." A peer that splits them into one
+capability per family still works: we merge them. Both OPENs below
+negotiate ADD-PATH for IPv4 and IPv6:
+
+```
+one capability (RFC)                split (accepted)
+Capabilities                        Capabilities
+|- Multiprotocol  IPv4 unicast      |- Multiprotocol  IPv4 unicast
+|- Multiprotocol  IPv6 unicast      |- Multiprotocol  IPv6 unicast
+`- ADD-PATH       IPv4, IPv6        |- ADD-PATH       IPv4
+                                    `- ADD-PATH       IPv6
+```
+
 ### Stale routes (GR, LLGR, route refresh)
 
 Graceful restart (RFC 4724), long-lived graceful restart (RFC 9494) and
