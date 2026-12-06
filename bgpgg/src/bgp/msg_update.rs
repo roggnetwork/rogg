@@ -68,6 +68,29 @@ fn chunk_by_size<T>(items: Vec<T>, budget: usize, size: impl Fn(&T) -> usize) ->
     chunks
 }
 
+/// Split NLRI into UPDATEs built by `build` that fit MAX_MESSAGE_SIZE. The
+/// overhead (header, attributes, MP_REACH next hop) is measured from an UPDATE
+/// with one NLRI, plus one octet in case MP_REACH_NLRI needs extended length.
+/// If the attributes alone are too large, each NLRI gets its own UPDATE.
+fn split_announcements<T: Clone>(
+    items: Vec<T>,
+    size: impl Fn(&T) -> usize,
+    build: impl Fn(Vec<T>) -> UpdateMessage,
+) -> Vec<UpdateMessage> {
+    let Some(first) = items.first() else {
+        return Vec::new();
+    };
+    let overhead = build(vec![first.clone()])
+        .serialize()
+        .len()
+        .saturating_sub(size(first));
+    let budget = (MAX_MESSAGE_SIZE as usize).saturating_sub(overhead + 1);
+    chunk_by_size(items, budget, size)
+        .into_iter()
+        .map(build)
+        .collect()
+}
+
 fn malformed_attribute_list() -> ParserError {
     ParserError::BgpError {
         error: BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList),
@@ -121,6 +144,41 @@ impl UpdateMessage {
             nlri_list: make_nlri_list(&ipv4_routes, ipv4_path_id),
             format,
         }
+    }
+
+    /// Announcement UPDATEs of at most MAX_MESSAGE_SIZE octets, with the path
+    /// attributes repeated in each (RFC 4271 Section 4). IPv4 and IPv6 go in
+    /// separate UPDATEs.
+    pub fn new_announces(
+        path: &Path,
+        prefixes: Vec<IpNetwork>,
+        format: MessageFormat,
+    ) -> Vec<Self> {
+        let (ipv4, ipv6): (Vec<_>, Vec<_>) = prefixes
+            .into_iter()
+            .partition(|p| matches!(p, IpNetwork::V4(_)));
+        let build = |chunk: Vec<IpNetwork>| Self::new(path, chunk, format);
+        let mut updates = Vec::new();
+        for (routes, afi) in [(ipv4, Afi::Ipv4), (ipv6, Afi::Ipv6)] {
+            let path_id = path.path_id_for(&format.add_path, &AfiSafi::new(afi, Safi::Unicast));
+            let size = |prefix: &IpNetwork| {
+                write_nlri_list(&make_nlri_list(slice::from_ref(prefix), path_id)).len()
+            };
+            updates.extend(split_announcements(routes, size, build));
+        }
+        updates
+    }
+
+    /// BGP-LS announcement UPDATEs of at most MAX_MESSAGE_SIZE octets.
+    pub fn new_ls_announces(
+        path: &Path,
+        ls_nlri: Vec<LsNlri>,
+        afi_safi: AfiSafi,
+        format: MessageFormat,
+    ) -> Vec<Self> {
+        let size = |nlri: &LsNlri| write_ls_nlri_list(slice::from_ref(nlri)).len();
+        let build = |chunk: Vec<LsNlri>| Self::new_ls(path, chunk, afi_safi, format);
+        split_announcements(ls_nlri, size, build)
     }
 
     /// Create an UPDATE for BGP-LS routes. NLRIs go in MP_REACH_NLRI with AFI 16388.
@@ -969,6 +1027,10 @@ fn collect_mp_nlri(path_attributes: &[PathAttribute]) -> Vec<Nlri> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bgp::bgpls_attr::{build_ls_attr, LsAttrTlv, NodeAttrTlv};
+    use crate::bgp::bgpls_nlri::{
+        build_ls_nlri, LsDescriptors, LsNlriType, LsProtocolId, NodeDescriptor,
+    };
     use crate::bgp::msg_notification::{BgpError, UpdateMessageError};
     use crate::bgp::msg_update_codec::{
         read_path_attribute, write_path_attribute, write_path_attributes, PathAttrResult,
@@ -1432,6 +1494,103 @@ mod tests {
                 sent.extend(update.withdrawn_routes());
             }
             assert_eq!(sent, withdrawn, "{v4_count}/{v6_count}");
+        }
+    }
+
+    #[test]
+    fn test_new_announces_fit_max_message_size() {
+        let ipv4 = |i: u32| {
+            IpNetwork::V4(Ipv4Net {
+                address: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
+                prefix_length: 24,
+            })
+        };
+        let ipv6 = |i: u32| {
+            IpNetwork::V6(Ipv6Net {
+                address: Ipv6Addr::from((0x2001_0db8_u128 << 96) + (u128::from(i) << 80)),
+                prefix_length: 48,
+            })
+        };
+        let v4_next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1));
+        let v6_next_hop = NextHopAddr::Ipv6("2001:db8::1".parse().unwrap());
+        // (IPv4 count, IPv6 count, next hop, format, expected UPDATE count)
+        let cases = [
+            (0, 0, v4_next_hop, DEFAULT_FORMAT, 0),
+            (1, 0, v4_next_hop, DEFAULT_FORMAT, 1),
+            // 134 bytes of header and attributes leave room for 990 /24s
+            (990, 0, v4_next_hop, DEFAULT_FORMAT, 1),
+            (991, 0, v4_next_hop, DEFAULT_FORMAT, 2),
+            (5000, 0, v4_next_hop, DEFAULT_FORMAT, 6),
+            (3000, 0, v4_next_hop, ADDPATH_FORMAT, 7), // 8 bytes each with path ID
+            // MP_REACH_NLRI leaves room for 563 /48s (7 bytes each)
+            (0, 563, v6_next_hop, DEFAULT_FORMAT, 1),
+            (0, 564, v6_next_hop, DEFAULT_FORMAT, 2),
+            (0, 700, v6_next_hop, ADDPATH_FORMAT, 2),
+        ];
+        for (v4_count, v6_count, next_hop, format, expected) in cases {
+            let mut path = test_path();
+            path.local_path_id = Some(7);
+            path.attrs_mut().next_hop = next_hop;
+            path.attrs_mut().as_path = vec![AsPathSegment {
+                segment_type: AsPathSegmentType::AsSequence,
+                asn_list: vec![65001, 65002, 65003],
+            }];
+            path.attrs_mut().communities = (0..20).collect();
+            let prefixes: Vec<IpNetwork> = (0..v4_count)
+                .map(ipv4)
+                .chain((0..v6_count).map(ipv6))
+                .collect();
+            let updates = UpdateMessage::new_announces(&path, prefixes.clone(), format);
+            assert_eq!(updates.len(), expected, "{v4_count}/{v6_count}");
+
+            let mut sent = Vec::new();
+            for update in &updates {
+                let bytes = update.serialize();
+                assert!(bytes.len() <= MAX_MESSAGE_SIZE as usize, "{}", bytes.len());
+                let decoded = UpdateMessage::from_bytes(update.to_bytes(), format).unwrap();
+                assert_eq!(decoded.communities(), Some(path.communities().clone()));
+                sent.extend(decoded.nlri_prefixes());
+            }
+            assert_eq!(sent, prefixes, "{v4_count}/{v6_count}");
+        }
+    }
+
+    #[test]
+    fn test_new_ls_announces_fit_max_message_size() {
+        let ls_family = AfiSafi::new(Afi::LinkState, Safi::LinkState);
+        for (count, expected) in [(0, 0), (1, 1), (500, 4)] {
+            let ls_nlri: Vec<LsNlri> = (0..count)
+                .map(|i: u32| {
+                    build_ls_nlri(
+                        LsNlriType::Node,
+                        LsProtocolId::IsIsL1,
+                        42,
+                        LsDescriptors::Node {
+                            local_node: NodeDescriptor {
+                                igp_router_id: Some(i.to_be_bytes().to_vec()),
+                                ..NodeDescriptor::default()
+                            },
+                        },
+                        None,
+                    )
+                })
+                .collect();
+            let updates = UpdateMessage::new_ls_announces(
+                &test_path(),
+                ls_nlri.clone(),
+                ls_family,
+                DEFAULT_FORMAT,
+            );
+            assert_eq!(updates.len(), expected, "{count}");
+
+            let mut sent = Vec::new();
+            for update in &updates {
+                let bytes = update.serialize();
+                assert!(bytes.len() <= MAX_MESSAGE_SIZE as usize, "{}", bytes.len());
+                let decoded = UpdateMessage::from_bytes(update.to_bytes(), DEFAULT_FORMAT).unwrap();
+                sent.extend(decoded.ls_nlri_list());
+            }
+            assert_eq!(sent, ls_nlri, "{count}");
         }
     }
 
@@ -2659,11 +2818,6 @@ mod tests {
 
     #[test]
     fn test_ls_update_roundtrip() {
-        use crate::bgp::bgpls_attr::{build_ls_attr, LsAttrTlv, NodeAttrTlv};
-        use crate::bgp::bgpls_nlri::{
-            build_ls_nlri, LsDescriptors, LsNlriType, LsProtocolId, NodeDescriptor,
-        };
-
         struct Case {
             name: &'static str,
             has_ls_attr: bool,

@@ -564,26 +564,10 @@ async fn test_configured_bmp_server() {
     assert_eq!(servers[0], bmp_addr.to_string());
 }
 
-/// BMP mirrors received UPDATEs, but the peer task coalesces back-to-back
-/// UPDATEs into one batch (up to ROUTE_FLUSH_WATERMARK, 1000 routes). The
-/// mirrored withdrawals must still fit 4096 octets (RFC 4271 Section 4).
-#[tokio::test]
-async fn test_route_monitoring_large_withdrawal_is_split() {
-    let mut bmp_server = FakeBmpServer::new().await;
-    let mut server = setup_server_with_passive_peer().await;
-    let mut peer = FakePeer::connect_and_handshake(
-        None,
-        &server,
-        65002,
-        Ipv4Addr::new(2, 2, 2, 2),
-        Some(vec![build_capability_4byte_asn(65002)]),
-    )
-    .await;
-    setup_bmp_monitoring(&mut server, &mut bmp_server).await;
-    let _peer_up = bmp_server.read_peer_up().await;
-
-    // 1800 /24s, 600 per UPDATE: two UPDATEs (1200 routes, 4800 octets) share a batch
-    let prefixes: Vec<[u8; 4]> = (0..1800u32)
+/// Raw UPDATEs announcing and withdrawing `count` /24s with the same
+/// attributes, `per_update` prefixes per UPDATE.
+fn same_attr_updates(count: u32, per_update: usize) -> (Vec<u8>, Vec<u8>) {
+    let prefixes: Vec<[u8; 4]> = (0..count)
         .map(|i| [24, 10, (i / 256) as u8, (i % 256) as u8])
         .collect();
     let as_path = build_attr_bytes(
@@ -598,7 +582,6 @@ async fn test_route_monitoring_large_withdrawal_is_split() {
         attr_next_hop(Ipv4Addr::new(192, 168, 1, 1)),
     ];
     let attrs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
-    let per_update = 600;
     let chunks: Vec<Vec<u8>> = prefixes
         .chunks(per_update)
         .map(|chunk| chunk.concat())
@@ -613,13 +596,94 @@ async fn test_route_monitoring_large_withdrawal_is_split() {
         .iter()
         .flat_map(|nlri| build_raw_update(nlri, &[], &[], None))
         .collect();
+    (announce, withdraw)
+}
+
+/// Read the next BMP message. For Route Monitoring, return the BGP length
+/// field and the UPDATE.
+async fn read_route_monitoring_update(
+    bmp_server: &mut FakeBmpServer,
+) -> Option<(u16, UpdateMessage)> {
+    let (message_type, body) = bmp_server.read_message().await;
+    if message_type != BmpMessageType::RouteMonitoring.as_u8() {
+        return None;
+    }
     let format = MessageFormat {
         use_4byte_asn: true,
         add_path: AddPathMask::NONE,
         is_ebgp: false,
         enhanced_rr: false,
     };
+    let bgp = &body[PEER_HEADER_SIZE..];
+    let length = u16::from_be_bytes([bgp[16], bgp[17]]);
+    let update = UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format).unwrap();
+    Some((length, update))
+}
 
+/// RFC 7854 Section 4.6 and RFC 4271 Section 4: the table dump to a new
+/// collector splits routes that share attributes into UPDATEs of at most
+/// 4096 octets.
+#[tokio::test]
+async fn test_initial_dump_large_announcement_is_split() {
+    let mut server = setup_server_with_passive_peer().await;
+    let mut peer = FakePeer::connect_and_handshake(
+        None,
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_capability_4byte_asn(65002)]),
+    )
+    .await;
+    let count = 2000;
+    let (announce, _) = same_attr_updates(count, 500);
+    peer.send_raw(&announce).await;
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| routes.len() == count as usize)
+        },
+        "Timeout waiting for routes",
+    )
+    .await;
+
+    let mut bmp_server = FakeBmpServer::new().await;
+    setup_bmp_monitoring(&mut server, &mut bmp_server).await;
+    let mut announced = 0;
+    while announced < count as usize {
+        let Some((length, update)) = read_route_monitoring_update(&mut bmp_server).await else {
+            continue;
+        };
+        assert!(length <= MAX_MESSAGE_SIZE, "UPDATE of {length} octets");
+        announced += update.nlri_prefixes().len();
+    }
+    assert_eq!(announced, count as usize);
+}
+
+/// BMP mirrors received UPDATEs, but the peer task coalesces back-to-back
+/// UPDATEs into one batch (up to ROUTE_FLUSH_WATERMARK, 1000 routes). The
+/// mirrored announcements and withdrawals must still fit 4096 octets
+/// (RFC 4271 Section 4).
+#[tokio::test]
+async fn test_route_monitoring_large_update_is_split() {
+    let mut bmp_server = FakeBmpServer::new().await;
+    let mut server = setup_server_with_passive_peer().await;
+    let mut peer = FakePeer::connect_and_handshake(
+        None,
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_capability_4byte_asn(65002)]),
+    )
+    .await;
+    setup_bmp_monitoring(&mut server, &mut bmp_server).await;
+    let _peer_up = bmp_server.read_peer_up().await;
+
+    // 1800 /24s, 600 per UPDATE: two UPDATEs (1200 routes, 4800 octets) share a batch
+    let per_update = 600;
+    let (announce, withdraw) = same_attr_updates(1800, per_update);
     // The 10ms flush timer can split the batch on a slow host, so retry
     let mut coalesced = 0;
     for _ in 0..10 {
@@ -630,7 +694,7 @@ async fn test_route_monitoring_large_withdrawal_is_split() {
                     .client
                     .list_routes(ListRoutesRequest::default())
                     .await
-                    .is_ok_and(|routes| routes.len() == prefixes.len())
+                    .is_ok_and(|routes| routes.len() == 1800)
             },
             "Timeout waiting for routes",
         )
@@ -638,29 +702,20 @@ async fn test_route_monitoring_large_withdrawal_is_split() {
 
         peer.send_raw(&withdraw).await;
         let mut withdrawn = 0;
-        while withdrawn < prefixes.len() {
-            let (message_type, body) = bmp_server.read_message().await;
-            if message_type != BmpMessageType::RouteMonitoring.as_u8() {
+        while withdrawn < 1800 {
+            let Some((length, update)) = read_route_monitoring_update(&mut bmp_server).await else {
                 continue;
-            }
-            let bgp = &body[PEER_HEADER_SIZE..];
-            let update =
-                UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format).unwrap();
+            };
+            // Mirrored announcements were coalesced too
+            assert!(length <= MAX_MESSAGE_SIZE, "UPDATE of {length} octets");
             let count = update.withdrawn_routes().len();
-            if count > 0 {
-                let length = u16::from_be_bytes([bgp[16], bgp[17]]);
-                assert!(
-                    length <= MAX_MESSAGE_SIZE,
-                    "withdrawal UPDATE of {length} octets"
-                );
-            }
             // More than one received UPDATE's worth: coalesced, then split to fit
             if count > per_update {
                 coalesced += 1;
             }
             withdrawn += count;
         }
-        assert_eq!(withdrawn, prefixes.len());
+        assert_eq!(withdrawn, 1800);
         if coalesced > 0 {
             break;
         }

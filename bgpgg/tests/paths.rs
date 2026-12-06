@@ -45,6 +45,7 @@ use bgpgg::grpc::proto::{
     AddIpRouteRequest, AddRouteRequest, AsPathSegment, BgpState, ExtendedCommunity,
     ListRoutesRequest, Origin, SessionConfig, UnknownAttribute,
 };
+use bgpgg::net::IpNetwork;
 use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
 
@@ -1948,4 +1949,74 @@ async fn test_large_community_set_over_255_bytes_readvertises() {
 
     // Session survived -- no reset from a misparsed UPDATE.
     assert!(verify_peers(server3, vec![server2.to_peer(BgpState::Established)]).await);
+}
+
+/// RFC 4271 Sections 9.2 and 9.1.3: a route too large to send is not
+/// advertised, and the version advertised before is withdrawn.
+#[tokio::test]
+async fn test_route_too_large_to_send_withdraws_previous() {
+    let server = setup_server_with_passive_peer().await;
+    let mut upstream = FakePeer::connect_and_handshake(
+        None,
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_capability_4byte_asn(65002)]),
+    )
+    .await;
+    // FakePeer reads reject messages over 4096 octets
+    let mut downstream = connect_fake_peer(&server, "127.0.0.3", 65003).await;
+
+    // UPDATE for 10.0.0.0/24 with `count` large communities
+    let update = |count: u32| {
+        let mut large_communities = vec![
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE | attr_flags::EXTENDED_LENGTH,
+            attr_type_code::LARGE_COMMUNITIES,
+        ];
+        large_communities.extend_from_slice(&(count as u16 * 12).to_be_bytes());
+        for i in 0..count {
+            for value in [65002, i, i] {
+                large_communities.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        let attrs = [
+            attr_origin_igp(),
+            attr_as_path_4byte(vec![65002]),
+            attr_next_hop(Ipv4Addr::new(192, 168, 1, 1)),
+            large_communities,
+        ];
+        let attrs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+        build_raw_update(&[], &attrs, &[24, 10, 0, 0], None)
+    };
+
+    // Measure on the wire how much rogg's copy grows (AS prepend). 30 large
+    // communities (360 octets) need extended length, like the large UPDATE.
+    let small = 30;
+    upstream.send_raw(&update(small)).await;
+    let sent = downstream.read_update_bytes().await.len();
+    let growth = sent - update(small).len();
+
+    // Most communities that fit from upstream; rogg's copy then doesn't fit
+    let max_count = (1..)
+        .take_while(|&count| update(count).len() <= 4096)
+        .last()
+        .unwrap();
+    assert!(update(max_count).len() + growth > 4096);
+
+    let prefix: IpNetwork = "10.0.0.0/24".parse().unwrap();
+    // (large communities, rogg announces the route)
+    for (count, announced) in [(max_count, false), (small, true)] {
+        upstream.send_raw(&update(count)).await;
+        let received = downstream.read_update().await;
+        if announced {
+            assert_eq!(received.nlri_prefixes(), vec![prefix]);
+        } else {
+            let withdrawn: Vec<IpNetwork> = received
+                .withdrawn_routes()
+                .iter()
+                .map(|nlri| nlri.prefix)
+                .collect();
+            assert_eq!(withdrawn, vec![prefix]);
+        }
+    }
 }
