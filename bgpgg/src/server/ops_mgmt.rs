@@ -667,19 +667,14 @@ impl BgpServer {
         };
 
         // Only allow soft reset on Established peers
-        if entry.established_conn().is_none() {
+        let Some(caps) = entry
+            .established_conn()
+            .and_then(|conn| conn.capabilities.as_ref())
+        else {
             let _ = response.send(Err(format!("peer {} not in Established state", addr)));
             return;
-        }
-
-        // Query negotiated capabilities
-        let negotiated = match self.get_negotiated_capabilities(entry).await {
-            Ok(caps) => caps,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
         };
+        let negotiated = caps.afi_safis();
 
         // Determine which AFI/SAFIs to reset based on parameters
         let afi_safis: Vec<AfiSafi> = match (afi, safi) {
@@ -786,31 +781,6 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    /// Helper to query negotiated capabilities from peer
-    async fn get_negotiated_capabilities(
-        &self,
-        peer_info: &PeerInfo,
-    ) -> Result<Vec<AfiSafi>, String> {
-        let peer_tx = peer_info
-            .established_peer_tx()
-            .ok_or_else(|| "peer not established".to_string())?;
-
-        let (tx, rx) = oneshot::channel();
-        peer_tx
-            .send(PeerOp::GetNegotiatedCapabilities(tx))
-            .map_err(|_| "failed to query peer capabilities".to_string())?;
-
-        let caps = rx
-            .await
-            .map_err(|_| "failed to get peer capabilities".to_string())?;
-
-        if caps.multiprotocol.is_empty() {
-            Err("no negotiated capabilities".to_string())
-        } else {
-            Ok(caps.multiprotocol.into_iter().collect())
-        }
-    }
-
     fn handle_set_peer_graceful_shutdown(
         &mut self,
         addr: String,
@@ -842,7 +812,8 @@ impl BgpServer {
             .peers
             .get(&peer_ip)
             .and_then(|p| p.established_conn())
-            .map(|conn| conn.negotiated_afi_safis().into_iter().collect())
+            .and_then(|conn| conn.capabilities.as_ref())
+            .map(|caps| caps.afi_safis())
             .unwrap_or_default();
 
         if let Some(cfg) = self.config.find_peer_mut(peer_ip) {

@@ -602,9 +602,9 @@ impl Peer {
             return;
         }
 
-        // Validate against negotiated multiprotocol capabilities
+        // Validate against negotiated AFI/SAFIs
         let requested = AfiSafi::new(afi, safi);
-        if !self.capabilities.multiprotocol.contains(&requested) {
+        if !self.capabilities.supports_afi_safi(&requested) {
             warn!(peer_ip = %self.addr,
                   afi = ?afi,
                   safi = ?safi,

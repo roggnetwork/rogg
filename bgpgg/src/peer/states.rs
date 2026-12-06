@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::fsm::{BgpState, FsmEvent};
-use super::PeerCapabilities;
 use super::{Peer, PeerError, PeerOp, TcpConnection};
 use crate::bgp::msg::{BgpMessage, Message, PRE_OPEN_FORMAT};
 use crate::bgp::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
@@ -139,10 +138,6 @@ impl Peer {
                         PeerOp::LocalRibSent { .. } => {
                             // Only relevant in Established state
                             // Drop silently
-                        }
-                        PeerOp::GetNegotiatedCapabilities(response) => {
-                            // Return empty capabilities if not in Established state
-                            let _ = response.send(PeerCapabilities::default());
                         }
                         PeerOp::GetStatistics(response) => {
                             let _ = response.send(self.statistics.clone());
@@ -621,7 +616,7 @@ pub(super) mod tests {
     use super::*;
     use crate::bgp::msg_notification::{BgpError, CeaseSubcode, UpdateMessageError};
     use crate::peer::BgpOpenParams;
-    use crate::peer::{BgpState, Fsm, LocalConfig, PeerStatistics, SessionType};
+    use crate::peer::{BgpState, Fsm, LocalConfig, PeerCapabilities, PeerStatistics, SessionType};
     use conf::bgp::PeerConfig;
     use std::collections::HashSet;
     use std::net::SocketAddr;

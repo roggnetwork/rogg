@@ -263,9 +263,6 @@ impl Peer {
                                 }
                             }
                         }
-                        PeerOp::GetNegotiatedCapabilities(response) => {
-                            let _ = response.send(self.capabilities.clone());
-                        }
                         PeerOp::HardReset => {
                             info!(peer_ip = %peer_ip, "hard reset requested");
 
