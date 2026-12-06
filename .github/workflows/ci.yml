@@ -81,7 +81,6 @@ jobs:
           export CARGO_PROFILE_DEV_DEBUG=line-tables-only
           cargo build --bin bgpggd --bin ggsh
           cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
-          # Systests run on the debug binaries to skip a release build.
-          export BGPGGD="$PWD/target/debug/bgpggd" GGSH="$PWD/target/debug/ggsh"
+          cargo build --release --bin bgpggd --bin ggsh
           ./systests/basic.sh
           ./systests/ggsh.sh
