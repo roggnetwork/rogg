@@ -382,3 +382,71 @@ jobs:
         make systest-ggsh
         make systest-linux
 
+  cross-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      run: rustup toolchain install
+
+    - uses: taiki-e/install-action@cross
+
+    - name: Cross-build FreeBSD test and release binaries
+      run: |
+        set -e
+        export CARGO_TARGET_DIR=target/cross/x86_64-unknown-freebsd
+        out=$CARGO_TARGET_DIR/x86_64-unknown-freebsd
+        cross build --release --target x86_64-unknown-freebsd --bin bgpggd --bin ggsh
+        cross test --target x86_64-unknown-freebsd --config 'profile.dev.debug="line-tables-only"' --workspace --exclude loadtests --no-run --message-format=json-render-diagnostics > tests.json
+        python3 script/bench-pack-tests.py tests.json $out/debug bsd-tests
+        mkdir -p bsd-tests/release
+        cp $out/release/bgpggd $out/release/ggsh bsd-tests/release/
+        tar czf bsd-tests.tgz bsd-tests
+        ls -la bsd-tests.tgz
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: bsd-tests
+        path: bsd-tests.tgz
+        retention-days: 1
+
+  b8-build-once:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: vmactions/freebsd-vm@v1
+      with:
+        usesh: true
+        copyback: false
+        mem: 8192
+        cpu: 4
+        prepare: |
+          pkg install -y bash compat14x-amd64
+          jot 19 2 | xargs -I{} ifconfig lo0 alias 127.0.0.{}
+          kldload ipsec 2>/dev/null || true
+          kldload tcpmd5 2>/dev/null || true
+          sysctl net.inet6.ip6.v6only=0
+          setkey -F
+        run: |
+          true
+
+    - name: Wait for cross-built binaries
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        until gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[].name' | grep -qx bsd-tests; do
+          echo waiting; sleep 10
+        done
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: bsd-tests
+
+    - name: Run tests in the VM
+      run: |
+        scp bsd-tests.tgz freebsd:$GITHUB_WORKSPACE/
+        ssh freebsd "cd $GITHUB_WORKSPACE && tar xzf bsd-tests.tgz && ./script/bench-run-tests.sh 2"
