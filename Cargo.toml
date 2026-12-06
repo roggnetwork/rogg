@@ -24,3 +24,7 @@ regex = "1.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+
+# Smaller debug builds that link faster. Backtraces keep file and line.
+[profile.dev]
+debug = "line-tables-only"

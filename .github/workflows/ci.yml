@@ -77,8 +77,7 @@ jobs:
           # FreeBSD runs in a VM here, so each vCPU is slower than native.
           # More test threads starve each other and time out.
           export RUST_TEST_THREADS=2
-          # Lint runs on Linux. Line tables keep panic locations but link faster.
-          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          # Lint runs on Linux.
           cargo build --bin bgpggd --bin ggsh
           cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
           cargo build --release --bin bgpggd --bin ggsh
