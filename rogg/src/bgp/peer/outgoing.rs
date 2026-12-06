@@ -358,24 +358,19 @@ pub fn build_export_communities(path: &Path, ctx: &PeerExportContext) -> Vec<u32
 
 /// Build unknown attributes for export to peer.
 /// RFC 7947 Section 2.2: Route servers preserve all unknown attributes (transitive and non-transitive).
-/// RFC 4271: Normal eBGP only forwards optional transitive attributes.
+/// RFC 4271 Section 5: unrecognized non-transitive optional attributes are not passed
+/// along, iBGP included.
 fn build_export_unknown_attrs(path: &Path, ctx: &PeerExportContext) -> Vec<PathAttribute> {
     if ctx.rs_client {
         return path.attrs.unknown_attrs.clone();
     }
 
-    if ctx.is_ebgp() {
-        // eBGP: only forward optional transitive unknown attributes (RFC 4271)
-        path.attrs
-            .unknown_attrs
-            .iter()
-            .filter(|attr| attr.is_unknown_transitive())
-            .cloned()
-            .collect()
-    } else {
-        // iBGP: propagate all unknown attributes within the AS
-        path.attrs.unknown_attrs.clone()
-    }
+    path.attrs
+        .unknown_attrs
+        .iter()
+        .filter(|attr| attr.is_unknown_transitive())
+        .cloned()
+        .collect()
 }
 
 /// Send withdrawal messages to a peer: IP, LS, and LS-VPN in separate UPDATEs,
@@ -2575,11 +2570,11 @@ mod tests {
                 expected_count: 1, // transitive only
             },
             TestCase {
-                name: "iBGP passes all unknown attrs",
+                name: "iBGP filters non-transitive unknown attrs",
                 local_asn: 65000,
                 peer_asn: 65000,
                 rs_client: false,
-                expected_count: 2,
+                expected_count: 1, // transitive only
             },
             TestCase {
                 name: "RS client preserves all unknown attrs (RFC 7947 Section 2.2)",
