@@ -19,12 +19,13 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
     remove_route_request, AdminState, Afi, BgpState, GracefulRestartConfig, ListRoutesRequest,
-    Origin, Peer, RemoveRouteRequest, ResetType, Safi, SessionConfig,
+    Origin, Peer, RemoveRouteRequest, ResetType, RibType, Safi, SessionConfig,
 };
 use rogg::bgp::wire::community;
 use rogg::bgp::wire::msg_notification::{BgpError, OpenMessageError};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
+use rogg::net::IpNetwork;
 use std::net::Ipv4Addr;
 use tokio::io::AsyncWriteExt;
 
@@ -1675,158 +1676,163 @@ async fn test_graceful_restart_reconnect() {
     .await;
 }
 
-/// RFC 4724 Section 4.2: When peer reconnects with F=0 (forwarding state not preserved),
-/// the Receiving Speaker MUST immediately remove all stale routes.
-///
-/// Flow:
-/// 1. Server peers with FakePeer (GR enabled with F=1)
-/// 2. FakePeer announces route 10.0.0.0/24
-/// 3. FakePeer drops TCP (routes marked stale)
-/// 4. FakePeer reconnects with F=0 (forwarding state lost)
-/// 5. Stale routes should be immediately cleared (no waiting for EOR)
+/// RFC 4724 Section 4.2: stale routes are removed from Loc-RIB and Adj-RIB-In
+/// when the peer reconnects with F=0, or when End-of-RIB arrives for routes
+/// the peer did not send again.
 #[tokio::test]
-async fn test_graceful_restart_fbit_zero_clears_stale() {
-    let gr_restart_time_secs = 30u32; // Long timer - we should NOT wait for it
+async fn test_graceful_restart_sweeps_stale() {
+    struct Case {
+        name: &'static str,
+        forwarding_preserved: bool,
+        resend: &'static [&'static str],
+        send_eor: bool,
+        expected: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "F=0 clears stale on reconnect",
+            forwarding_preserved: false,
+            resend: &[],
+            send_eor: false,
+            expected: &[],
+        },
+        Case {
+            name: "EoR sweeps routes not sent again",
+            forwarding_preserved: true,
+            resend: &["10.1.0.0/24"],
+            send_eor: true,
+            expected: &["10.1.0.0/24"],
+        },
+    ];
 
-    // Create FakePeer listener
-    let mut peer = FakePeer::new("127.0.0.1:0", 65002).await;
-    let peer_port = peer.port();
-
-    // Start server
-    let server = start_test_server(bgp_config(
-        65001,
-        "127.0.0.1:0",
-        Ipv4Addr::new(1, 1, 1, 1),
-        90,
-    ))
-    .await;
-
-    // Add peer with GR enabled
-    server
-        .client
-        .add_peer(
-            "127.0.0.1".to_string(),
-            Some(SessionConfig {
-                port: Some(peer_port as u32),
-                graceful_restart: Some(rogg::bgp::grpc::proto::GracefulRestartConfig {
-                    enabled: Some(true),
-                    restart_time_secs: Some(gr_restart_time_secs),
-                }),
-                idle_hold_time_secs: Some(0), // Reconnect immediately
-                ..Default::default()
-            }),
+    let gr_restart_time_secs = 30u32;
+    let announce = |prefix: &str| {
+        let IpNetwork::V4(net) = prefix.parse().unwrap() else {
+            panic!("expected IPv4 prefix: {prefix}");
+        };
+        let octets = net.address.octets();
+        build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_2byte(vec![65002]),
+                &attr_next_hop(Ipv4Addr::new(192, 168, 1, 1)),
+            ],
+            &[net.prefix_length, octets[0], octets[1], octets[2]],
+            None,
         )
-        .await
-        .unwrap();
+    };
 
-    // Accept server's connection
-    peer.accept().await;
-    peer.read_open().await;
+    for case in cases {
+        let mut peer = FakePeer::new("127.0.0.1:0", 65002).await;
+        let server = start_test_server(bgp_config(
+            65001,
+            "127.0.0.1:0",
+            Ipv4Addr::new(1, 1, 1, 1),
+            90,
+        ))
+        .await;
+        server
+            .client
+            .add_peer(
+                "127.0.0.1".to_string(),
+                Some(SessionConfig {
+                    port: Some(peer.port() as u32),
+                    graceful_restart: Some(GracefulRestartConfig {
+                        enabled: Some(true),
+                        restart_time_secs: Some(gr_restart_time_secs),
+                    }),
+                    idle_hold_time_secs: Some(0),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
 
-    // Send OPEN with GR (F=1 - forwarding preserved)
-    peer.send_open_with_gr_fbit(
-        65002,
-        Ipv4Addr::new(2, 2, 2, 2),
-        90,
-        gr_restart_time_secs as u16,
-        false, // R=0 (not restarting)
-        true,  // F=1 (forwarding preserved)
-    )
-    .await;
-    peer.asn = 65002;
-
-    // Exchange KEEPALIVEs -> Established
-    peer.send_keepalive().await;
-    peer.read_keepalive().await;
-    poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
-
-    // RFC 8212: eBGP peer needs explicit import policy
-    apply_import_accept_all(&server, "127.0.0.1").await;
-
-    // FakePeer announces route 10.0.0.0/24
-    let update = build_raw_update(
-        &[],
-        &[
-            &attr_origin_igp(),
-            &attr_as_path_2byte(vec![65002]),
-            &attr_next_hop(Ipv4Addr::new(192, 168, 1, 1)),
-        ],
-        &[24, 10, 0, 0], // 10.0.0.0/24
-        None,
-    );
-    peer.send_raw(&update).await;
-
-    // Verify route in RIB
-    poll_until(
-        || async {
-            server
-                .client
-                .list_routes(ListRoutesRequest::default())
-                .await
-                .ok()
-                .is_some_and(|r| r.len() == 1 && route_has_prefix(&r[0], "10.0.0.0/24"))
-        },
-        "route should be in RIB",
-    )
-    .await;
-
-    // Drop TCP without NOTIFICATION -> triggers GR, routes marked stale
-    drop(peer.stream.take());
-    // Wait for disconnect (don't assert specific state - with idle_hold_time=0, Idle is transient)
-    poll_until(
-        || async {
-            server.client.get_peers().await.ok().is_some_and(|peers| {
-                peers
+        let prefixes = |rib_type: RibType| {
+            let client = server.client.clone();
+            async move {
+                let mut prefixes: Vec<String> = client
+                    .list_routes(ListRoutesRequest {
+                        rib_type: Some(rib_type as i32),
+                        peer_address: Some("127.0.0.1".to_string()),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
                     .iter()
-                    .any(|p| p.state != BgpState::Established as i32)
-            })
-        },
-        "peer should disconnect",
-    )
-    .await;
+                    .map(|route| route_prefix(route).to_string())
+                    .collect();
+                prefixes.sort();
+                prefixes
+            }
+        };
 
-    // Route still retained (GR timer hasn't expired)
-    let routes = server
-        .client
-        .list_routes(ListRoutesRequest::default())
-        .await
-        .unwrap();
-    assert_eq!(routes.len(), 1, "route should be retained during GR");
+        // First session: R=0, F=1
+        peer.accept().await;
+        peer.read_open().await;
+        peer.send_open_with_gr_fbit(
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            90,
+            gr_restart_time_secs as u16,
+            false,
+            true,
+        )
+        .await;
+        peer.send_keepalive().await;
+        peer.read_keepalive().await;
+        poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
+        apply_import_accept_all(&server, "127.0.0.1").await;
 
-    // Server reconnects
-    peer.accept().await;
-    peer.read_open().await;
+        for prefix in ["10.1.0.0/24", "10.2.0.0/24"] {
+            peer.send_raw(&announce(prefix)).await;
+        }
+        poll_until(
+            || async { prefixes(RibType::Global).await.len() == 2 },
+            &format!("{}: routes should be in loc-rib", case.name),
+        )
+        .await;
 
-    // Send OPEN with GR but F=0 (forwarding state LOST)
-    peer.send_open_with_gr_fbit(
-        65002,
-        Ipv4Addr::new(2, 2, 2, 2),
-        90,
-        gr_restart_time_secs as u16,
-        true,  // R=1 (restarting)
-        false, // F=0 (forwarding NOT preserved)
-    )
-    .await;
+        // Drop TCP without NOTIFICATION -> GR, routes marked stale
+        drop(peer.stream.take());
+        poll_peer_not_established(&server, "127.0.0.1").await;
 
-    // Exchange KEEPALIVEs -> Established
-    peer.send_keepalive().await;
-    peer.read_keepalive().await;
-    poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
+        // Second session: R=1
+        peer.accept().await;
+        peer.read_open().await;
+        peer.send_open_with_gr_fbit(
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            90,
+            gr_restart_time_secs as u16,
+            true,
+            case.forwarding_preserved,
+        )
+        .await;
+        peer.send_keepalive().await;
+        peer.read_keepalive().await;
+        poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
 
-    // RFC 4724: With F=0, stale routes should be immediately cleared
-    // We should NOT need to wait for EOR - routes should already be gone
-    poll_until(
-        || async {
-            server
-                .client
-                .list_routes(ListRoutesRequest::default())
-                .await
-                .ok()
-                .is_some_and(|r| r.is_empty())
-        },
-        "stale routes should be immediately cleared when F=0",
-    )
-    .await;
+        for prefix in case.resend {
+            peer.send_raw(&announce(prefix)).await;
+        }
+        if case.send_eor {
+            peer.send_raw(&build_raw_update(&[], &[], &[], None)).await;
+        }
+
+        poll_until(
+            || async {
+                prefixes(RibType::Global).await == case.expected
+                    && prefixes(RibType::AdjIn).await == case.expected
+            },
+            &format!(
+                "{}: loc-rib and adj-rib-in should hold {:?}",
+                case.name, case.expected
+            ),
+        )
+        .await;
+    }
 }
 
 /// RFC 4724: GR reconnection - when the session is Established with GR and a
