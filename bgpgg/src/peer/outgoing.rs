@@ -19,7 +19,7 @@ use crate::bgp::community;
 use crate::bgp::ext_community::{
     from_rpki_state_community, is_rpki_state_community, is_transitive,
 };
-use crate::bgp::msg::{Message, MessageFormat, MAX_MESSAGE_SIZE};
+use crate::bgp::msg::{AddPathMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
 use crate::bgp::msg_update::{AsPathSegment, AsPathSegmentType, UpdateMessage};
 use crate::bgp::msg_update_types::{
     NextHopAddr, PathAttribute, NO_ADVERTISE, NO_EXPORT, NO_EXPORT_SUBCONFED,
@@ -374,18 +374,24 @@ fn send_withdrawals(ctx: &PeerExportContext, withdrawn: Vec<Withdrawal>, format:
     }
 }
 
-/// Batching key: AFI/SAFI + path attributes + local_path_id.
+/// Batching key: AFI/SAFI + path attributes + the path ID sent on the wire.
 /// AFI/SAFI ensures different families never share a batch (RFC 4271 Section 6.3).
+/// The path ID is None unless ADD-PATH send is on for the family, so paths
+/// with the same attributes share UPDATEs (RFC 7911 Section 3).
 type BatchingKey = (AfiSafi, Arc<PathAttrs>, Option<u32>);
 
 /// Group announcements by path attributes to enable batching
 /// Returns a vector of batches, where each batch contains a path and all prefixes sharing those attributes
-pub(crate) fn batch_announcements(to_announce: &[RoutePath]) -> Vec<AnnouncementBatch> {
+pub(crate) fn batch_announcements(
+    to_announce: &[RoutePath],
+    add_path: &AddPathMask,
+) -> Vec<AnnouncementBatch> {
     let mut batches: HashMap<BatchingKey, AnnouncementBatch> = HashMap::new();
 
     for RoutePath { key, path } in to_announce {
         let afi_safi = key.afi_safi();
-        let batch_key = (afi_safi, Arc::clone(&path.attrs), path.local_path_id);
+        let path_id = path.path_id_for(add_path, &afi_safi);
+        let batch_key = (afi_safi, Arc::clone(&path.attrs), path_id);
         let batch = batches
             .entry(batch_key)
             .or_insert_with(|| AnnouncementBatch {
@@ -656,7 +662,7 @@ fn send_batched_announcements(
     to_send: &[RoutePath],
     format: MessageFormat,
 ) {
-    let batches = batch_announcements(to_send);
+    let batches = batch_announcements(to_send, &format.add_path);
 
     for batch in batches {
         let mut sent = 0;
@@ -807,7 +813,6 @@ pub fn propagate_routes_to_peer(
 mod tests {
     use super::super::PendingRoute;
     use super::*;
-    use crate::bgp::msg::AddPathMask;
     use crate::bgp::msg_update::{attr_flags, Origin, PathAttrFlag, PathAttrValue};
     use crate::bgp::multiprotocol::Safi;
     use crate::net::{IpNetwork, Ipv4Net};
@@ -1041,69 +1046,49 @@ mod tests {
 
     #[test]
     fn test_batch_announcements() {
-        let path_a = Arc::new(make_path(
-            RouteSource::Local,
-            vec![AsPathSegment {
-                segment_type: AsPathSegmentType::AsSequence,
-                asn_list: vec![65000],
-            }],
-            NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)),
-        ));
-
-        let path_b = Arc::new(make_path(
-            RouteSource::Local,
-            vec![AsPathSegment {
-                segment_type: AsPathSegmentType::AsSequence,
-                asn_list: vec![65000],
-            }],
-            NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 2)),
-        ));
-
-        let p1 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 1, 0),
-            prefix_length: 24,
-        });
-        let p2 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 2, 0),
-            prefix_length: 24,
-        });
-        let p3 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 3, 0),
-            prefix_length: 24,
-        });
+        let path = |next_hop: [u8; 4], local_path_id: u32| {
+            let mut path = make_path(
+                RouteSource::Local,
+                vec![AsPathSegment {
+                    segment_type: AsPathSegmentType::AsSequence,
+                    asn_list: vec![65000],
+                }],
+                NextHopAddr::Ipv4(Ipv4Addr::from(next_hop)),
+            );
+            path.local_path_id = Some(local_path_id);
+            path
+        };
+        let prefix = |octet: u8| {
+            RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
+                address: Ipv4Addr::new(10, 0, octet, 0),
+                prefix_length: 24,
+            }))
+        };
+        // p1 and p3 have the same attributes but different local path IDs
         let announcements = vec![
-            RoutePath {
-                key: RouteKey::Prefix(p1),
-                path: Arc::clone(&path_a),
-            },
-            RoutePath {
-                key: RouteKey::Prefix(p2),
-                path: Arc::clone(&path_b),
-            },
-            RoutePath {
-                key: RouteKey::Prefix(p3),
-                path: Arc::clone(&path_a),
-            },
+            RoutePath::new(prefix(1), path([192, 168, 1, 1], 1)),
+            RoutePath::new(prefix(2), path([192, 168, 1, 2], 2)),
+            RoutePath::new(prefix(3), path([192, 168, 1, 1], 3)),
         ];
 
-        let mut actual = batch_announcements(&announcements);
-        actual.sort_by_key(|batch| batch.keys.len());
-
-        assert_eq!(
-            actual,
-            vec![
-                AnnouncementBatch {
-                    afi_safi: AfiSafi::new(Afi::Ipv4, Safi::Unicast),
-                    path: Arc::clone(&path_b),
-                    keys: vec![RouteKey::Prefix(p2)],
-                },
-                AnnouncementBatch {
-                    afi_safi: AfiSafi::new(Afi::Ipv4, Safi::Unicast),
-                    path: Arc::clone(&path_a),
-                    keys: vec![RouteKey::Prefix(p1), RouteKey::Prefix(p3)],
-                },
-            ]
-        );
+        // (ADD-PATH mask, expected prefix groups)
+        let cases = [
+            (
+                AddPathMask::NONE,
+                vec![vec![prefix(1), prefix(3)], vec![prefix(2)]],
+            ),
+            (
+                AddPathMask::ALL,
+                vec![vec![prefix(1)], vec![prefix(2)], vec![prefix(3)]],
+            ),
+        ];
+        for (add_path, expected) in cases {
+            let batches = batch_announcements(&announcements, &add_path);
+            let mut actual: Vec<Vec<RouteKey>> =
+                batches.into_iter().map(|batch| batch.keys).collect();
+            actual.sort_by_key(|keys| format!("{keys:?}"));
+            assert_eq!(actual, expected, "{add_path:?}");
+        }
     }
 
     #[test]

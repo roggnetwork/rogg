@@ -241,7 +241,7 @@ impl BgpServer {
 
         // Send announcements batched by path attributes
         if !announced.is_empty() {
-            let batches = batch_announcements(announced);
+            let batches = batch_announcements(announced, &format.add_path);
             for update in batches.iter().flat_map(|batch| batch.to_updates(format)) {
                 self.broadcast_bmp(BmpOp::RouteMonitoring {
                     peer_ip,

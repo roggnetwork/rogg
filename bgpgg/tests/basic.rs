@@ -25,6 +25,7 @@ use bgpgg::grpc::proto::{
 use bgpgg::net::IpNetwork;
 use conf::bgp::BgpConfig;
 use conf::language_bgp::OriginateRoute;
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[tokio::test]
@@ -1290,47 +1291,52 @@ async fn test_originate_propagates_at_startup() {
     assert!(!has_route(&server1, "not-a-prefix").await);
 }
 
-/// RFC 4271 Section 4: a withdrawal of many prefixes must be split into
-/// UPDATEs of at most 4096 octets.
+async fn connect_fake_peer(hub: &TestServer, address: &str, asn: u32) -> FakePeer {
+    let mut fake = FakePeer::new(&format!("{address}:0"), asn).await;
+    hub.client
+        .add_peer(
+            address.to_string(),
+            Some(SessionConfig {
+                port: Some(fake.port() as u32),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    apply_export_accept_all(hub, address).await;
+    fake.accept_and_handshake(
+        asn,
+        address.parse().unwrap(),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+            build_capability_4byte_asn(asn),
+        ]),
+    )
+    .await;
+    fake
+}
+
+/// RFC 4271 Section 4: announcements and withdrawals of many prefixes must be
+/// split into UPDATEs of at most 4096 octets, both live and in the table dump
+/// to a new peer.
 #[tokio::test]
-async fn test_large_withdrawal_is_split() {
-    let afi_safis = vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()];
+async fn test_large_update_is_split() {
     let [source, hub] = chain_servers(
         [
             start_test_server(test_config(65001, 1)).await,
             start_test_server(test_config(65002, 2)).await,
         ],
         PeerConfig {
-            afi_safis: afi_safis.clone(),
+            afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
             ..PeerConfig::default()
         },
     )
     .await;
 
     // FakePeer reads reject messages over 4096 octets
-    let mut fake = FakePeer::new("127.0.0.3:0", 65003).await;
-    hub.client
-        .add_peer(
-            "127.0.0.3".to_string(),
-            Some(SessionConfig {
-                port: Some(fake.port() as u32),
-                afi_safis,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
-    apply_export_accept_all(&hub, "127.0.0.3").await;
-    fake.accept_and_handshake(
-        65003,
-        Ipv4Addr::new(3, 3, 3, 3),
-        Some(vec![
-            build_multiprotocol_capability_ipv4_unicast(),
-            build_multiprotocol_capability_ipv6_unicast(),
-            build_capability_4byte_asn(65003),
-        ]),
-    )
-    .await;
+    let mut fake = connect_fake_peer(&hub, "127.0.0.3", 65003).await;
 
     // More of each family than fits in one 4096-octet UPDATE
     let ipv4 = (0..1100).map(|i| (format!("10.{}.{}.0/24", i / 256, i % 256), "192.168.1.1"));
@@ -1370,6 +1376,23 @@ async fn test_large_withdrawal_is_split() {
     while announced < prefixes.len() {
         announced += fake.read_update().await.nlri_list().len();
     }
+
+    // A new peer gets the table dump: one batch per family, split to fit
+    let mut late = connect_fake_peer(&hub, "127.0.0.4", 65004).await;
+    let mut dumped = HashSet::new();
+    let mut updates = 0;
+    while dumped.len() < prefixes.len() {
+        let update = late.read_update().await;
+        dumped.extend(update.nlri_prefixes().iter().map(IpNetwork::to_string));
+        updates += 1;
+    }
+    // 1100 IPv4 /24s and 700 IPv6 /48s: two UPDATEs each
+    assert_eq!(updates, 4);
+    let expected: HashSet<String> = prefixes
+        .iter()
+        .map(|(prefix, _)| prefix.parse::<IpNetwork>().unwrap().to_string())
+        .collect();
+    assert_eq!(dumped, expected);
 
     // Losing the source makes the hub withdraw everything at once
     hub.remove_peer(&source).await;
