@@ -883,6 +883,68 @@ async fn test_next_hop_self() {
     }
 }
 
+/// next-hop-self has no IPv6 address of its own on an IPv4 session, so IPv6
+/// routes are not sent. IPv4 routes still get our address.
+#[tokio::test]
+async fn test_next_hop_self_cross_family() {
+    let server_a = start_test_server(BgpConfig::new(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        90,
+    ))
+    .await;
+    let server_b = start_test_server(BgpConfig::new(
+        65001,
+        "127.0.0.2:0",
+        Ipv4Addr::new(2, 2, 2, 2),
+        90,
+    ))
+    .await;
+    peer_servers_with_config(
+        &server_a,
+        &server_b,
+        SessionConfig {
+            next_hop_self: Some(true),
+            afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+            ..Default::default()
+        },
+    )
+    .await;
+
+    // The IPv4 route is announced last, so once it arrives the IPv6 route
+    // has already been filtered.
+    for (prefix, next_hop) in [
+        ("2001:db8:1::/48", "2001:db8::1"),
+        ("10.0.0.0/24", "192.168.1.1"),
+    ] {
+        announce_route(
+            &server_a,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: prefix.to_string(),
+                next_hop: next_hop.to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+    }
+
+    poll_rib(&[(
+        &server_b,
+        vec![expected_route(
+            "10.0.0.0/24",
+            PathParams {
+                next_hop: server_a.address.to_string(),
+                peer_address: server_a.address.to_string(),
+                origin: Some(Origin::Igp),
+                local_pref: Some(100),
+                ..Default::default()
+            },
+        )],
+    )])
+    .await;
+}
+
 // ---- GTSM TTL security (RFC 5082) ----
 
 // Happy path: both peers set ttl_min=255. Over loopback, TTL is not decremented,

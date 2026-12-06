@@ -435,6 +435,23 @@ fn build_ebgp_next_hop(
     }
 }
 
+/// next-hop-self: use the session's local address as NEXT_HOP if it is in the
+/// route's address family. Otherwise filter the route.
+fn build_next_hop_self(prefix: &IpNetwork, local_next_hop: IpAddr) -> Option<NextHopAddr> {
+    match (prefix, local_next_hop) {
+        (IpNetwork::V4(_), IpAddr::V4(_)) | (IpNetwork::V6(_), IpAddr::V6(_)) => {
+            Some(local_next_hop.into())
+        }
+        _ => {
+            warn!(
+                %prefix,
+                "filtering route: next-hop-self has no local address in the route's family"
+            );
+            None
+        }
+    }
+}
+
 fn build_ibgp_next_hop(
     path: &Path,
     local_next_hop: IpAddr,
@@ -497,7 +514,7 @@ fn build_export_next_hop(
     let next_hop = if ctx.is_ebgp() {
         build_ebgp_next_hop(path, ctx.local_next_hop, prefix)
     } else if ctx.next_hop_self {
-        Some(ctx.local_next_hop.into())
+        build_next_hop_self(prefix, ctx.local_next_hop)
     } else {
         build_ibgp_next_hop(path, ctx.local_next_hop, prefix)
     };
@@ -1351,6 +1368,56 @@ mod tests {
                 Some(test_case.expected),
                 result
             );
+        }
+    }
+
+    #[test]
+    fn test_build_export_next_hop_self_cross_family() {
+        let learned = RouteSource::Ebgp {
+            peer_ip: test_ip(1),
+            bgp_id: test_bgp_id(1),
+        };
+
+        struct TestCase {
+            name: &'static str,
+            prefix: &'static str,
+            path_next_hop: NextHopAddr,
+            local_next_hop: &'static str,
+            expected: Option<NextHopAddr>,
+        }
+
+        let test_cases = vec![
+            TestCase {
+                name: "IPv6 route over IPv6 session -> local",
+                prefix: "2001:db8:1::/48",
+                path_next_hop: NextHopAddr::Ipv6("2001:db8::9".parse().unwrap()),
+                local_next_hop: "2001:db8::1",
+                expected: Some(NextHopAddr::Ipv6("2001:db8::1".parse().unwrap())),
+            },
+            TestCase {
+                name: "IPv6 route over IPv4 session -> filtered",
+                prefix: "2001:db8:1::/48",
+                path_next_hop: NextHopAddr::Ipv6("2001:db8::9".parse().unwrap()),
+                local_next_hop: "1.1.1.1",
+                expected: None,
+            },
+            TestCase {
+                name: "IPv4 route over IPv6 session -> filtered",
+                prefix: "10.0.0.0/24",
+                path_next_hop: NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)),
+                local_next_hop: "2001:db8::1",
+                expected: None,
+            },
+        ];
+
+        for test_case in test_cases {
+            let prefix = RouteKey::Prefix(test_case.prefix.parse().unwrap());
+            let path = make_path(learned, vec![], test_case.path_next_hop);
+            let mut ctx = make_peer_export_ctx(65000, 65000, false, true, false);
+            ctx.local_next_hop = test_case.local_next_hop.parse().unwrap();
+
+            let result = build_export_next_hop(&path, &ctx, &prefix);
+            assert_eq!(result, test_case.expected, "{}", test_case.name);
         }
     }
 
