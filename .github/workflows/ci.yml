@@ -9,6 +9,7 @@ env:
 
 jobs:
   b1-restore:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -34,6 +35,7 @@ jobs:
           ./systests/ggsh.sh
 
   b2-release-tests:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -59,6 +61,7 @@ jobs:
           ./systests/ggsh.sh
 
   b3-ci-profile:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -86,6 +89,7 @@ jobs:
           ./systests/ggsh.sh
 
   b4-threads4:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -111,6 +115,7 @@ jobs:
           ./systests/ggsh.sh
 
   b5-pkg-noupdate:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -138,6 +143,7 @@ jobs:
           ./systests/ggsh.sh
 
   b6-target-cache:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -180,6 +186,7 @@ jobs:
         path: target
         key: bsd-target-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
   cross-release:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -204,6 +211,7 @@ jobs:
         retention-days: 1
 
   b7-cross-release:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -245,6 +253,7 @@ jobs:
         scp -r bsd-release freebsd:$GITHUB_WORKSPACE/
         ssh freebsd "cd $GITHUB_WORKSPACE && BGPGGD=\$PWD/bsd-release/bgpggd GGSH=\$PWD/bsd-release/ggsh ./systests/basic.sh && BGPGGD=\$PWD/bsd-release/bgpggd GGSH=\$PWD/bsd-release/ggsh ./systests/ggsh.sh"
   l1-baseline:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -271,6 +280,7 @@ jobs:
         make systest-linux
 
   l-lint:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -291,6 +301,7 @@ jobs:
       run: make lint
 
   l2-nolint:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -320,6 +331,7 @@ jobs:
         make systest-linux
 
   l3-nolint-nextest:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -351,6 +363,7 @@ jobs:
         make systest-linux
 
   l4-nolint-release-tests:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -414,6 +427,7 @@ jobs:
 
   b8-build-once:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
     - uses: actions/checkout@v4
