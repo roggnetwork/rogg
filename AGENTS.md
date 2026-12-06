@@ -48,18 +48,21 @@ CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
   peer tasks, FSM, collisions, RIB and ADD-PATH, BMP, telemetry.
 - [docs/testing.md](docs/testing.md) - how to write tests, test helpers,
   `FakePeer`.
+- [docs/contributing.md](docs/contributing.md) - dev setup, building and
+  testing, macOS via a Lima VM.
 
 Read the relevant one before changing that area. Update it when you change
 behavior it describes.
 
 ## Commands
 
-You need `protoc` >= 3.15. `make setup` installs it if it's missing.
+You need `protoc` >= 3.15. `make setup` installs it if it's missing. `make test`
+runs tests with `cargo-nextest` and installs it if it's missing.
 
 ```bash
 make                # setup + cargo build --release
 make lint           # clippy, warnings are errors
-make test           # lint, build bgpggd + ggsh, then all workspace tests (same as CI)
+make test           # lint, build bgpggd + ggsh, then all workspace tests with nextest (same as CI)
 make fmt            # cargo fmt
 make systest        # system tests (also systest-ggsh, and systest-linux which needs sudo)
 make loadtest       # load tests, release build, single-threaded
@@ -75,7 +78,8 @@ cargo test -p ggsh --test bgp      # needs target/debug/bgpggd: cargo build --bi
 ```
 
 ggsh tests find the binaries via `BGPGGD_BIN` / `GGSH_BIN`, or fall back to
-`target/{debug,release}`. If you change the daemon, rebuild it before you run
+`{debug,release}` in the target dir the test was built into (so
+`CARGO_TARGET_DIR` works). If you change the daemon, rebuild it before you run
 ggsh tests, or they test a stale binary.
 
 `script/test-repeat.sh [runs]` runs the suite repeatedly to find flaky tests.
@@ -84,9 +88,9 @@ ggsh tests, or they test a stale binary.
 directly, and run `make test` before you finish.
 
 `make lint` and `make test` must pass on Linux. On macOS, run them in a
-Linux VM or container (e.g. Lima, OrbStack, Docker). On a macOS host, clippy
-fails on dead code in the Linux/BSD-only paths in `src/net`, and the socket
-tests need Linux.
+Linux VM, see [docs/contributing.md](docs/contributing.md). On a macOS
+host, clippy fails on dead code in the Linux/BSD-only paths in `src/net`, and
+the socket tests need Linux.
 
 ## Coding rules
 
@@ -137,7 +141,7 @@ See [docs/testing.md](docs/testing.md) for the helpers.
 ## Gotchas
 
 - **Cross-platform**: CI runs the tests on Linux and on FreeBSD (in a slow
-  QEMU VM, `RUST_TEST_THREADS=2`). Put OS-specific socket code behind
+  QEMU VM, `NEXTEST_TEST_THREADS=2`). Put OS-specific socket code behind
   `src/net/{linux,bsd}.rs` and `cfg(target_os)`. Don't assume Linux-only
   APIs. Tests with timing assumptions must be generous, or they flake on BSD.
 - **Wire encoding**: for bugs in what we send (e.g. attribute lengths,

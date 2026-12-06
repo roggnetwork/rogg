@@ -96,6 +96,8 @@ docker exec rogg1 ggsh show bgp summary
 
 https://www.roggnetwork.com/doc
 
+To contribute, see [docs/contributing.md](docs/contributing.md).
+
 ## License
 
 Apache 2.0.

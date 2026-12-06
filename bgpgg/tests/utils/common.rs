@@ -1222,33 +1222,34 @@ where
     panic!("{}", timeout_message);
 }
 
-/// Wait until the server emitted a metric matching name + dims, then assert
-/// the given context fields on it.
+/// Wait until the server emitted a metric matching name + dims with the
+/// given context fields. Passes if any record matches. A test can emit the
+/// same metric more than once, e.g. NotificationSentCount for a collision
+/// Cease during peering and again for the Cease the test checks.
 pub async fn assert_metric(
     server: &TestServer,
     name: &str,
     dimensions: &[(&str, &str)],
     context: &[(&str, &str)],
 ) {
+    let matches = || {
+        server.metrics.find(name, dimensions).iter().any(|record| {
+            context.iter().all(|(key, expected)| {
+                record
+                    .context
+                    .iter()
+                    .any(|(rkey, rvalue)| rkey == key && rvalue == expected)
+            })
+        })
+    };
     poll_until(
-        || async { !server.metrics.find(name, dimensions).is_empty() },
+        || async { matches() },
         &format!(
-            "{} metric with dims {:?} not emitted; captured: {:?}",
-            name,
-            dimensions,
-            server.metrics.records()
+            "{} metric with dims {:?} and context {:?} not emitted",
+            name, dimensions, context
         ),
     )
     .await;
-    let record = &server.metrics.find(name, dimensions)[0];
-    for (key, expected) in context {
-        let actual = record
-            .context
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_str());
-        assert_eq!(actual, Some(*expected), "{}: context field {}", name, key);
-    }
 }
 
 /// Generic polling helper that retries until a condition is met (default 60s timeout).

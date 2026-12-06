@@ -178,5 +178,5 @@ async fn test_invalid_marker() {
 reading `rogg.conf` back.
 
 The binaries come from `BGPGGD_BIN` / `GGSH_BIN`, or from
-`target/{debug,release}`. Rebuild them before you run these tests
+`{debug,release}` in the test's own target dir (`CARGO_TARGET_DIR` works). Rebuild them before you run these tests
 (`cargo build --bin bgpggd --bin ggsh`), or you test stale binaries.

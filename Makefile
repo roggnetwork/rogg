@@ -28,8 +28,9 @@ lint: setup
 	cargo clippy --all-targets --all-features -- -D warnings
 
 test: lint
+	command -v cargo-nextest >/dev/null || cargo install cargo-nextest --locked
 	cargo build --bin bgpggd --bin ggsh
-	cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+	cargo nextest run --workspace --exclude loadtests --no-fail-fast
 
 fmt:
 	cargo fmt

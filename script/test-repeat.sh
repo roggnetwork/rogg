@@ -11,7 +11,7 @@ for i in $(seq 1 $RUNS); do
     LOGFILE=$LOGDIR/bgpgg-test-$TS-$i.log
     echo "=== Run $i/$RUNS === $LOGFILE"
     if ! make test > $LOGFILE 2>&1; then
-        grep -E "(FAILED|error\[)" $LOGFILE
+        grep -E "(FAIL \[|FAILED|error\[)" $LOGFILE
         FAILURES+=($i)
     fi
 done
