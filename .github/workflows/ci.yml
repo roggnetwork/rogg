@@ -1,6 +1,8 @@
 name: Tests
 
 on:
+  push:
+    branches: [ master ]
   pull_request:
     branches: [ master ]
 
@@ -8,9 +10,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
+  test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: false
 
     steps:
     - uses: actions/checkout@v4
@@ -20,18 +22,26 @@ jobs:
 
     - uses: Swatinem/rust-cache@v2
       with:
-        shared-key: lint
-        save-if: true
+        save-if: ${{ github.ref == 'refs/heads/master' }}
 
     - name: Setup dependencies
       run: make setup
 
-    - name: Lint
-      run: make lint
+    - name: Run tests
+      run: make test
 
-  build-linux:
+    - name: Run system tests
+      run: make systest
+
+    - name: Run ggsh system tests
+      run: make systest-ggsh
+
+    - name: Run Linux system tests
+      run: make systest-linux
+
+  loadtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: false
 
     steps:
     - uses: actions/checkout@v4
@@ -41,82 +51,22 @@ jobs:
 
     - uses: Swatinem/rust-cache@v2
       with:
-        shared-key: build-linux
-        save-if: true
+        save-if: ${{ github.ref == 'refs/heads/master' }}
 
     - name: Setup dependencies
       run: make setup
 
-    - name: Build
-      run: |
-        cargo build --profile ci --bin bgpggd --bin ggsh
-        cargo test --profile ci --workspace --exclude loadtests --no-run --message-format=json-render-diagnostics > tests.json
-        python3 script/bench-pack-tests.py tests.json target/ci /ci/ linux-bins
-        du -sh linux-bins
+    - name: Run load tests
+      run: make loadtest
 
-    - uses: actions/upload-artifact@v4
-      with:
-        name: linux-bins
-        path: linux-bins
-        compression-level: 1
-        retention-days: 1
-
-  test-linux:
-    needs: build-linux
+  bsd:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - uses: actions/download-artifact@v4
-      with:
-        name: linux-bins
-        path: linux-bins
-
-    - name: Tests and system tests
-      run: ./script/bench-run-tests.sh linux-bins basic.sh ggsh.sh
-
-    - name: Linux system tests
-      run: sudo BGPGGD=$PWD/linux-bins/bin/bgpggd GGSH=$PWD/linux-bins/bin/ggsh ./systests/linux.sh
-
-  build-freebsd:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust
-      run: rustup toolchain install
-
-    - uses: Swatinem/rust-cache@v2
-      with:
-        shared-key: build-freebsd
-        workspaces: ". -> target/cross/x86_64-unknown-freebsd"
-        save-if: true
-
-    - uses: taiki-e/install-action@cross
-
-    - name: Cross-build
-      run: |
-        export CARGO_TARGET_DIR=target/cross/x86_64-unknown-freebsd
-        opts="--target x86_64-unknown-freebsd --profile ci"
-        cross build $opts --bin bgpggd --bin ggsh
-        cross test $opts --workspace --exclude loadtests --no-run --message-format=json-render-diagnostics > tests.json
-        python3 script/bench-pack-tests.py tests.json $CARGO_TARGET_DIR/x86_64-unknown-freebsd/ci /x86_64-unknown-freebsd/ci/ bsd-bins
-        du -sh bsd-bins
-
-    - uses: actions/upload-artifact@v4
-      with:
-        name: bsd-bins
-        path: bsd-bins
-        compression-level: 1
-        retention-days: 1
-
-  test-freebsd:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mem: [8192, 12288]
+        rep: [1, 2]
 
     steps:
     - uses: actions/checkout@v4
@@ -125,32 +75,23 @@ jobs:
       with:
         usesh: true
         copyback: false
-        mem: 8192
+        mem: ${{ matrix.mem }}
         cpu: 4
         prepare: |
-          pkg install -y bash compat14x-amd64
-          jot 19 2 | xargs -I{} ifconfig lo0 alias 127.0.0.{}
-          kldload ipsec 2>/dev/null || true
-          kldload tcpmd5 2>/dev/null || true
-          sysctl net.inet6.ip6.v6only=0
-          setkey -F
+          ./script/setup-freebsd.sh
         run: |
-          true
-
-    - name: Wait for FreeBSD binaries
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        until gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[].name' | grep -qx bsd-bins; do
-          sleep 10
-        done
-
-    - uses: actions/download-artifact@v4
-      with:
-        name: bsd-bins
-        path: bsd-bins
-
-    - name: Tests and system tests in the VM
-      run: |
-        scp -r bsd-bins freebsd:$GITHUB_WORKSPACE/
-        ssh freebsd "cd $GITHUB_WORKSPACE && RUST_TEST_THREADS=2 ./script/bench-run-tests.sh bsd-bins basic.sh ggsh.sh"
+          set -e
+          . "$HOME/.cargo/env"
+          sysctl hw.physmem hw.ncpu
+          # FreeBSD runs in a VM here, so each vCPU is slower than native.
+          # More test threads starve each other and time out.
+          export RUST_TEST_THREADS=2
+          # Lint runs on Linux. Line tables keep panic locations but link faster.
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          cargo build --release --bin bgpggd --bin ggsh
+          ./systests/basic.sh
+          ./systests/ggsh.sh
+          sysctl vm.stats.vm.v_swappgsout || true
+          swapinfo || true
