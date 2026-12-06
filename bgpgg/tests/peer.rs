@@ -39,14 +39,14 @@ async fn test_peer_down() {
             65001,
             "127.0.0.1:0",
             Ipv4Addr::new(1, 1, 1, 1),
-            hold_timer_secs as u64,
+            hold_timer_secs,
         ))
         .await,
         start_test_server(BgpConfig::new(
             65002,
             "127.0.0.2:0",
             Ipv4Addr::new(2, 2, 2, 2),
-            hold_timer_secs as u64,
+            hold_timer_secs,
         ))
         .await,
     ];
@@ -313,7 +313,7 @@ async fn test_peer_crash_and_recover() {
         65002,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
-        hold_timer_secs as u64,
+        hold_timer_secs,
     ))
     .await;
 
@@ -321,7 +321,7 @@ async fn test_peer_crash_and_recover() {
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
-        hold_timer_secs as u64,
+        hold_timer_secs,
     ))
     .await;
 
@@ -382,7 +382,7 @@ async fn test_peer_crash_and_recover() {
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
-        hold_timer_secs as u64,
+        hold_timer_secs,
     ))
     .await;
 
@@ -923,7 +923,7 @@ async fn test_ipv6_peering() {
         65001,
         "[::1]:0",
         Ipv4Addr::new(1, 1, 1, 1),
-        hold_timer_secs as u64,
+        hold_timer_secs,
     ))
     .await;
 
@@ -931,7 +931,7 @@ async fn test_ipv6_peering() {
         65002,
         "[::1]:0",
         Ipv4Addr::new(2, 2, 2, 2),
-        hold_timer_secs as u64,
+        hold_timer_secs,
     ))
     .await;
 

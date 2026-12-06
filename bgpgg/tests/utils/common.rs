@@ -781,7 +781,7 @@ pub async fn peer_servers_with_config(
 /// Returns (server1, server2) TestServer instances for each server.
 /// Both servers will be in Established state when this function returns.
 pub async fn setup_two_peered_servers(config: PeerConfig) -> (TestServer, TestServer) {
-    let hold = config.hold_timer_secs.unwrap_or(90) as u64;
+    let hold = config.hold_timer_secs.unwrap_or(90);
     let [server1, server2] = chain_servers(
         [
             start_test_server(BgpConfig::new(
@@ -822,7 +822,7 @@ pub async fn setup_two_peered_servers(config: PeerConfig) -> (TestServer, TestSe
 pub async fn setup_three_meshed_servers(
     config: PeerConfig,
 ) -> (TestServer, TestServer, TestServer) {
-    let hold = config.hold_timer_secs.unwrap_or(90) as u64;
+    let hold = config.hold_timer_secs.unwrap_or(90);
     let [server1, server2, server3] = mesh_servers(
         [
             start_test_server(BgpConfig::new(
@@ -873,7 +873,7 @@ pub async fn setup_three_meshed_servers(
 pub async fn setup_four_meshed_servers(
     config: PeerConfig,
 ) -> (TestServer, TestServer, TestServer, TestServer) {
-    let hold = config.hold_timer_secs.unwrap_or(90) as u64;
+    let hold = config.hold_timer_secs.unwrap_or(90);
     let [server1, server2, server3, server4] = mesh_servers(
         [
             start_test_server(BgpConfig::new(
@@ -929,7 +929,7 @@ pub async fn setup_hub_spoke_servers<const N: usize>(
     spoke_asns: [u32; N],
     config: PeerConfig,
 ) -> (TestServer, [TestServer; N]) {
-    let hold = config.hold_timer_secs.unwrap_or(90) as u64;
+    let hold = config.hold_timer_secs.unwrap_or(90);
     let hub = start_test_server(BgpConfig::new(
         hub_asn,
         "127.0.0.1:0",
@@ -1527,7 +1527,7 @@ pub async fn chain_servers<const N: usize>(
 /// ```
 pub async fn create_asn_chain<const N: usize>(
     asns: [u32; N],
-    hold_timer: Option<u64>,
+    hold_timer: Option<u16>,
 ) -> [TestServer; N] {
     let hold = hold_timer.unwrap_or(90);
     let mut servers = Vec::new();

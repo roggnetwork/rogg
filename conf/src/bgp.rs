@@ -1080,7 +1080,7 @@ pub struct BgpConfig {
     #[serde(default = "default_grpc_listen_addr")]
     pub grpc_listen_addr: String,
     #[serde(default = "default_hold_time")]
-    pub hold_time_secs: u64,
+    pub hold_time_secs: u16,
     #[serde(default = "default_connect_retry_time")]
     pub connect_retry_secs: u64,
     #[serde(default)]
@@ -1135,7 +1135,10 @@ fn default_grpc_listen_addr() -> String {
     "127.0.0.1:50051".to_string()
 }
 
-fn default_hold_time() -> u64 {
+/// RFC 4271 Section 4.2: Hold Time is 0 or at least 3 seconds.
+pub const MIN_HOLD_TIME_SECS: u16 = 3;
+
+fn default_hold_time() -> u16 {
     180
 }
 
@@ -1149,7 +1152,7 @@ fn default_log_level() -> String {
 
 impl BgpConfig {
     /// Create a new configuration
-    pub fn new(asn: u32, listen_addr: &str, router_id: Ipv4Addr, hold_time_secs: u64) -> Self {
+    pub fn new(asn: u32, listen_addr: &str, router_id: Ipv4Addr, hold_time_secs: u16) -> Self {
         BgpConfig {
             asn,
             listen_addr: listen_addr.to_string(),
@@ -1282,6 +1285,13 @@ impl BgpConfig {
         }
         if !has_router_id {
             return Err("missing required field 'router-id'".into());
+        }
+        if (1..MIN_HOLD_TIME_SECS).contains(&config.hold_time_secs) {
+            return Err(format!(
+                "hold-time must be 0 or at least {}, got {}",
+                MIN_HOLD_TIME_SECS, config.hold_time_secs
+            )
+            .into());
         }
         // RFC 6286 2.2: a zero BGP Identifier is rejected by every peer
         if config.router_id.is_unspecified() {
@@ -3423,6 +3433,28 @@ service bgp {
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.hold_time_secs, 90);
         assert_eq!(config.connect_retry_secs, 10);
+    }
+
+    #[test]
+    fn test_from_conf_hold_time_range() {
+        // (configured, parsed value or None if rejected)
+        let cases = [
+            ("0", Some(0)),
+            ("1", None),
+            ("2", None),
+            ("3", Some(3)),
+            ("65535", Some(65535)),
+            ("65536", None),
+        ];
+        for (hold_time, expected) in cases {
+            let input = format!(
+                "service bgp {{\n  asn 65001\n  router-id 1.1.1.1\n  hold-time {hold_time}\n}}"
+            );
+            let parsed = BgpConfig::from_conf_str(&input)
+                .ok()
+                .map(|config| config.hold_time_secs);
+            assert_eq!(parsed, expected, "hold-time {hold_time}");
+        }
     }
 
     #[test]

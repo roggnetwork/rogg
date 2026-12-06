@@ -70,7 +70,7 @@ pub enum Setting {
     ListenAddr(String),
     GrpcListenAddr(String),
     LogLevel(String),
-    HoldTime(u64),
+    HoldTime(u16),
     ConnectRetry(u64),
     ClusterId(Ipv4Addr),
     SysName(String),
