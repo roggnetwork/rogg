@@ -55,8 +55,8 @@ pub struct AnnouncementBatch {
 }
 
 impl AnnouncementBatch {
-    /// Build an UpdateMessage from this batch.
-    pub fn to_update(&self, format: MessageFormat) -> UpdateMessage {
+    /// Build UPDATEs from this batch, split to fit MAX_MESSAGE_SIZE.
+    pub fn to_updates(&self, format: MessageFormat) -> Vec<UpdateMessage> {
         match self.afi_safi.afi {
             Afi::Ipv4 | Afi::Ipv6 => {
                 let prefixes: Vec<IpNetwork> = self
@@ -67,7 +67,7 @@ impl AnnouncementBatch {
                         _ => None,
                     })
                     .collect();
-                UpdateMessage::new(&self.path, prefixes, format)
+                UpdateMessage::new_announces(&self.path, prefixes, format)
             }
             Afi::LinkState => {
                 let ls_nlri: Vec<LsNlri> = self
@@ -78,7 +78,7 @@ impl AnnouncementBatch {
                         _ => None,
                     })
                     .collect();
-                UpdateMessage::new_ls(&self.path, ls_nlri, self.afi_safi, format)
+                UpdateMessage::new_ls_announces(&self.path, ls_nlri, self.afi_safi, format)
             }
         }
     }
@@ -649,9 +649,8 @@ pub fn export_all_routes_to_peer(
     all_sent
 }
 
-/// Batch and send announcements to a peer.
-/// Batch announcements by shared path attributes and send to peer.
-/// Each batch becomes one UPDATE. Dispatches to new() or new_ls() based on route family.
+/// Batch announcements by shared path attributes and send them to the peer,
+/// split into UPDATEs that fit MAX_MESSAGE_SIZE.
 fn send_batched_announcements(
     ctx: &PeerExportContext,
     to_send: &[RoutePath],
@@ -660,20 +659,25 @@ fn send_batched_announcements(
     let batches = batch_announcements(to_send);
 
     for batch in batches {
-        let update_msg = batch.to_update(format);
-
-        let serialized = update_msg.serialize();
-        if serialized.len() > MAX_MESSAGE_SIZE as usize {
-            warn!(peer_addr = %ctx.peer_addr, count = batch.keys.len(),
-                  size = serialized.len(), max_size = MAX_MESSAGE_SIZE,
-                  "UPDATE exceeds maximum size, not advertising");
-            continue;
+        let mut sent = 0;
+        for update in batch.to_updates(format) {
+            let serialized = update.serialize();
+            // Only when the path attributes alone don't fit
+            if serialized.len() > MAX_MESSAGE_SIZE as usize {
+                warn!(peer_addr = %ctx.peer_addr, size = serialized.len(),
+                      max_size = MAX_MESSAGE_SIZE,
+                      "UPDATE exceeds maximum size, not advertising");
+                continue;
+            }
+            if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(serialized)) {
+                error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send UPDATE to peer");
+                return;
+            }
+            sent += 1;
         }
-
-        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(serialized)) {
-            error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send UPDATE to peer");
-        } else {
-            info!(count = batch.keys.len(), peer_addr = %ctx.peer_addr, "propagated routes to peer");
+        if sent > 0 {
+            info!(count = batch.keys.len(), updates = sent, peer_addr = %ctx.peer_addr,
+                  "propagated routes to peer");
         }
     }
 }
