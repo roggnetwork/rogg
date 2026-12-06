@@ -29,7 +29,7 @@ mod stale;
 mod types;
 
 // Re-exports
-pub use path::{Path, PathAttrs};
+pub use path::{Path, PathAttrs, DEFAULT_LOCAL_PREF};
 pub use rib_loc::RouteDelta;
 pub use rib_out::AdjRibOut;
 pub use types::{split_withdrawals, Route, RouteKey, RoutePath, RouteSource, Withdrawal};

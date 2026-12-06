@@ -27,6 +27,9 @@ use std::cmp::Ordering;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+/// LOCAL_PREF for routes that carry none.
+pub const DEFAULT_LOCAL_PREF: u32 = 100;
+
 /// BGP path attributes - all BGP protocol attributes for a path.
 /// Compiler-checked equality (no manual PartialEq needed).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -310,8 +313,8 @@ impl Path {
         }
 
         // Step 1: Prefer the route with the highest degree of preference (LOCAL_PREF)
-        let self_local_pref = self.local_pref().unwrap_or(100);
-        let other_local_pref = other.local_pref().unwrap_or(100);
+        let self_local_pref = self.local_pref().unwrap_or(DEFAULT_LOCAL_PREF);
+        let other_local_pref = other.local_pref().unwrap_or(DEFAULT_LOCAL_PREF);
         match self_local_pref.cmp(&other_local_pref) {
             Ordering::Greater => return Ordering::Greater,
             Ordering::Less => return Ordering::Less,

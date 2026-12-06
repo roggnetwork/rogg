@@ -968,7 +968,7 @@ pub struct ActionsConfig {
     #[serde(default)]
     pub reject: Option<bool>,
     #[serde(default)]
-    pub local_pref: Option<LocalPrefActionConfig>,
+    pub local_pref: Option<u32>,
     #[serde(default)]
     pub med: Option<MedActionConfig>,
     #[serde(default)]
@@ -979,16 +979,6 @@ pub struct ActionsConfig {
     pub large_community: Option<LargeCommunityActionConfig>,
     #[serde(default)]
     pub set_rpki_state: Option<RpkiValidationConfig>,
-}
-
-/// Local preference action
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum LocalPrefActionConfig {
-    /// Simple set: local-pref: 200
-    Set(u32),
-    /// Force override: local-pref: { value: 200, force: true }
-    Force { value: u32, force: bool },
 }
 
 /// MED action
@@ -1877,16 +1867,7 @@ fn apply_match_clause(
 
 fn apply_set_clause(actions: &mut ActionsConfig, clause: &SetClause) {
     match clause {
-        SetClause::LocalPref { value, force } => {
-            actions.local_pref = Some(if *force {
-                LocalPrefActionConfig::Force {
-                    value: *value,
-                    force: true,
-                }
-            } else {
-                LocalPrefActionConfig::Set(*value)
-            });
-        }
+        SetClause::LocalPref(value) => actions.local_pref = Some(*value),
         SetClause::Med(MedSet::Set(v)) => actions.med = Some(MedActionConfig::Set(*v)),
         SetClause::Med(MedSet::Remove) => {
             actions.med = Some(MedActionConfig::Remove { remove: true })
@@ -2092,17 +2073,8 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Option<StatementBlock> {
 
     let mut sets = Vec::new();
     let acts = &stmt.actions;
-    if let Some(lp) = &acts.local_pref {
-        sets.push(match lp {
-            LocalPrefActionConfig::Set(v) => SetClause::LocalPref {
-                value: *v,
-                force: false,
-            },
-            LocalPrefActionConfig::Force { value, force } => SetClause::LocalPref {
-                value: *value,
-                force: *force,
-            },
-        });
+    if let Some(value) = acts.local_pref {
+        sets.push(SetClause::LocalPref(value));
     }
     if let Some(med) = &acts.med {
         sets.push(SetClause::Med(match med {
@@ -2863,10 +2835,7 @@ service bgp {
                 actions: ActionsConfig {
                     accept: Some(true),
                     reject: None,
-                    local_pref: Some(LocalPrefActionConfig::Force {
-                        value: 200,
-                        force: true,
-                    }),
+                    local_pref: Some(200),
                     med: Some(MedActionConfig::Set(100)),
                     community: Some(CommunityActionConfig {
                         operation: "add".to_string(),
@@ -2919,10 +2888,7 @@ service bgp {
         // Actions
         let acts = &stmt.actions;
         assert_eq!(acts.accept, Some(true));
-        assert!(matches!(
-            acts.local_pref,
-            Some(LocalPrefActionConfig::Force { value: 200, .. })
-        ));
+        assert_eq!(acts.local_pref, Some(200));
         assert!(matches!(acts.med, Some(MedActionConfig::Set(100))));
         let comm = acts.community.as_ref().expect("community");
         assert_eq!(comm.operation, "add");

@@ -20,7 +20,7 @@ use crate::peer::PendingRoute;
 use crate::rib::path_id::{BitmapPathIdAllocator, PathIdAllocator};
 use crate::rib::stale::{apply_stale_to_route, mark_stale, StaleStrategy};
 use crate::rib::types::RouteKey;
-use crate::rib::{Path, PathAttrs, Route, RoutePath, RouteSource};
+use crate::rib::{Path, PathAttrs, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF};
 use crate::rpki::vrp::RpkiValidation;
 use crate::table::PrefixMap;
 use std::collections::{HashMap, HashSet};
@@ -407,7 +407,7 @@ impl<A: PathIdAllocator> LocRib<A> {
             rpki_state: RpkiValidation::NotFound,
             attrs: Arc::new(PathAttrs {
                 source: RouteSource::Local,
-                local_pref: path_attrs.local_pref.or(Some(100)),
+                local_pref: path_attrs.local_pref.or(Some(DEFAULT_LOCAL_PREF)),
                 ..path_attrs
             }),
         });
