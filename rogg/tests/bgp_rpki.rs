@@ -24,6 +24,7 @@ use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::ext_community::from_rpki_state_community;
 use rogg::conf::bgp::{BgpConfig, RpkiCacheConfig, TransportType};
 use rogg::net::{IpNetwork, Ipv4Net, Ipv6Net};
+use std::future::pending;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncRead, AsyncWrite};
 use utils::rtr::{FakeCache, FakeSshCache, FakeTcpCache};
@@ -695,6 +696,135 @@ async fn test_rpki_cache_failover() {
         "preferred cache did not reactivate",
     )
     .await;
+}
+
+/// Preference tiers: which caches end up with VRPs in use. Down caches
+/// refuse connections. Up caches send one VRP and keep the session open,
+/// and must not be used unless listed in `want`.
+#[tokio::test]
+async fn test_rpki_cache_tiers() {
+    const UP: bool = true;
+    const DOWN: bool = false;
+    struct Case {
+        name: &'static str,
+        /// (preference, up)
+        caches: Vec<(u8, bool)>,
+        /// Index of a cache to remove once it has synced.
+        remove: Option<usize>,
+        /// Indexes of the caches whose VRPs must be in use.
+        want: Vec<usize>,
+    }
+    let cases = vec![
+        Case {
+            name: "preferred up: fallback not used",
+            caches: vec![(0, UP), (1, UP)],
+            remove: None,
+            want: vec![0],
+        },
+        Case {
+            name: "preferred down",
+            caches: vec![(0, DOWN), (1, UP)],
+            remove: None,
+            want: vec![1],
+        },
+        Case {
+            name: "both preferred down",
+            caches: vec![(0, DOWN), (0, DOWN), (1, UP)],
+            remove: None,
+            want: vec![2],
+        },
+        Case {
+            name: "one preferred up: fallback not used",
+            caches: vec![(0, DOWN), (0, UP), (1, UP)],
+            remove: None,
+            want: vec![1],
+        },
+        Case {
+            name: "fallback cascades through dead tiers",
+            caches: vec![(0, DOWN), (1, DOWN), (2, UP)],
+            remove: None,
+            want: vec![2],
+        },
+        Case {
+            name: "preferred removed",
+            caches: vec![(0, UP), (1, UP)],
+            remove: Some(0),
+            want: vec![1],
+        },
+    ];
+
+    for case in cases {
+        let mut addresses = Vec::new();
+        let mut rpki_caches = Vec::new();
+        for (idx, (preference, up)) in case.caches.iter().enumerate() {
+            let mut cache = FakeTcpCache::listen().await;
+            let address = cache.address();
+            if *up {
+                let vrp = vrp4(10, idx as u8, 0, 0, 16, 24, 65003);
+                tokio::spawn(async move {
+                    cache.accept().await;
+                    cache.read_reset_query().await;
+                    cache.send_vrps(&[vrp]).await;
+                    pending::<()>().await;
+                });
+            }
+            rpki_caches.push(RpkiCacheConfig {
+                address: address.clone(),
+                preference: *preference,
+                ..Default::default()
+            });
+            addresses.push(address);
+        }
+        let server = start_test_server(BgpConfig {
+            asn: 65001,
+            listen_addr: "127.0.0.1:0".to_string(),
+            router_id: Ipv4Addr::new(1, 1, 1, 1),
+            rpki_caches,
+            ..Default::default()
+        })
+        .await;
+
+        let has_vrps = |idx: usize| {
+            let server = &server;
+            let address = addresses[idx].clone();
+            async move {
+                let resp = server.client.list_rpki_caches().await.unwrap();
+                resp.caches
+                    .iter()
+                    .any(|c| c.address == address && c.vrp_count > 0)
+            }
+        };
+
+        if let Some(idx) = case.remove {
+            poll_until(|| has_vrps(idx), case.name).await;
+            server
+                .client
+                .remove_rpki_cache(addresses[idx].clone())
+                .await
+                .unwrap();
+        }
+
+        for idx in &case.want {
+            poll_until(|| has_vrps(*idx), case.name).await;
+        }
+
+        let unused: Vec<usize> = (0..case.caches.len())
+            .filter(|idx| !case.want.contains(idx) && Some(*idx) != case.remove)
+            .collect();
+        poll_while(
+            || async {
+                for idx in &unused {
+                    if has_vrps(*idx).await {
+                        return false;
+                    }
+                }
+                true
+            },
+            Duration::from_secs(1),
+            case.name,
+        )
+        .await;
+    }
 }
 
 /// RFC 8210 Section 8.4: Cache responds with No Data Available error.
