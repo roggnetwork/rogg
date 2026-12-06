@@ -143,24 +143,16 @@ pub(super) fn proto_to_statement_config(
     let actions = proto.actions.map(|a| ActionsConfig {
         local_pref: a.local_pref,
         med: a.med.map(MedActionConfig::Set),
-        community: if !a.add_communities.is_empty() || !a.remove_communities.is_empty() {
-            Some(CommunityActionConfig {
-                operation: if !a.add_communities.is_empty() {
-                    "add".to_string()
-                } else {
-                    "remove".to_string()
-                },
-                communities: if !a.add_communities.is_empty() {
-                    a.add_communities
-                } else {
-                    a.remove_communities
-                },
+        community: [("remove", a.remove_communities), ("add", a.add_communities)]
+            .into_iter()
+            .filter(|(_, communities)| !communities.is_empty())
+            .map(|(operation, communities)| CommunityActionConfig {
+                operation: operation.to_string(),
+                communities,
             })
-        } else {
-            None
-        },
-        ext_community: None,   // TODO: Add proto support for extended communities
-        large_community: None, // TODO: Add proto support for large communities
+            .collect(),
+        ext_community: Vec::new(),
+        large_community: Vec::new(),
         set_rpki_state: a
             .set_rpki_state
             .and_then(|v| match ProtoRpkiValidation::try_from(v) {
@@ -328,15 +320,14 @@ pub(super) fn policy_info_to_proto(info: PolicyInfoResponse) -> PolicyInfo {
                 ls_node_router_id: s.conditions.ls_node_router_id,
             });
 
-            let (add_communities, remove_communities) = if let Some(comm) = s.actions.community {
-                if comm.operation == "add" {
-                    (comm.communities, vec![])
-                } else {
-                    (vec![], comm.communities)
+            let mut add_communities = Vec::new();
+            let mut remove_communities = Vec::new();
+            for comm in s.actions.community {
+                match comm.operation.as_str() {
+                    "add" => add_communities.extend(comm.communities),
+                    _ => remove_communities.extend(comm.communities),
                 }
-            } else {
-                (vec![], vec![])
-            };
+            }
 
             let actions = Some(ProtoActionsConfig {
                 accept: s.actions.accept,

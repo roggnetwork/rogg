@@ -260,7 +260,7 @@ impl Statement {
                 }
                 Action::SetCommunity(op) => match op {
                     CommunityOp::Add(comms) => {
-                        actions.community = Some(CommunityActionConfig {
+                        actions.community.push(CommunityActionConfig {
                             operation: "add".to_string(),
                             communities: comms
                                 .iter()
@@ -273,7 +273,7 @@ impl Statement {
                         });
                     }
                     CommunityOp::Remove(comms) => {
-                        actions.community = Some(CommunityActionConfig {
+                        actions.community.push(CommunityActionConfig {
                             operation: "remove".to_string(),
                             communities: comms
                                 .iter()
@@ -286,7 +286,7 @@ impl Statement {
                         });
                     }
                     CommunityOp::Replace(comms) => {
-                        actions.community = Some(CommunityActionConfig {
+                        actions.community.push(CommunityActionConfig {
                             operation: "replace".to_string(),
                             communities: comms
                                 .iter()
@@ -303,7 +303,7 @@ impl Statement {
                     use crate::bgp::wire::ext_community::format_extended_community;
                     match op {
                         ExtCommunityOp::Add(ecs) => {
-                            actions.ext_community = Some(ExtCommunityActionConfig {
+                            actions.ext_community.push(ExtCommunityActionConfig {
                                 operation: "add".to_string(),
                                 ext_communities: ecs
                                     .iter()
@@ -312,7 +312,7 @@ impl Statement {
                             });
                         }
                         ExtCommunityOp::Remove(ecs) => {
-                            actions.ext_community = Some(ExtCommunityActionConfig {
+                            actions.ext_community.push(ExtCommunityActionConfig {
                                 operation: "remove".to_string(),
                                 ext_communities: ecs
                                     .iter()
@@ -321,7 +321,7 @@ impl Statement {
                             });
                         }
                         ExtCommunityOp::Replace(ecs) => {
-                            actions.ext_community = Some(ExtCommunityActionConfig {
+                            actions.ext_community.push(ExtCommunityActionConfig {
                                 operation: "replace".to_string(),
                                 ext_communities: ecs
                                     .iter()
@@ -333,19 +333,19 @@ impl Statement {
                 }
                 Action::SetLargeCommunity(op) => match op {
                     LargeCommunityOp::Add(lcs) => {
-                        actions.large_community = Some(LargeCommunityActionConfig {
+                        actions.large_community.push(LargeCommunityActionConfig {
                             operation: "add".to_string(),
                             large_communities: lcs.iter().map(|lc| lc.to_string()).collect(),
                         });
                     }
                     LargeCommunityOp::Remove(lcs) => {
-                        actions.large_community = Some(LargeCommunityActionConfig {
+                        actions.large_community.push(LargeCommunityActionConfig {
                             operation: "remove".to_string(),
                             large_communities: lcs.iter().map(|lc| lc.to_string()).collect(),
                         });
                     }
                     LargeCommunityOp::Replace(lcs) => {
-                        actions.large_community = Some(LargeCommunityActionConfig {
+                        actions.large_community.push(LargeCommunityActionConfig {
                             operation: "replace".to_string(),
                             large_communities: lcs.iter().map(|lc| lc.to_string()).collect(),
                         });
@@ -914,7 +914,7 @@ fn add_actions(mut stmt: Statement, actions: &ActionsConfig) -> Result<Statement
     }
 
     // Community
-    if let Some(ref comm_action) = actions.community {
+    for comm_action in &actions.community {
         let communities = comm_action
             .communities
             .iter()
@@ -936,7 +936,7 @@ fn add_actions(mut stmt: Statement, actions: &ActionsConfig) -> Result<Statement
     }
 
     // Extended Community
-    if let Some(ref ec_action) = actions.ext_community {
+    for ec_action in &actions.ext_community {
         use crate::bgp::wire::ext_community::parse_extended_community;
 
         let ext_communities = ec_action
@@ -961,7 +961,7 @@ fn add_actions(mut stmt: Statement, actions: &ActionsConfig) -> Result<Statement
     }
 
     // Large Community
-    if let Some(ref lc_action) = actions.large_community {
+    for lc_action in &actions.large_community {
         use crate::bgp::wire::large_community::parse_large_community;
 
         let large_communities = lc_action
