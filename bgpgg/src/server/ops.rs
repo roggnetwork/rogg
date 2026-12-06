@@ -707,8 +707,8 @@ impl BgpServer {
         self.propagate_routes(delta).await;
     }
 
-    /// Process a peer UPDATE on the server: store in adj-rib-in, validate,
-    /// apply import policy, update loc-rib, propagate, and send BMP.
+    /// Process a peer UPDATE on the server: store in adj-rib-in, enforce
+    /// max-prefix, validate, then apply the routes.
     async fn handle_peer_update(&mut self, peer_ip: IpAddr, mut routes: Vec<PendingRoute>) {
         let Some(peer) = self.peers.get_mut(&peer_ip) else {
             return;
@@ -741,17 +741,32 @@ impl BgpServer {
         let local_bgp_id = self.config.router_id;
         let cluster_id = self.config.cluster_id();
 
-        // Extract announced/withdrawn for adj-rib-in and validation checks
-        let (announced, withdrawn) = PendingRoute::split(&routes);
+        // Announcements for AFI/SAFI validation, before max-prefix drops any
+        let (announced, _) = PendingRoute::split(&routes);
 
-        // Store ALL routes in adj-rib-in first (RFC 4271 3.2: "unprocessed")
-        for (key, path_id) in &withdrawn {
-            peer.adj_rib_in.remove_route(key, *path_id);
-        }
-        for route_path in &announced {
-            peer.adj_rib_in
-                .add_route(route_path.key.clone(), Arc::clone(&route_path.path));
-        }
+        // Store routes in adj-rib-in in arrival order (RFC 4271 3.2: "unprocessed").
+        // A new prefix over its family's max-prefix limit is dropped instead.
+        let mut over_limit: HashSet<AfiSafi> = HashSet::new();
+        routes.retain(|route| match route {
+            PendingRoute::Withdraw((key, path_id)) => {
+                peer.adj_rib_in.remove_route(key, *path_id);
+                true
+            }
+            PendingRoute::Announce(route_path) => {
+                let family = route_path.key.afi_safi();
+                let over = max_prefix_for_family.get(&family).is_some_and(|setting| {
+                    peer.adj_rib_in
+                        .exceeds_limit(&route_path.key, setting.limit as usize)
+                });
+                if over {
+                    over_limit.insert(family);
+                    return false;
+                }
+                peer.adj_rib_in
+                    .add_route(route_path.key.clone(), Arc::clone(&route_path.path));
+                true
+            }
+        });
 
         // AFI/SAFI validation (RFC 4760 Section 7)
         if !announced.is_empty() && !validate_afi_safi(peer, &announced, &negotiated_afi_safis) {
@@ -771,44 +786,28 @@ impl BgpServer {
             scrub_ebgp_pending_routes(&mut routes);
         }
 
-        // Per-family max-prefix check: each family uses its own override or falls back
-        // to the peer-level max_prefix setting.
-        let families_in_update: HashSet<AfiSafi> =
-            routes.iter().map(|r| r.route_key().afi_safi()).collect();
-        let mut discard_families: HashSet<AfiSafi> = HashSet::new();
-        for family in &families_in_update {
-            if let Some(setting) = max_prefix_for_family.get(family) {
-                let current = peer.adj_rib_in.family_count(family);
-                if current > setting.limit as usize {
-                    match setting.action {
-                        MaxPrefixAction::Terminate => {
-                            warn!(%peer_ip, %family, limit = setting.limit, current,
-                                  "max prefix limit exceeded");
-                            if peer_cfg.allow_automatic_stop {
-                                self.handle_max_prefix_terminate(peer_ip).await;
-                            } else {
-                                warn!(%peer_ip, "allow_automatic_stop=false, discarding update");
-                            }
-                            return;
-                        }
-                        MaxPrefixAction::Discard => {
-                            warn!(%peer_ip, %family, limit = setting.limit, current,
-                                  "max prefix limit reached, discarding new prefixes");
-                            discard_families.insert(*family);
-                        }
-                    }
-                }
+        // Max-prefix: each family uses its own override or falls back to the
+        // peer-level setting.
+        for family in &over_limit {
+            let Some(setting) = max_prefix_for_family.get(family) else {
+                continue;
+            };
+            warn!(%peer_ip, %family, limit = setting.limit, "max prefix limit exceeded");
+            if matches!(setting.action, MaxPrefixAction::Terminate) && peer_cfg.allow_automatic_stop
+            {
+                self.handle_max_prefix_terminate(peer_ip).await;
+                return;
             }
-        }
-        if !discard_families.is_empty() {
-            routes.retain(|r| match r {
-                PendingRoute::Announce(rp) => !discard_families.contains(&rp.key.afi_safi()),
-                PendingRoute::Withdraw(_) => true,
-            });
+            warn!(%peer_ip, %family, "discarding new prefixes over the limit");
         }
 
-        // Import policy + loc-rib update (routes processed in arrival order)
-        let Some(peer) = self.peers.get_mut(&peer_ip) else {
+        self.apply_peer_routes(peer_ip, &routes).await;
+    }
+
+    /// Apply import policy to a peer's validated routes (in arrival order),
+    /// update loc-rib, propagate the changes and send BMP route monitoring.
+    async fn apply_peer_routes(&mut self, peer_ip: IpAddr, routes: &[PendingRoute]) {
+        let Some(peer) = self.peers.get(&peer_ip) else {
             return;
         };
         let import_policies = peer.import_policies.clone();
@@ -817,10 +816,11 @@ impl BgpServer {
             .map(|c| (c.asn, c.bgp_id))
             .unwrap_or((None, None));
 
+        let local_asn = self.config.asn;
         let vrp_table = &self.vrp_table;
         let delta = self
             .loc_rib
-            .apply_peer_update(peer_ip, &routes, |prefix, path| {
+            .apply_peer_update(peer_ip, routes, |prefix, path| {
                 apply_import(vrp_table, local_asn, &import_policies, prefix, path)
             });
 
@@ -830,7 +830,7 @@ impl BgpServer {
 
         // BMP route monitoring (uses validated routes, not pre-validation snapshot)
         if let (Some(asn), Some(bgp_id)) = (bmp_peer_asn, bmp_peer_bgp_id) {
-            let (bmp_announced, bmp_withdrawn) = PendingRoute::split(&routes);
+            let (bmp_announced, bmp_withdrawn) = PendingRoute::split(routes);
             self.send_bmp_route_monitoring(peer_ip, asn, bgp_id, &bmp_withdrawn, &bmp_announced);
         }
     }
