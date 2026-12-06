@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-# Benchmark only: copy cross-built test binaries out of cargo's JSON output.
+# Benchmark only: collect test binaries from cargo's JSON output.
+# Usage: bench-pack-tests.py <cargo.json> <profile-dir> <marker> <out>
+# Paths from cross are inside its container; everything after <marker>
+# is resolved under <profile-dir>.
 import json, os, shutil, sys
 
-msgs, target_debug, out = sys.argv[1], sys.argv[2], sys.argv[3]
+msgs, profile_dir, marker, out = sys.argv[1:5]
 count = 0
 for line in open(msgs):
     if not line.startswith("{"):
@@ -10,10 +13,14 @@ for line in open(msgs):
     m = json.loads(line)
     if m.get("reason") != "compiler-artifact" or not m["profile"]["test"] or not m.get("executable"):
         continue
-    # Paths are inside the cross container; keep the part under debug/.
-    rel = m["executable"].split("/x86_64-unknown-freebsd/debug/", 1)[1]
+    exe = m["executable"]
+    if not os.path.exists(exe):
+        exe = os.path.join(profile_dir, exe.split(marker, 1)[1])
     pkg = os.path.basename(os.path.dirname(m["manifest_path"]))
     os.makedirs(f"{out}/tests/{pkg}", exist_ok=True)
-    shutil.copy2(f"{target_debug}/{rel}", f"{out}/tests/{pkg}/{os.path.basename(rel)}")
+    shutil.copy2(exe, f"{out}/tests/{pkg}/{os.path.basename(exe)}")
     count += 1
+os.makedirs(f"{out}/bin", exist_ok=True)
+for name in ("bgpggd", "ggsh"):
+    shutil.copy2(f"{profile_dir}/{name}", f"{out}/bin/{name}")
 print(f"packed {count} test binaries")
