@@ -53,6 +53,7 @@ use bgpgg::grpc::{BgpClient, BgpGrpcService};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use bgpgg::net::apply_gtsm;
 use bgpgg::server::BgpServer;
+use bgpgg::Server;
 use conf::bgp::BgpConfig;
 use conf::testutil::TempDir;
 use std::fs;
@@ -92,6 +93,8 @@ pub fn route_has_prefix(route: &Route, prefix: &str) -> bool {
 /// Test server handle that includes runtime for killing the server
 pub struct TestServer {
     pub client: BgpClient,
+    /// In-process handle to the same server.
+    pub bgp: Server,
     pub bgp_port: u16,
     pub asn: u32,
     pub address: std::net::IpAddr, // IP address the server is bound to (no port)
@@ -632,7 +635,8 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
     // pre-write input. They diverge whenever the grammar can't round-trip
     // a field; tests should see what the daemon sees.
     let loaded_config = server.config.clone();
-    let grpc_service = BgpGrpcService::new(server.mgmt_tx.clone());
+    let bgp = server.handle();
+    let grpc_service = BgpGrpcService::new(bgp.clone());
 
     // Each server gets its own runtime to simulate a separate process. Worker
     // count is capped because cargo runs tests in parallel and each test spins
@@ -699,6 +703,7 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
 
     TestServer {
         client,
+        bgp,
         bgp_port,
         asn,
         address: bind_ip,

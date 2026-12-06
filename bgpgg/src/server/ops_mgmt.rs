@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::config::{commit_config, save_config, ERR_NO_CONFIG_FILE};
+use super::config::{commit_config, save_config};
+use super::Error;
 use super::{
     bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
-    GetPeersResponse, PeerInfo, PolicyDirection, ResetType,
+    GetPeersResponse, PeerInfo, PolicyDirection, ResetType, Rib,
 };
 use crate::bgp::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
@@ -42,7 +43,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::grpc::proto::RibType;
 use crate::rpki::manager::{RpkiCacheState, RpkiOp};
 use crate::rpki::vrp::{RpkiValidation, Vrp};
 
@@ -61,104 +61,100 @@ fn defined_set_type(set: &DefinedSetConfig) -> DefinedSetType {
 // Management operations that can be sent to the BGP server
 pub enum MgmtOp {
     AddPeer {
-        addr: String,
+        addr: IpAddr,
         config: PeerConfig,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     RemovePeer {
-        addr: String,
-        response: oneshot::Sender<Result<(), String>>,
+        addr: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     DisablePeer {
-        addr: String,
-        response: oneshot::Sender<Result<(), String>>,
+        addr: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     EnablePeer {
-        addr: String,
-        response: oneshot::Sender<Result<(), String>>,
+        addr: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     ResetPeer {
-        addr: String,
+        addr: IpAddr,
         reset_type: ResetType,
         afi: Option<Afi>,
         safi: Option<Safi>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     AddRoute {
         key: Box<RouteKey>,
         attrs: Box<PathAttrs>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     RemoveRoute {
         key: Box<RouteKey>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     GetPeers {
-        response: oneshot::Sender<Vec<GetPeersResponse>>,
+        response: oneshot::Sender<Result<Vec<GetPeersResponse>, Error>>,
     },
     GetPeer {
-        addr: String,
-        response: oneshot::Sender<Option<GetPeerResponse>>,
+        addr: IpAddr,
+        response: oneshot::Sender<Result<GetPeerResponse, Error>>,
     },
     GetRoutes {
-        rib_type: Option<i32>,
-        peer_address: Option<String>,
-        afi: Option<u32>,
-        safi: Option<u32>,
-        response: oneshot::Sender<Result<Vec<Route>, String>>,
+        rib: Rib,
+        afi_safi: Option<AfiSafi>,
+        response: oneshot::Sender<Result<Vec<Route>, Error>>,
     },
     GetRoutesStream {
-        rib_type: Option<i32>,
-        peer_address: Option<String>,
-        afi: Option<u32>,
-        safi: Option<u32>,
+        rib: Rib,
+        afi_safi: Option<AfiSafi>,
         tx: mpsc::UnboundedSender<Route>,
     },
     GetPeersStream {
         tx: mpsc::UnboundedSender<GetPeersResponse>,
     },
     GetServerInfo {
-        response: oneshot::Sender<(IpAddr, u16, u64, u64)>,
+        response: oneshot::Sender<Result<(IpAddr, u16, u64, u64), Error>>,
     },
     AddBmpServer {
         addr: SocketAddr,
         statistics_timeout: Option<u64>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     RemoveBmpServer {
         addr: SocketAddr,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     GetBmpServers {
-        response: oneshot::Sender<Vec<String>>,
+        response: oneshot::Sender<Result<Vec<String>, Error>>,
     },
     // Policy Management
     AddDefinedSet {
         set: DefinedSetConfig,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     RemoveDefinedSet {
         set_type: DefinedSetType,
         name: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     ListDefinedSets {
         set_type: Option<DefinedSetType>,
         name: Option<String>,
-        response: oneshot::Sender<Vec<DefinedSetConfig>>,
+        response: oneshot::Sender<Result<Vec<DefinedSetConfig>, Error>>,
     },
     AddPolicy {
         name: String,
         statements: Vec<StatementConfig>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     RemovePolicy {
         name: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     ListPolicies {
         name: Option<String>,
-        response: oneshot::Sender<Vec<PolicyInfoResponse>>,
+        response: oneshot::Sender<Result<Vec<PolicyInfoResponse>, Error>>,
     },
     SetPolicyAssignment {
         peer_addr: IpAddr,
@@ -166,33 +162,33 @@ pub enum MgmtOp {
         direction: PolicyDirection,
         policy_names: Vec<String>,
         default_action: Option<crate::policy::PolicyResult>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     SetPeerGracefulShutdown {
-        addr: String,
+        addr: IpAddr,
         enabled: bool,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     // RPKI Cache Management
     AddRpkiCache {
         config: RpkiCacheConfig,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     RemoveRpkiCache {
         addr: SocketAddr,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     GetRpkiCaches {
-        response: oneshot::Sender<(Vec<RpkiCacheState>, usize)>,
+        response: oneshot::Sender<Result<(Vec<RpkiCacheState>, usize), Error>>,
     },
     GetRpkiValidation {
         prefix: IpNetwork,
         origin_as: u32,
-        response: oneshot::Sender<(RpkiValidation, Vec<Vrp>)>,
+        response: oneshot::Sender<Result<(RpkiValidation, Vec<Vrp>), Error>>,
     },
     // Config-mode management (ggsh configure/commit flow).
     GetRunningConfig {
-        response: oneshot::Sender<String>,
+        response: oneshot::Sender<Result<String, Error>>,
     },
     /// Apply the candidate config text supplied by the caller.
     /// `session_uuid` must match the per-session UUID written by the
@@ -200,14 +196,14 @@ pub enum MgmtOp {
     CommitConfig {
         text: String,
         session_uuid: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     /// Persist the daemon's current `self.config` to `rogg.conf`.
     /// `CommitConfig` already persists; this exists for callers that
     /// mutated state via AddPeer/etc. and want the result on disk.
     SaveConfig {
         session_uuid: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     /// Load `rogg.<index>.conf`, parse, commit it. The rollback itself
     /// becomes a new commit (forward history preserved). Same
@@ -215,11 +211,15 @@ pub enum MgmtOp {
     RollbackConfig {
         index: u32,
         session_uuid: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     },
     /// Return metadata for each stored snapshot that currently exists.
     ListConfigSnapshots {
-        response: oneshot::Sender<Vec<SnapshotInfo>>,
+        response: oneshot::Sender<Result<Vec<SnapshotInfo>, Error>>,
+    },
+    /// Stop the server. Replies once peers got Cease and tasks stopped.
+    Shutdown {
+        response: oneshot::Sender<Result<(), Error>>,
     },
 }
 
@@ -276,24 +276,20 @@ impl BgpServer {
                 self.handle_get_peer(addr, response).await;
             }
             MgmtOp::GetRoutes {
-                rib_type,
-                peer_address,
-                afi,
-                safi,
+                rib,
+                afi_safi,
                 response,
             } => {
-                self.handle_get_routes(rib_type, peer_address, afi, safi, response)
-                    .await;
+                let _ = response.send(self.get_routes(rib, afi_safi));
             }
-            MgmtOp::GetRoutesStream {
-                rib_type,
-                peer_address,
-                afi,
-                safi,
-                tx,
-            } => {
-                self.handle_get_routes_stream(rib_type, peer_address, afi, safi, tx)
-                    .await;
+            MgmtOp::GetRoutesStream { rib, afi_safi, tx } => {
+                if let Ok(routes) = self.get_routes(rib, afi_safi) {
+                    for route in routes {
+                        if tx.send(route).is_err() {
+                            break;
+                        }
+                    }
+                }
             }
             MgmtOp::GetPeersStream { tx } => {
                 self.handle_get_peers_stream(tx);
@@ -301,7 +297,12 @@ impl BgpServer {
             MgmtOp::GetServerInfo { response } => {
                 let num_routes = self.loc_rib.routes_len() as u64;
                 let num_paths = self.loc_rib.paths_len() as u64;
-                let _ = response.send((self.local_addr, self.local_port, num_routes, num_paths));
+                let _ = response.send(Ok((
+                    self.local_addr,
+                    self.local_port,
+                    num_routes,
+                    num_paths,
+                )));
             }
             MgmtOp::AddBmpServer {
                 addr,
@@ -391,7 +392,7 @@ impl BgpServer {
                 self.handle_get_rpki_validation(prefix, origin_as, response);
             }
             MgmtOp::GetRunningConfig { response } => {
-                let _ = response.send(self.config.to_conf_str());
+                let _ = response.send(Ok(self.config.to_conf_str()));
             }
             MgmtOp::CommitConfig {
                 text,
@@ -420,38 +421,49 @@ impl BgpServer {
                     Some(path) => list_snapshots(path, SNAPSHOT_COUNT),
                     None => Vec::new(),
                 };
-                let _ = response.send(snapshots);
+                let _ = response.send(Ok(snapshots));
+            }
+            // Handled by the server loop, which exits after it.
+            MgmtOp::Shutdown { response } => {
+                let _ = response.send(Ok(()));
             }
         }
     }
 
     /// Take the shared lock on rogg.conf so a configure session can't commit
     /// underneath an imperative change. No-op without a config file.
-    fn shared_config_lock(&self) -> Result<Option<File>, String> {
+    fn shared_config_lock(&self) -> Result<Option<File>, Error> {
         match &self.config_path {
-            Some(path) => conf::fs::acquire_shared_lock(path).map(Some),
+            Some(path) => conf::fs::acquire_shared_lock(path)
+                .map(Some)
+                .map_err(Error::FailedPrecondition),
             None => Ok(None),
         }
     }
 
-    fn verify_session_uuid(&self, session_uuid: &str) -> Result<(), String> {
-        let path = self.config_path.as_ref().ok_or(ERR_NO_CONFIG_FILE)?;
+    fn verify_session_uuid(&self, session_uuid: &str) -> Result<(), Error> {
+        let path = self.config_path.as_ref().ok_or(Error::NoConfigFile)?;
         let parsed = uuid::Uuid::parse_str(session_uuid)
-            .map_err(|_| "session_uuid is not a valid UUID".to_string())?;
+            .map_err(|_| Error::InvalidArgument("session_uuid is not a valid UUID".into()))?;
         match conf::fs::read_session_uuid(path) {
             Ok(Some(file_uuid)) => {
                 if file_uuid == parsed {
                     Ok(())
                 } else {
-                    Err("session UUID mismatch".into())
+                    Err(Error::FailedPrecondition("session UUID mismatch".into()))
                 }
             }
-            Ok(None) => Err("no active configure session (lock file missing or empty)".into()),
-            Err(e) => Err(format!("failed to read session UUID: {}", e)),
+            Ok(None) => Err(Error::FailedPrecondition(
+                "no active configure session (lock file missing or empty)".into(),
+            )),
+            Err(e) => Err(Error::Internal(format!(
+                "failed to read session UUID: {}",
+                e
+            ))),
         }
     }
 
-    fn handle_save_config(&self, session_uuid: &str) -> Result<(), String> {
+    fn handle_save_config(&self, session_uuid: &str) -> Result<(), Error> {
         self.verify_session_uuid(session_uuid)?;
         save_config(self)
     }
@@ -464,7 +476,7 @@ impl BgpServer {
         &mut self,
         index: u32,
         session_uuid: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
     ) {
         if let Err(e) = self.verify_session_uuid(&session_uuid) {
@@ -472,20 +484,26 @@ impl BgpServer {
             return;
         }
         let Some(path) = &self.config_path else {
-            let _ = response.send(Err(ERR_NO_CONFIG_FILE.to_string()));
+            let _ = response.send(Err(Error::NoConfigFile));
             return;
         };
         let text = match load_snapshot(path, index) {
             Ok(text) => text,
             Err(e) => {
-                let _ = response.send(Err(format!("failed to read snapshot {}: {}", index, e)));
+                let _ = response.send(Err(Error::NotFound(format!(
+                    "failed to read snapshot {}: {}",
+                    index, e
+                ))));
                 return;
             }
         };
         let new_config = match BgpConfig::from_conf_str(&text) {
             Ok(cfg) => cfg,
             Err(e) => {
-                let _ = response.send(Err(format!("failed to parse snapshot {}: {}", index, e)));
+                let _ = response.send(Err(Error::Internal(format!(
+                    "failed to parse snapshot {}: {}",
+                    index, e
+                ))));
                 return;
             }
         };
@@ -496,7 +514,7 @@ impl BgpServer {
         &mut self,
         text: String,
         session_uuid: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
     ) {
         if let Err(e) = self.verify_session_uuid(&session_uuid) {
@@ -506,7 +524,10 @@ impl BgpServer {
         let new_config = match BgpConfig::from_conf_str(&text) {
             Ok(cfg) => cfg,
             Err(e) => {
-                let _ = response.send(Err(format!("failed to parse candidate config: {}", e)));
+                let _ = response.send(Err(Error::InvalidArgument(format!(
+                    "failed to parse candidate config: {}",
+                    e
+                ))));
                 return;
             }
         };
@@ -515,9 +536,9 @@ impl BgpServer {
 
     async fn handle_add_peer(
         &mut self,
-        addr: String,
+        peer_ip: IpAddr,
         mut config: PeerConfig,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
@@ -527,24 +548,16 @@ impl BgpServer {
                 return;
             }
         };
-        info!(peer_addr = %addr, "adding peer via request");
-
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(e) => {
-                let _ = response.send(Err(format!("invalid peer address: {}", e)));
-                return;
-            }
-        };
+        info!(peer_addr = %peer_ip, "adding peer via request");
 
         if self.peers.contains_key(&peer_ip) {
-            let _ = response.send(Err(format!("peer {} already exists", peer_ip)));
+            let _ = response.send(Err(Error::PeerExists(peer_ip)));
             return;
         }
 
-        config.address = addr;
+        config.address = peer_ip.to_string();
         if let Err(e) = config.validate() {
-            let _ = response.send(Err(e));
+            let _ = response.send(Err(Error::InvalidArgument(e)));
             return;
         }
 
@@ -555,8 +568,8 @@ impl BgpServer {
 
     async fn handle_remove_peer(
         &mut self,
-        addr: String,
-        response: oneshot::Sender<Result<(), String>>,
+        peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
         _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
@@ -566,18 +579,10 @@ impl BgpServer {
                 return;
             }
         };
-        info!(peer_ip = %addr, "removing peer via request");
-
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(e) => {
-                let _ = response.send(Err(format!("invalid peer address: {}", e)));
-                return;
-            }
-        };
+        info!(peer_ip = %peer_ip, "removing peer via request");
 
         if !self.peers.contains_key(&peer_ip) {
-            let _ = response.send(Err(format!("peer {} not found", addr)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         }
 
@@ -588,8 +593,8 @@ impl BgpServer {
 
     async fn handle_disable_peer(
         &mut self,
-        addr: String,
-        response: oneshot::Sender<Result<(), String>>,
+        peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -598,16 +603,9 @@ impl BgpServer {
                 return;
             }
         };
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(e) => {
-                let _ = response.send(Err(format!("invalid peer address: {}", e)));
-                return;
-            }
-        };
 
         let Some(entry) = self.peers.get_mut(&peer_ip) else {
-            let _ = response.send(Err(format!("peer {} not found", addr)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         };
 
@@ -623,18 +621,15 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    fn handle_enable_peer(&mut self, addr: String, response: oneshot::Sender<Result<(), String>>) {
+    fn handle_enable_peer(
+        &mut self,
+        peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
+    ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
                 let _ = response.send(Err(e));
-                return;
-            }
-        };
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(e) => {
-                let _ = response.send(Err(format!("invalid peer address: {}", e)));
                 return;
             }
         };
@@ -645,7 +640,7 @@ impl BgpServer {
             .is_some_and(|cfg| cfg.passive_mode);
 
         let Some(entry) = self.peers.get_mut(&peer_ip) else {
-            let _ = response.send(Err(format!("peer {} not found", addr)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         };
 
@@ -666,22 +661,14 @@ impl BgpServer {
 
     async fn handle_reset_peer(
         &mut self,
-        addr: String,
+        peer_ip: IpAddr,
         reset_type: ResetType,
         afi: Option<Afi>,
         safi: Option<Safi>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(e) => {
-                let _ = response.send(Err(format!("invalid peer address: {}", e)));
-                return;
-            }
-        };
-
         let Some(entry) = self.peers.get(&peer_ip) else {
-            let _ = response.send(Err(format!("peer {} not found", addr)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         };
 
@@ -690,7 +677,7 @@ impl BgpServer {
             .established_conn()
             .and_then(|conn| conn.capabilities.as_ref())
         else {
-            let _ = response.send(Err(format!("peer {} not in Established state", addr)));
+            let _ = response.send(Err(Error::PeerNotEstablished(peer_ip)));
             return;
         };
         let negotiated = caps.afi_safis();
@@ -701,10 +688,10 @@ impl BgpServer {
             (Some(afi), Some(safi)) => {
                 let requested = AfiSafi::new(afi, safi);
                 if !negotiated.contains(&requested) {
-                    let _ = response.send(Err(format!(
+                    let _ = response.send(Err(Error::FailedPrecondition(format!(
                         "AFI/SAFI {:?}/{:?} not negotiated with peer {}",
-                        afi, safi, addr
-                    )));
+                        afi, safi, peer_ip
+                    ))));
                     return;
                 }
                 vec![requested]
@@ -736,27 +723,23 @@ impl BgpServer {
         }
     }
 
-    fn handle_reset_hard(
-        &mut self,
-        peer_ip: IpAddr,
-        response: oneshot::Sender<Result<(), String>>,
-    ) {
+    fn handle_reset_hard(&mut self, peer_ip: IpAddr, response: oneshot::Sender<Result<(), Error>>) {
         let Some(peer) = self.peers.get(&peer_ip) else {
-            let _ = response.send(Err(format!("peer {} not found", peer_ip)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         };
 
         // Hard reset only applies to the established connection
         let Some(peer_tx) = peer.established_peer_tx() else {
-            let _ = response.send(Err(format!("peer {} has no active task", peer_ip)));
+            let _ = response.send(Err(Error::PeerNotEstablished(peer_ip)));
             return;
         };
 
         if peer_tx.send(PeerOp::HardReset).is_err() {
-            let _ = response.send(Err(format!(
+            let _ = response.send(Err(Error::Internal(format!(
                 "failed to send hard reset to peer {}",
                 peer_ip
-            )));
+            ))));
             return;
         }
 
@@ -768,7 +751,7 @@ impl BgpServer {
         &mut self,
         peer_ip: IpAddr,
         afi_safis: &[AfiSafi],
-        response: Option<oneshot::Sender<Result<(), String>>>,
+        response: Option<oneshot::Sender<Result<(), Error>>>,
     ) {
         if let Some(peer_tx) = self
             .peers
@@ -792,7 +775,7 @@ impl BgpServer {
         &mut self,
         peer_ip: IpAddr,
         afi_safis: &[AfiSafi],
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         for afi_safi in afi_safis {
             self.resend_routes_to_peer(peer_ip, afi_safi.afi, afi_safi.safi);
@@ -802,9 +785,9 @@ impl BgpServer {
 
     fn handle_set_peer_graceful_shutdown(
         &mut self,
-        addr: String,
+        peer_ip: IpAddr,
         enabled: bool,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -813,16 +796,9 @@ impl BgpServer {
                 return;
             }
         };
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(e) => {
-                let _ = response.send(Err(format!("invalid peer address: {}", e)));
-                return;
-            }
-        };
 
         if !self.peers.contains_key(&peer_ip) {
-            let _ = response.send(Err(format!("peer not found: {}", addr)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         }
 
@@ -853,7 +829,7 @@ impl BgpServer {
         &mut self,
         mut key: RouteKey,
         attrs: PathAttrs,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         // RFC 9552 Section 8.2.3: apply configured Instance-ID to locally originated LS NLRIs.
         let instance_id = self.config.bgp_ls.instance_id;
@@ -869,7 +845,7 @@ impl BgpServer {
                 let _ = response.send(Ok(()));
             }
             Err(err) => {
-                let _ = response.send(Err(format!("{err:?}")));
+                let _ = response.send(Err(Error::FailedPrecondition(format!("{err:?}"))));
             }
         }
     }
@@ -877,7 +853,7 @@ impl BgpServer {
     async fn handle_remove_route(
         &mut self,
         key: RouteKey,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         info!(?key, "removing route via request");
 
@@ -887,7 +863,7 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    fn handle_get_peers(&self, response: oneshot::Sender<Vec<GetPeersResponse>>) {
+    fn handle_get_peers(&self, response: oneshot::Sender<Result<Vec<GetPeersResponse>, Error>>) {
         let peers: Vec<GetPeersResponse> = self
             .peers
             .iter()
@@ -904,28 +880,17 @@ impl BgpServer {
                 }
             })
             .collect();
-        let _ = response.send(peers);
+        let _ = response.send(Ok(peers));
     }
 
     async fn handle_get_peer(
         &self,
-        addr: String,
-        response: oneshot::Sender<Option<GetPeerResponse>>,
+        peer_ip: IpAddr,
+        response: oneshot::Sender<Result<GetPeerResponse, Error>>,
     ) {
-        let peer_ip: IpAddr = match addr.parse() {
-            Ok(ip) => ip,
-            Err(_) => {
-                let _ = response.send(None);
-                return;
-            }
-        };
-
-        let Some(entry) = self.peers.get(&peer_ip) else {
-            let _ = response.send(None);
-            return;
-        };
-        let Some(cfg) = self.config.find_peer(peer_ip) else {
-            let _ = response.send(None);
+        let (Some(entry), Some(cfg)) = (self.peers.get(&peer_ip), self.config.find_peer(peer_ip))
+        else {
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         };
 
@@ -933,8 +898,8 @@ impl BgpServer {
         stats.adj_rib_in_count = entry.adj_rib_in.prefix_count() as u64;
         let (asn, state) = (entry.conn.asn, entry.conn.state);
 
-        let _ = response.send(Some(GetPeerResponse {
-            address: addr,
+        let _ = response.send(Ok(GetPeerResponse {
+            address: peer_ip.to_string(),
             asn: asn.or(cfg.asn),
             state,
             admin_state: entry.admin_state,
@@ -945,65 +910,16 @@ impl BgpServer {
         }));
     }
 
-    async fn handle_get_routes(
-        &self,
-        rib_type: Option<i32>,
-        peer_address: Option<String>,
-        afi: Option<u32>,
-        safi: Option<u32>,
-        response: oneshot::Sender<Result<Vec<Route>, String>>,
-    ) {
-        let rib_type_enum = match rib_type {
-            Some(t) => RibType::try_from(t).unwrap_or(RibType::Global),
-            None => RibType::Global,
-        };
-
-        let afi_safi = AfiSafi::from_raw(afi, safi);
-        let result = match rib_type_enum {
-            RibType::Global => Ok(self
+    fn get_routes(&self, rib: Rib, afi_safi: Option<AfiSafi>) -> Result<Vec<Route>, Error> {
+        match rib {
+            Rib::Loc => Ok(self
                 .loc_rib
                 .get_routes(afi_safi)
                 .into_iter()
                 .cloned()
                 .collect()),
-            RibType::AdjIn => self.get_adj_rib_in(peer_address, afi_safi),
-            RibType::AdjOut => self.get_adj_rib_out(peer_address, afi_safi),
-        };
-
-        let _ = response.send(result);
-    }
-
-    async fn handle_get_routes_stream(
-        &self,
-        rib_type: Option<i32>,
-        peer_address: Option<String>,
-        afi: Option<u32>,
-        safi: Option<u32>,
-        tx: mpsc::UnboundedSender<Route>,
-    ) {
-        let rib_type_enum = match rib_type {
-            Some(t) => RibType::try_from(t).unwrap_or(RibType::Global),
-            None => RibType::Global,
-        };
-
-        let afi_safi = AfiSafi::from_raw(afi, safi);
-        let routes = match rib_type_enum {
-            RibType::Global => Ok(self
-                .loc_rib
-                .get_routes(afi_safi)
-                .into_iter()
-                .cloned()
-                .collect()),
-            RibType::AdjIn => self.get_adj_rib_in(peer_address, afi_safi),
-            RibType::AdjOut => self.get_adj_rib_out(peer_address, afi_safi),
-        };
-
-        if let Ok(routes) = routes {
-            for route in routes {
-                if tx.send(route).is_err() {
-                    break;
-                }
-            }
+            Rib::AdjIn(peer_ip) => self.get_adj_rib_in(peer_ip, afi_safi),
+            Rib::AdjOut(peer_ip) => self.get_adj_rib_out(peer_ip, afi_safi),
         }
     }
 
@@ -1029,7 +945,7 @@ impl BgpServer {
         &mut self,
         addr: SocketAddr,
         statistics_timeout: Option<u64>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
@@ -1040,7 +956,10 @@ impl BgpServer {
             }
         };
         if self.bmp_tasks.contains_key(&addr) {
-            let _ = response.send(Err(format!("BMP server {} already exists", addr)));
+            let _ = response.send(Err(Error::AlreadyExists(format!(
+                "BMP server {} already exists",
+                addr
+            ))));
             return;
         }
         self.config.bmp_servers.push(BmpConfig {
@@ -1054,7 +973,7 @@ impl BgpServer {
     async fn handle_remove_bmp_server(
         &mut self,
         addr: SocketAddr,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
@@ -1065,7 +984,10 @@ impl BgpServer {
             }
         };
         if !self.bmp_tasks.contains_key(&addr) {
-            let _ = response.send(Err(format!("BMP server not found: {}", addr)));
+            let _ = response.send(Err(Error::NotFound(format!(
+                "BMP server not found: {}",
+                addr
+            ))));
             return;
         }
         self.config
@@ -1075,9 +997,9 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    fn handle_get_bmp_servers(&self, response: oneshot::Sender<Vec<String>>) {
+    fn handle_get_bmp_servers(&self, response: oneshot::Sender<Result<Vec<String>, Error>>) {
         let addrs: Vec<String> = self.bmp_tasks.keys().map(|a| a.to_string()).collect();
-        let _ = response.send(addrs);
+        let _ = response.send(Ok(addrs));
     }
 
     pub(super) fn handle_get_bmp_statistics(&self, response: oneshot::Sender<Vec<BmpPeerStats>>) {
@@ -1108,7 +1030,7 @@ impl BgpServer {
     async fn handle_add_rpki_cache(
         &mut self,
         config: RpkiCacheConfig,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
@@ -1121,10 +1043,10 @@ impl BgpServer {
         let addr: SocketAddr = match config.address.parse() {
             Ok(a) => a,
             Err(e) => {
-                let _ = response.send(Err(format!(
+                let _ = response.send(Err(Error::InvalidArgument(format!(
                     "invalid RPKI cache address '{}': {}",
                     config.address, e
-                )));
+                ))));
                 return;
             }
         };
@@ -1134,11 +1056,14 @@ impl BgpServer {
             .iter()
             .any(|c| c.address.parse::<SocketAddr>().ok() == Some(addr))
         {
-            let _ = response.send(Err(format!("RPKI cache {} already exists", addr)));
+            let _ = response.send(Err(Error::AlreadyExists(format!(
+                "RPKI cache {} already exists",
+                addr
+            ))));
             return;
         }
         if let Err(e) = self.spawn_single_rpki_cache(&config) {
-            let _ = response.send(Err(e));
+            let _ = response.send(Err(Error::InvalidArgument(e)));
             return;
         }
         self.config.rpki_caches.push(config);
@@ -1148,7 +1073,7 @@ impl BgpServer {
     async fn handle_remove_rpki_cache(
         &mut self,
         addr: SocketAddr,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
         _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
@@ -1163,11 +1088,14 @@ impl BgpServer {
             .rpki_caches
             .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
         if self.config.rpki_caches.len() == before {
-            let _ = response.send(Err(format!("RPKI cache {} not found", addr)));
+            let _ = response.send(Err(Error::NotFound(format!(
+                "RPKI cache {} not found",
+                addr
+            ))));
             return;
         }
         if let Err(e) = self.stop_single_rpki_cache(addr) {
-            let _ = response.send(Err(e));
+            let _ = response.send(Err(Error::Internal(e)));
             return;
         }
         let _ = response.send(Ok(()));
@@ -1175,12 +1103,12 @@ impl BgpServer {
 
     async fn handle_get_rpki_caches(
         &self,
-        response: oneshot::Sender<(Vec<RpkiCacheState>, usize)>,
+        response: oneshot::Sender<Result<(Vec<RpkiCacheState>, usize), Error>>,
     ) {
         let vrp_table_len = self.vrp_table.len();
 
         let Some(rpki_tx) = &self.rpki_tx else {
-            let _ = response.send((vec![], vrp_table_len));
+            let _ = response.send(Ok((vec![], vrp_table_len)));
             return;
         };
 
@@ -1189,16 +1117,16 @@ impl BgpServer {
             .send(RpkiOp::GetState { response: state_tx })
             .is_err()
         {
-            let _ = response.send((vec![], vrp_table_len));
+            let _ = response.send(Ok((vec![], vrp_table_len)));
             return;
         }
 
         match state_rx.await {
             Ok(state) => {
-                let _ = response.send((state.caches, vrp_table_len));
+                let _ = response.send(Ok((state.caches, vrp_table_len)));
             }
             Err(_) => {
-                let _ = response.send((vec![], vrp_table_len));
+                let _ = response.send(Ok((vec![], vrp_table_len)));
             }
         }
     }
@@ -1207,17 +1135,17 @@ impl BgpServer {
         &self,
         prefix: IpNetwork,
         origin_as: u32,
-        response: oneshot::Sender<(RpkiValidation, Vec<Vrp>)>,
+        response: oneshot::Sender<Result<(RpkiValidation, Vec<Vrp>), Error>>,
     ) {
         let validation = self.vrp_table.validate(prefix, origin_as);
         let covering = self.vrp_table.covering_vrps(prefix);
-        let _ = response.send((validation, covering));
+        let _ = response.send(Ok((validation, covering)));
     }
 
     fn handle_add_defined_set(
         &mut self,
         set: DefinedSetConfig,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1231,7 +1159,10 @@ impl BgpServer {
 
         // Fail if set already exists
         if new_sets.contains(defined_set_type(&set), set.name()) {
-            let _ = response.send(Err(format!("defined set '{}' already exists", set.name())));
+            let _ = response.send(Err(Error::AlreadyExists(format!(
+                "defined set '{}' already exists",
+                set.name()
+            ))));
             return;
         }
 
@@ -1243,7 +1174,10 @@ impl BgpServer {
                     match PrefixMatch::new(pm_config) {
                         Ok(pm) => prefix_matches.push(pm),
                         Err(e) => {
-                            let _ = response.send(Err(format!("invalid prefix: {}", e)));
+                            let _ = response.send(Err(Error::InvalidArgument(format!(
+                                "invalid prefix: {}",
+                                e
+                            ))));
                             return;
                         }
                     }
@@ -1262,8 +1196,10 @@ impl BgpServer {
                     match Regex::new(pattern) {
                         Ok(r) => regexes.push(r),
                         Err(e) => {
-                            let _ =
-                                response.send(Err(format!("invalid regex '{}': {}", pattern, e)));
+                            let _ = response.send(Err(Error::InvalidArgument(format!(
+                                "invalid regex '{}': {}",
+                                pattern, e
+                            ))));
                             return;
                         }
                     }
@@ -1282,7 +1218,10 @@ impl BgpServer {
                     match parse_community_str(comm_str) {
                         Ok(val) => community_values.push(val),
                         Err(e) => {
-                            let _ = response.send(Err(format!("invalid community: {}", e)));
+                            let _ = response.send(Err(Error::InvalidArgument(format!(
+                                "invalid community: {}",
+                                e
+                            ))));
                             return;
                         }
                     }
@@ -1302,8 +1241,10 @@ impl BgpServer {
                     match parse_extended_community(ec_str) {
                         Ok(val) => ext_community_values.push(val),
                         Err(e) => {
-                            let _ =
-                                response.send(Err(format!("invalid extended community: {}", e)));
+                            let _ = response.send(Err(Error::InvalidArgument(format!(
+                                "invalid extended community: {}",
+                                e
+                            ))));
                             return;
                         }
                     }
@@ -1322,7 +1263,10 @@ impl BgpServer {
                     match IpAddr::from_str(addr_str) {
                         Ok(addr) => neighbor_addrs.push(addr),
                         Err(e) => {
-                            let _ = response.send(Err(format!("invalid IP address: {}", e)));
+                            let _ = response.send(Err(Error::InvalidArgument(format!(
+                                "invalid IP address: {}",
+                                e
+                            ))));
                             return;
                         }
                     }
@@ -1342,7 +1286,10 @@ impl BgpServer {
                     match parse_large_community(lc_str) {
                         Ok(val) => large_community_values.push(val),
                         Err(e) => {
-                            let _ = response.send(Err(format!("invalid large community: {}", e)));
+                            let _ = response.send(Err(Error::InvalidArgument(format!(
+                                "invalid large community: {}",
+                                e
+                            ))));
                             return;
                         }
                     }
@@ -1381,7 +1328,7 @@ impl BgpServer {
         &mut self,
         set_type: DefinedSetType,
         name: String,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1393,11 +1340,11 @@ impl BgpServer {
         // Check if any policy references this set
         for (policy_name, policy) in &self.policy_ctx.policies {
             if self.policy_references_set(policy, set_type, &name) {
-                let _ = response.send(Err(format!(
+                let _ = response.send(Err(Error::FailedPrecondition(format!(
                     "cannot remove {}: referenced by policy '{}'",
                     set_type.as_str(),
                     policy_name
-                )));
+                ))));
                 return;
             }
         }
@@ -1450,7 +1397,7 @@ impl BgpServer {
         &self,
         set_type: Option<DefinedSetType>,
         name: Option<String>,
-        response: oneshot::Sender<Vec<DefinedSetConfig>>,
+        response: oneshot::Sender<Result<Vec<DefinedSetConfig>, Error>>,
     ) {
         let mut results = Vec::new();
 
@@ -1541,14 +1488,14 @@ impl BgpServer {
             }
         }
 
-        let _ = response.send(results);
+        let _ = response.send(Ok(results));
     }
 
     fn handle_add_policy(
         &mut self,
         name: String,
         statements: Vec<StatementConfig>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1559,10 +1506,10 @@ impl BgpServer {
         };
         // Reject policy names starting with underscore (reserved for built-in policies)
         if name.starts_with('_') {
-            let _ = response.send(Err(
+            let _ = response.send(Err(Error::InvalidArgument(
                 "policy names cannot start with underscore (reserved for built-in policies)"
                     .to_string(),
-            ));
+            )));
             return;
         }
 
@@ -1592,16 +1539,15 @@ impl BgpServer {
                 let _ = response.send(Ok(()));
             }
             Err(e) => {
-                let _ = response.send(Err(format!("failed to build policy: {}", e)));
+                let _ = response.send(Err(Error::InvalidArgument(format!(
+                    "failed to build policy: {}",
+                    e
+                ))));
             }
         }
     }
 
-    fn handle_remove_policy(
-        &mut self,
-        name: String,
-        response: oneshot::Sender<Result<(), String>>,
-    ) {
+    fn handle_remove_policy(&mut self, name: String, response: oneshot::Sender<Result<(), Error>>) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
@@ -1618,7 +1564,7 @@ impl BgpServer {
     fn handle_list_policies(
         &self,
         name: Option<String>,
-        response: oneshot::Sender<Vec<PolicyInfoResponse>>,
+        response: oneshot::Sender<Result<Vec<PolicyInfoResponse>, Error>>,
     ) {
         let mut results = Vec::new();
 
@@ -1640,7 +1586,7 @@ impl BgpServer {
             });
         }
 
-        let _ = response.send(results);
+        let _ = response.send(Ok(results));
     }
 
     fn handle_set_policy_assignment(
@@ -1650,7 +1596,7 @@ impl BgpServer {
         direction: PolicyDirection,
         policy_names: Vec<String>,
         _default_action: Option<crate::policy::PolicyResult>,
-        response: oneshot::Sender<Result<(), String>>,
+        response: oneshot::Sender<Result<(), Error>>,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1666,14 +1612,15 @@ impl BgpServer {
             match self.policy_ctx.policies.get(name) {
                 Some(policy) => resolved_policies.push(policy.clone()),
                 None => {
-                    let _ = response.send(Err(format!("policy '{}' not found", name)));
+                    let _ =
+                        response.send(Err(Error::NotFound(format!("policy '{}' not found", name))));
                     return;
                 }
             }
         }
 
         let Some(peer) = self.peers.get_mut(&peer_addr) else {
-            let _ = response.send(Err(format!("peer {} not found", peer_addr)));
+            let _ = response.send(Err(Error::PeerNotFound(peer_addr)));
             return;
         };
 
@@ -1711,21 +1658,16 @@ impl BgpServer {
 
     fn get_adj_rib_in(
         &self,
-        peer_address: Option<String>,
+        peer_addr: IpAddr,
         afi_safi: Option<AfiSafi>,
-    ) -> Result<Vec<Route>, String> {
-        let peer_addr = peer_address
-            .ok_or("peer_address required for ADJ_IN".to_string())?
-            .parse::<IpAddr>()
-            .map_err(|e| format!("invalid peer address: {}", e))?;
-
+    ) -> Result<Vec<Route>, Error> {
         let peer_info = self
             .peers
             .get(&peer_addr)
-            .ok_or(format!("peer {} not found", peer_addr))?;
+            .ok_or(Error::PeerNotFound(peer_addr))?;
 
         if peer_info.established_conn().is_none() {
-            return Err("peer not established".to_string());
+            return Err(Error::PeerNotEstablished(peer_addr));
         }
 
         Ok(peer_info.adj_rib_in.get_routes(afi_safi))
@@ -1733,18 +1675,13 @@ impl BgpServer {
 
     fn get_adj_rib_out(
         &self,
-        peer_address: Option<String>,
+        peer_addr: IpAddr,
         afi_safi: Option<AfiSafi>,
-    ) -> Result<Vec<Route>, String> {
-        let peer_addr = peer_address
-            .ok_or("peer_address required for ADJ_OUT".to_string())?
-            .parse::<IpAddr>()
-            .map_err(|e| format!("invalid peer address: {}", e))?;
-
+    ) -> Result<Vec<Route>, Error> {
         let peer_info = self
             .peers
             .get(&peer_addr)
-            .ok_or(format!("peer {} not found", peer_addr))?;
+            .ok_or(Error::PeerNotFound(peer_addr))?;
 
         Ok(peer_info.adj_rib_out.get_routes(afi_safi))
     }

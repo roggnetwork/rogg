@@ -18,16 +18,16 @@ use crate::bgp::msg_update::{
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use crate::peer::BgpState;
+use crate::policy::{DefinedSetType, PolicyResult};
 use crate::rib::{PathAttrs, Route, RouteKey, RouteSource};
 use crate::rpki::vrp::RpkiValidation;
-use crate::server::ops_mgmt::MgmtOp;
-use crate::server::{parse_prefix_and_nexthop, AdminState};
+use crate::server::parse_prefix_and_nexthop;
+use crate::server::{AdminState, Error, GetPeersResponse, PolicyDirection, ResetType, Rib, Server};
 use conf::bgp::{
     AddPathSend, AfiSafiConfig, LlgrConfig, MaxPrefixAction, MaxPrefixSetting, PeerConfig,
     RpkiCacheConfig, TransportType,
 };
-use std::net::IpAddr;
-use tokio::sync::{mpsc, oneshot};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status};
 
@@ -515,14 +515,164 @@ fn peer_config_to_proto(config: &PeerConfig) -> ProtoSessionConfig {
     }
 }
 
+impl From<Error> for Status {
+    fn from(err: Error) -> Status {
+        let message = err.to_string();
+        match err {
+            Error::PeerNotFound(_) | Error::NotFound(_) => Status::not_found(message),
+            Error::PeerExists(_) | Error::AlreadyExists(_) => Status::already_exists(message),
+            Error::InvalidArgument(_) | Error::InvalidConfig(_) => {
+                Status::invalid_argument(message)
+            }
+            Error::PeerNotEstablished(_) | Error::FailedPrecondition(_) | Error::NoConfigFile => {
+                Status::failed_precondition(message)
+            }
+            Error::Internal(_) | Error::Bind(..) => Status::internal(message),
+            Error::Stopped => Status::unavailable(message),
+        }
+    }
+}
+
+/// For RPCs that report errors in the response body: `(success, message)`,
+/// with `ok_message` on success.
+fn reply(result: Result<(), Error>, ok_message: impl FnOnce() -> String) -> (bool, String) {
+    match result {
+        Ok(()) => (true, ok_message()),
+        Err(err) => (false, err.to_string()),
+    }
+}
+
+fn parse_peer_addr(addr: &str) -> Result<IpAddr, String> {
+    addr.parse()
+        .map_err(|_| format!("invalid peer address: {}", addr))
+}
+
+fn rib_from_proto(rib_type: Option<i32>, peer_address: Option<String>) -> Result<Rib, String> {
+    let rib_type = rib_type
+        .and_then(|t| proto::RibType::try_from(t).ok())
+        .unwrap_or(proto::RibType::Global);
+    let peer = |name: &str| {
+        let addr = peer_address
+            .as_deref()
+            .ok_or_else(|| format!("peer_address required for {}", name))?;
+        parse_peer_addr(addr)
+    };
+    match rib_type {
+        proto::RibType::Global => Ok(Rib::Loc),
+        proto::RibType::AdjIn => Ok(Rib::AdjIn(peer("ADJ_IN")?)),
+        proto::RibType::AdjOut => Ok(Rib::AdjOut(peer("ADJ_OUT")?)),
+    }
+}
+
+fn peer_to_proto(peer: GetPeersResponse) -> ProtoPeer {
+    ProtoPeer {
+        address: peer.address,
+        asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
+        state: to_proto_state(peer.state),
+        admin_state: to_proto_admin_state(peer.admin_state),
+        import_policies: peer.import_policies,
+        export_policies: peer.export_policies,
+        session_config: None,
+    }
+}
+
+/// Build the route key and attributes for an IP route.
+fn ip_route_from_proto(ip: proto::AddIpRouteRequest) -> Result<(RouteKey, PathAttrs), String> {
+    let (prefix, next_hop, origin, as_path) = parse_add_ip_route(&ip)?;
+    let extended_communities: Vec<u64> = ip
+        .extended_communities
+        .iter()
+        .map(proto_extcomm_to_u64)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Invalid extended community: {e}"))?;
+    let large_communities = ip
+        .large_communities
+        .iter()
+        .map(proto_large_community_to_internal)
+        .collect();
+    let originator_id = ip
+        .originator_id
+        .as_ref()
+        .map(|s| s.parse::<Ipv4Addr>())
+        .transpose()
+        .map_err(|_| "Invalid originator_id".to_string())?;
+    let cluster_list: Vec<Ipv4Addr> = ip
+        .cluster_list
+        .iter()
+        .map(|s| s.parse::<Ipv4Addr>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Invalid cluster_list".to_string())?;
+    let attrs = PathAttrs {
+        origin,
+        as_path,
+        next_hop,
+        source: RouteSource::Local,
+        local_pref: ip.local_pref,
+        med: ip.med,
+        atomic_aggregate: ip.atomic_aggregate,
+        aggregator: None,
+        communities: ip.communities,
+        extended_communities,
+        large_communities,
+        unknown_attrs: vec![],
+        originator_id,
+        cluster_list,
+        ls_attr: None,
+    };
+    Ok((RouteKey::Prefix(prefix), attrs))
+}
+
+/// Build the route key and attributes for a BGP-LS route.
+fn ls_route_from_proto(ls: proto::AddLsRouteRequest) -> Result<(RouteKey, PathAttrs), String> {
+    let nlri_msg = ls.nlri.ok_or("ls route requires nlri")?;
+    let nlri =
+        proto_ls::proto_to_ls_nlri(&nlri_msg).map_err(|e| format!("invalid ls_nlri: {e}"))?;
+    let ls_attr = ls.attribute.as_ref().map(proto_ls::proto_to_ls_attr);
+    let next_hop = match ls.next_hop {
+        Some(nh) => match nh
+            .parse::<IpAddr>()
+            .map_err(|_| "invalid next_hop".to_string())?
+        {
+            IpAddr::V4(v4) => NextHopAddr::Ipv4(v4),
+            IpAddr::V6(v6) => NextHopAddr::Ipv6(v6),
+        },
+        None => NextHopAddr::Ipv4(Ipv4Addr::UNSPECIFIED),
+    };
+    let attrs = PathAttrs {
+        origin: Origin::IGP,
+        as_path: vec![],
+        next_hop,
+        source: RouteSource::Local,
+        local_pref: None,
+        med: None,
+        atomic_aggregate: false,
+        aggregator: None,
+        communities: vec![],
+        extended_communities: vec![],
+        large_communities: vec![],
+        unknown_attrs: vec![],
+        originator_id: None,
+        cluster_list: vec![],
+        ls_attr,
+    };
+    Ok((RouteKey::LinkState(Box::new(nlri)), attrs))
+}
+
+fn ls_description(key: &RouteKey) -> String {
+    match key {
+        RouteKey::LinkState(nlri) => format!("LS {:?}", nlri.nlri_type),
+        RouteKey::Prefix(prefix) => prefix.to_string(),
+    }
+}
+
 #[derive(Clone)]
 pub struct BgpGrpcService {
-    mgmt_request_tx: mpsc::Sender<MgmtOp>,
+    server: Server,
 }
 
 impl BgpGrpcService {
-    pub fn new(mgmt_request_tx: mpsc::Sender<MgmtOp>) -> Self {
-        Self { mgmt_request_tx }
+    pub fn new(server: Server) -> Self {
+        Self { server }
     }
 }
 
@@ -536,7 +686,6 @@ impl BgpService for BgpGrpcService {
         request: Request<AddPeerRequest>,
     ) -> Result<Response<AddPeerResponse>, Status> {
         let inner = request.into_inner();
-        let addr = inner.address;
 
         if let Some(ref cfg) = inner.config {
             if let Some(ttl) = cfg.ttl_min {
@@ -548,118 +697,52 @@ impl BgpService for BgpGrpcService {
             }
         }
 
+        let addr = parse_peer_addr(&inner.address).map_err(Status::invalid_argument)?;
         let config = proto_to_peer_config(inner.config).map_err(Status::invalid_argument)?;
-
-        // Send request to BGP server via channel
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::AddPeer {
-            addr: addr.clone(),
-            config,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        // Wait for response
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(AddPeerResponse {
-                success: true,
-                message: format!("Peer {} added", addr),
-            })),
-            Ok(Err(e)) => Ok(Response::new(AddPeerResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(self.server.add_peer(addr, config).await, || {
+            format!("Peer {} added", addr)
+        });
+        Ok(Response::new(AddPeerResponse { success, message }))
     }
 
     async fn remove_peer(
         &self,
         request: Request<RemovePeerRequest>,
     ) -> Result<Response<RemovePeerResponse>, Status> {
-        let peer_ip = request.into_inner().address;
-
-        // Validate that it's a valid IP address
-        peer_ip
-            .parse::<std::net::IpAddr>()
-            .map_err(|_| Status::invalid_argument("invalid IP address format"))?;
-
-        // Send request to BGP server
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::RemovePeer {
-            addr: peer_ip.clone(),
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        // Wait for response
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(RemovePeerResponse {
-                success: true,
-                message: format!("Peer {} removed", peer_ip),
-            })),
-            Ok(Err(e)) => Ok(Response::new(RemovePeerResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let addr =
+            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        let (success, message) = reply(self.server.remove_peer(addr).await, || {
+            format!("Peer {} removed", addr)
+        });
+        Ok(Response::new(RemovePeerResponse { success, message }))
     }
 
     async fn disable_peer(
         &self,
         request: Request<DisablePeerRequest>,
     ) -> Result<Response<DisablePeerResponse>, Status> {
-        let addr = request.into_inner().address;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.mgmt_request_tx
-            .send(MgmtOp::DisablePeer { addr, response: tx })
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(DisablePeerResponse {})),
-            Ok(Err(e)) => Err(Status::not_found(e)),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let addr =
+            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        self.server.disable_peer(addr).await?;
+        Ok(Response::new(DisablePeerResponse {}))
     }
 
     async fn enable_peer(
         &self,
         request: Request<EnablePeerRequest>,
     ) -> Result<Response<EnablePeerResponse>, Status> {
-        let addr = request.into_inner().address;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.mgmt_request_tx
-            .send(MgmtOp::EnablePeer { addr, response: tx })
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(EnablePeerResponse {})),
-            Ok(Err(e)) => Err(Status::not_found(e)),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let addr =
+            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        self.server.enable_peer(addr).await?;
+        Ok(Response::new(EnablePeerResponse {}))
     }
 
     async fn reset_peer(
         &self,
         request: Request<ResetPeerRequest>,
     ) -> Result<Response<ResetPeerResponse>, Status> {
-        use crate::bgp::multiprotocol::{Afi, Safi};
-        use crate::server::ResetType;
-
         let req = request.into_inner();
+        let addr = parse_peer_addr(&req.address).map_err(Status::invalid_argument)?;
 
         let reset_type = match proto::ResetType::try_from(req.reset_type) {
             Ok(proto::ResetType::SoftIn) => ResetType::SoftIn,
@@ -680,239 +763,76 @@ impl BgpService for BgpGrpcService {
             Err(_) => None,
         });
 
-        let (tx, rx) = oneshot::channel();
-        self.mgmt_request_tx
-            .send(MgmtOp::ResetPeer {
-                addr: req.address,
-                reset_type,
-                afi,
-                safi,
-                response: tx,
-            })
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(ResetPeerResponse {})),
-            Ok(Err(e)) => Err(Status::not_found(e)),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        self.server.reset_peer(addr, reset_type, afi, safi).await?;
+        Ok(Response::new(ResetPeerResponse {}))
     }
 
     async fn list_peers(
         &self,
         _request: Request<ListPeersRequest>,
     ) -> Result<Response<ListPeersResponse>, Status> {
-        // Send request to BGP server
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetPeers { response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        // Wait for response
-        let peers = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
-
-        let proto_peers: Vec<ProtoPeer> = peers
-            .iter()
-            .map(|peer| ProtoPeer {
-                address: peer.address.clone(),
-                asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
-                state: to_proto_state(peer.state),
-                admin_state: to_proto_admin_state(peer.admin_state),
-                import_policies: peer.import_policies.clone(),
-                export_policies: peer.export_policies.clone(),
-                session_config: None,
-            })
-            .collect();
-
-        Ok(Response::new(ListPeersResponse { peers: proto_peers }))
+        let peers = self.server.peers().await?;
+        Ok(Response::new(ListPeersResponse {
+            peers: peers.into_iter().map(peer_to_proto).collect(),
+        }))
     }
 
     async fn list_peers_stream(
         &self,
         _request: Request<ListPeersRequest>,
     ) -> Result<Response<Self::ListPeersStreamStream>, Status> {
-        use tokio_stream::wrappers::UnboundedReceiverStream;
-        use tokio_stream::StreamExt;
-
-        let (tx, rx) = mpsc::unbounded_channel();
-
-        // Send streaming request to BGP server
-        let mgmt_req = MgmtOp::GetPeersStream { tx };
-        self.mgmt_request_tx
-            .send(mgmt_req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        // Convert channel receiver to gRPC stream
-        let stream = UnboundedReceiverStream::new(rx)
-            .map(|peer| ProtoPeer {
-                address: peer.address,
-                asn: peer.asn.unwrap_or(0),
-                state: to_proto_state(peer.state),
-                admin_state: to_proto_admin_state(peer.admin_state),
-                import_policies: peer.import_policies,
-                export_policies: peer.export_policies,
-                session_config: None,
-            })
-            .map(Ok);
-
-        Ok(Response::new(Box::pin(stream)))
+        let peers = self.server.peers_stream().await?;
+        Ok(Response::new(Box::pin(peers.map(peer_to_proto).map(Ok))))
     }
 
     async fn get_peer(
         &self,
         request: Request<GetPeerRequest>,
     ) -> Result<Response<GetPeerResponse>, Status> {
-        let addr = request.into_inner().address;
+        let addr =
+            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        let peer = self.server.peer(addr).await?;
 
-        // Send request to BGP server
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetPeer {
-            addr: addr.clone(),
-            response: tx,
+        let proto_peer = ProtoPeer {
+            address: peer.address.clone(),
+            asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
+            state: to_proto_state(peer.state),
+            admin_state: to_proto_admin_state(peer.admin_state),
+            import_policies: peer.import_policies.clone(),
+            export_policies: peer.export_policies.clone(),
+            session_config: Some(peer_config_to_proto(&peer.config)),
         };
 
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
+        let proto_statistics = ProtoPeerStatistics {
+            open_sent: peer.statistics.open_sent,
+            keepalive_sent: peer.statistics.keepalive_sent,
+            update_sent: peer.statistics.update_sent,
+            notification_sent: peer.statistics.notification_sent,
+            open_received: peer.statistics.open_received,
+            keepalive_received: peer.statistics.keepalive_received,
+            update_received: peer.statistics.update_received,
+            notification_received: peer.statistics.notification_received,
+        };
 
-        // Wait for response
-        let peer_info = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
-
-        match peer_info {
-            Some(peer) => {
-                let proto_peer = ProtoPeer {
-                    address: peer.address.clone(),
-                    asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
-                    state: to_proto_state(peer.state),
-                    admin_state: to_proto_admin_state(peer.admin_state),
-                    import_policies: peer.import_policies.clone(),
-                    export_policies: peer.export_policies.clone(),
-                    session_config: Some(peer_config_to_proto(&peer.config)),
-                };
-
-                let proto_statistics = ProtoPeerStatistics {
-                    open_sent: peer.statistics.open_sent,
-                    keepalive_sent: peer.statistics.keepalive_sent,
-                    update_sent: peer.statistics.update_sent,
-                    notification_sent: peer.statistics.notification_sent,
-                    open_received: peer.statistics.open_received,
-                    keepalive_received: peer.statistics.keepalive_received,
-                    update_received: peer.statistics.update_received,
-                    notification_received: peer.statistics.notification_received,
-                };
-
-                Ok(Response::new(GetPeerResponse {
-                    peer: Some(proto_peer),
-                    statistics: Some(proto_statistics),
-                }))
-            }
-            None => Err(Status::not_found(format!("Peer {} not found", addr))),
-        }
+        Ok(Response::new(GetPeerResponse {
+            peer: Some(proto_peer),
+            statistics: Some(proto_statistics),
+        }))
     }
 
     async fn add_route(
         &self,
         request: Request<AddRouteRequest>,
     ) -> Result<Response<AddRouteResponse>, Status> {
-        let req = request.into_inner();
-
-        let (key, attrs, description) = match req.route {
+        let (key, attrs, description) = match request.into_inner().route {
             Some(proto::add_route_request::Route::Ls(ls)) => {
-                let nlri_msg = ls
-                    .nlri
-                    .ok_or_else(|| Status::invalid_argument("ls route requires nlri"))?;
-                let nlri = proto_ls::proto_to_ls_nlri(&nlri_msg)
-                    .map_err(|e| Status::invalid_argument(format!("invalid ls_nlri: {e}")))?;
-                let ls_attr = ls.attribute.as_ref().map(proto_ls::proto_to_ls_attr);
-                let next_hop = if let Some(ref nh) = ls.next_hop {
-                    let addr: std::net::IpAddr = nh
-                        .parse()
-                        .map_err(|_| Status::invalid_argument("invalid next_hop"))?;
-                    match addr {
-                        std::net::IpAddr::V4(v4) => NextHopAddr::Ipv4(v4),
-                        std::net::IpAddr::V6(v6) => NextHopAddr::Ipv6(v6),
-                    }
-                } else {
-                    NextHopAddr::Ipv4(std::net::Ipv4Addr::UNSPECIFIED)
-                };
-                let description = format!("LS {:?}", nlri.nlri_type);
-                let key = RouteKey::LinkState(Box::new(nlri));
-                let attrs = PathAttrs {
-                    origin: Origin::IGP,
-                    as_path: vec![],
-                    next_hop,
-                    source: RouteSource::Local,
-                    local_pref: None,
-                    med: None,
-                    atomic_aggregate: false,
-                    aggregator: None,
-                    communities: vec![],
-                    extended_communities: vec![],
-                    large_communities: vec![],
-                    unknown_attrs: vec![],
-                    originator_id: None,
-                    cluster_list: vec![],
-                    ls_attr,
-                };
+                let (key, attrs) = ls_route_from_proto(*ls).map_err(Status::invalid_argument)?;
+                let description = ls_description(&key);
                 (key, attrs, description)
             }
             Some(proto::add_route_request::Route::Ip(ip)) => {
-                let (prefix, next_hop, origin, as_path) =
-                    parse_add_ip_route(&ip).map_err(Status::invalid_argument)?;
-                let extended_communities: Vec<u64> = ip
-                    .extended_communities
-                    .iter()
-                    .map(proto_extcomm_to_u64)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| {
-                        Status::invalid_argument(format!("Invalid extended community: {e}"))
-                    })?;
-                let large_communities = ip
-                    .large_communities
-                    .iter()
-                    .map(proto_large_community_to_internal)
-                    .collect();
-                let originator_id = ip
-                    .originator_id
-                    .as_ref()
-                    .map(|s| s.parse::<std::net::Ipv4Addr>())
-                    .transpose()
-                    .map_err(|_| Status::invalid_argument("Invalid originator_id"))?;
-                let cluster_list: Vec<std::net::Ipv4Addr> = ip
-                    .cluster_list
-                    .iter()
-                    .map(|s| s.parse::<std::net::Ipv4Addr>())
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| Status::invalid_argument("Invalid cluster_list"))?;
                 let description = ip.prefix.clone();
-                let key = RouteKey::Prefix(prefix);
-                let attrs = PathAttrs {
-                    origin,
-                    as_path,
-                    next_hop,
-                    source: RouteSource::Local,
-                    local_pref: ip.local_pref,
-                    med: ip.med,
-                    atomic_aggregate: ip.atomic_aggregate,
-                    aggregator: None,
-                    communities: ip.communities,
-                    extended_communities,
-                    large_communities,
-                    unknown_attrs: vec![],
-                    originator_id,
-                    cluster_list,
-                    ls_attr: None,
-                };
+                let (key, attrs) = ip_route_from_proto(*ip).map_err(Status::invalid_argument)?;
                 (key, attrs, description)
             }
             None => {
@@ -923,30 +843,10 @@ impl BgpService for BgpGrpcService {
             }
         };
 
-        // Send request to BGP server
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mgmt_req = MgmtOp::AddRoute {
-            key: Box::new(key),
-            attrs: Box::new(attrs),
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(mgmt_req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(AddRouteResponse {
-                success: true,
-                message: format!("Route {} added", description),
-            })),
-            Ok(Err(e)) => Ok(Response::new(AddRouteResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(self.server.add_route(key, attrs).await, || {
+            format!("Route {} added", description)
+        });
+        Ok(Response::new(AddRouteResponse { success, message }))
     }
 
     async fn add_route_stream(
@@ -957,83 +857,17 @@ impl BgpService for BgpGrpcService {
         let mut count = 0u64;
 
         while let Some(req) = stream.next().await {
-            let req = req?;
-
-            let ip = match req.route {
-                Some(proto::add_route_request::Route::Ip(ip)) => ip,
-                _ => continue, // Stream only supports IP routes
+            // Stream only supports IP routes. Invalid ones are skipped.
+            let Some(proto::add_route_request::Route::Ip(ip)) = req?.route else {
+                continue;
             };
-
-            let (prefix, next_hop, origin, as_path) = match parse_add_ip_route(&ip) {
-                Ok(parsed) => parsed,
-                Err(_) => continue,
+            let Ok((key, attrs)) = ip_route_from_proto(*ip) else {
+                continue;
             };
-
-            let extended_communities: Vec<u64> = match ip
-                .extended_communities
-                .iter()
-                .map(proto_extcomm_to_u64)
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(ec) => ec,
-                Err(_) => continue,
-            };
-
-            let large_communities = ip
-                .large_communities
-                .iter()
-                .map(proto_large_community_to_internal)
-                .collect();
-
-            let originator_id = match ip
-                .originator_id
-                .as_ref()
-                .map(|s| s.parse::<std::net::Ipv4Addr>())
-                .transpose()
-            {
-                Ok(id) => id,
-                Err(_) => continue,
-            };
-
-            let cluster_list: Vec<std::net::Ipv4Addr> = match ip
-                .cluster_list
-                .iter()
-                .map(|s| s.parse::<std::net::Ipv4Addr>())
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(cl) => cl,
-                Err(_) => continue,
-            };
-
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let mgmt_req = MgmtOp::AddRoute {
-                key: Box::new(RouteKey::Prefix(prefix)),
-                attrs: Box::new(PathAttrs {
-                    origin,
-                    as_path,
-                    next_hop,
-                    source: RouteSource::Local,
-                    local_pref: ip.local_pref,
-                    med: ip.med,
-                    atomic_aggregate: ip.atomic_aggregate,
-                    aggregator: None,
-                    communities: ip.communities,
-                    extended_communities,
-                    large_communities,
-                    unknown_attrs: vec![],
-                    originator_id,
-                    cluster_list,
-                    ls_attr: None,
-                }),
-                response: tx,
-            };
-
-            if self.mgmt_request_tx.send(mgmt_req).await.is_err() {
-                break;
-            }
-
-            if let Ok(Ok(())) = rx.await {
-                count += 1;
+            match self.server.add_route(key, attrs).await {
+                Ok(()) => count += 1,
+                Err(Error::Stopped) => break,
+                Err(_) => {}
             }
         }
 
@@ -1053,8 +887,9 @@ impl BgpService for BgpGrpcService {
             Some(proto::remove_route_request::Key::LsNlri(ref proto_nlri)) => {
                 let nlri = proto_ls::proto_to_ls_nlri(proto_nlri)
                     .map_err(|e| Status::invalid_argument(format!("invalid ls_nlri: {e}")))?;
-                let desc = format!("LS {:?}", nlri.nlri_type);
-                (RouteKey::LinkState(Box::new(nlri)), desc)
+                let key = RouteKey::LinkState(Box::new(nlri));
+                let description = ls_description(&key);
+                (key, description)
             }
             Some(proto::remove_route_request::Key::Prefix(ref prefix_str)) => {
                 let parts: Vec<&str> = prefix_str.split('/').collect();
@@ -1090,28 +925,10 @@ impl BgpService for BgpGrpcService {
             }
         };
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mgmt_req = MgmtOp::RemoveRoute {
-            key: Box::new(key),
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(mgmt_req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(RemoveRouteResponse {
-                success: true,
-                message: format!("Route {} removed", description),
-            })),
-            Ok(Err(e)) => Ok(Response::new(RemoveRouteResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(self.server.remove_route(key).await, || {
+            format!("Route {} removed", description)
+        });
+        Ok(Response::new(RemoveRouteResponse { success, message }))
     }
 
     async fn list_routes(
@@ -1119,33 +936,14 @@ impl BgpService for BgpGrpcService {
         request: Request<ListRoutesRequest>,
     ) -> Result<Response<ListRoutesResponse>, Status> {
         let req = request.into_inner();
-
-        // Send request to BGP server
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mgmt_req = MgmtOp::GetRoutes {
-            rib_type: req.rib_type,
-            peer_address: req.peer_address,
-            afi: req.afi,
-            safi: req.safi,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(mgmt_req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        // Wait for response
-        let routes = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?
-            .map_err(Status::invalid_argument)?;
-
-        // Convert Rust routes to proto routes
-        let proto_routes: Vec<ProtoRoute> = routes.into_iter().map(route_to_proto).collect();
-
+        let rib =
+            rib_from_proto(req.rib_type, req.peer_address).map_err(Status::invalid_argument)?;
+        let routes = self
+            .server
+            .routes(rib, AfiSafi::from_raw(req.afi, req.safi))
+            .await?;
         Ok(Response::new(ListRoutesResponse {
-            routes: proto_routes,
+            routes: routes.into_iter().map(route_to_proto).collect(),
         }))
     }
 
@@ -1153,52 +951,26 @@ impl BgpService for BgpGrpcService {
         &self,
         request: Request<ListRoutesRequest>,
     ) -> Result<Response<Self::ListRoutesStreamStream>, Status> {
-        use tokio_stream::wrappers::UnboundedReceiverStream;
-        use tokio_stream::StreamExt;
-
         let req = request.into_inner();
-        let (tx, rx) = mpsc::unbounded_channel();
-
-        // Send streaming request to BGP server
-        let mgmt_req = MgmtOp::GetRoutesStream {
-            rib_type: req.rib_type,
-            peer_address: req.peer_address,
-            afi: req.afi,
-            safi: req.safi,
-            tx,
-        };
-        self.mgmt_request_tx
-            .send(mgmt_req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        // Convert channel receiver to gRPC stream
-        let stream = UnboundedReceiverStream::new(rx).map(route_to_proto).map(Ok);
-
-        Ok(Response::new(Box::pin(stream)))
+        let rib =
+            rib_from_proto(req.rib_type, req.peer_address).map_err(Status::invalid_argument)?;
+        let routes = self
+            .server
+            .routes_stream(rib, AfiSafi::from_raw(req.afi, req.safi))
+            .await?;
+        Ok(Response::new(Box::pin(routes.map(route_to_proto).map(Ok))))
     }
 
     async fn get_server_info(
         &self,
         _request: Request<GetServerInfoRequest>,
     ) -> Result<Response<GetServerInfoResponse>, Status> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetServerInfo { response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        let (listen_addr, listen_port, num_routes, num_paths) = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
-
+        let info = self.server.server_info().await?;
         Ok(Response::new(GetServerInfoResponse {
-            listen_addr: listen_addr.to_string(),
-            listen_port: listen_port as u32,
-            num_routes,
-            num_paths,
+            listen_addr: info.listen_addr.to_string(),
+            listen_port: info.listen_port as u32,
+            num_routes: info.num_routes,
+            num_paths: info.num_paths,
         }))
     }
 
@@ -1206,18 +978,7 @@ impl BgpService for BgpGrpcService {
         &self,
         _request: Request<GetRunningConfigRequest>,
     ) -> Result<Response<GetRunningConfigResponse>, Status> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetRunningConfig { response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        let text = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
-
+        let text = self.server.running_config().await?;
         Ok(Response::new(GetRunningConfigResponse { text }))
     }
 
@@ -1226,31 +987,13 @@ impl BgpService for BgpGrpcService {
         request: Request<CommitConfigRequest>,
     ) -> Result<Response<CommitConfigResponse>, Status> {
         let inner = request.into_inner();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::CommitConfig {
-            text: inner.text,
-            session_uuid: inner.session_uuid,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?
-        {
-            Ok(()) => Ok(Response::new(CommitConfigResponse {
-                ok: true,
-                error: String::new(),
-            })),
-            Err(e) => Ok(Response::new(CommitConfigResponse {
-                ok: false,
-                error: e,
-            })),
-        }
+        let (ok, error) = reply(
+            self.server
+                .commit_config(inner.text, inner.session_uuid)
+                .await,
+            String::new,
+        );
+        Ok(Response::new(CommitConfigResponse { ok, error }))
     }
 
     async fn save_config(
@@ -1258,30 +1001,11 @@ impl BgpService for BgpGrpcService {
         request: Request<SaveConfigRequest>,
     ) -> Result<Response<SaveConfigResponse>, Status> {
         let inner = request.into_inner();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::SaveConfig {
-            session_uuid: inner.session_uuid,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?
-        {
-            Ok(()) => Ok(Response::new(SaveConfigResponse {
-                ok: true,
-                error: String::new(),
-            })),
-            Err(e) => Ok(Response::new(SaveConfigResponse {
-                ok: false,
-                error: e,
-            })),
-        }
+        let (ok, error) = reply(
+            self.server.save_config(inner.session_uuid).await,
+            String::new,
+        );
+        Ok(Response::new(SaveConfigResponse { ok, error }))
     }
 
     async fn rollback_config(
@@ -1289,60 +1013,29 @@ impl BgpService for BgpGrpcService {
         request: Request<RollbackConfigRequest>,
     ) -> Result<Response<RollbackConfigResponse>, Status> {
         let inner = request.into_inner();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::RollbackConfig {
-            index: inner.index,
-            session_uuid: inner.session_uuid,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?
-        {
-            Ok(()) => Ok(Response::new(RollbackConfigResponse {
-                ok: true,
-                error: String::new(),
-            })),
-            Err(e) => Ok(Response::new(RollbackConfigResponse {
-                ok: false,
-                error: e,
-            })),
-        }
+        let (ok, error) = reply(
+            self.server
+                .rollback_config(inner.index, inner.session_uuid)
+                .await,
+            String::new,
+        );
+        Ok(Response::new(RollbackConfigResponse { ok, error }))
     }
 
     async fn list_config_snapshots(
         &self,
         _request: Request<ListConfigSnapshotsRequest>,
     ) -> Result<Response<ListConfigSnapshotsResponse>, Status> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::ListConfigSnapshots { response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        let snapshots = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
-
-        let proto_snapshots = snapshots
-            .into_iter()
-            .map(|s| ProtoConfigSnapshot {
-                index: s.index,
-                mtime_unix: s.mtime_unix,
-                size_bytes: s.size_bytes,
-            })
-            .collect();
-
+        let snapshots = self.server.config_snapshots().await?;
         Ok(Response::new(ListConfigSnapshotsResponse {
-            snapshots: proto_snapshots,
+            snapshots: snapshots
+                .into_iter()
+                .map(|s| ProtoConfigSnapshot {
+                    index: s.index,
+                    mtime_unix: s.mtime_unix,
+                    size_bytes: s.size_bytes,
+                })
+                .collect(),
         }))
     }
 
@@ -1351,82 +1044,38 @@ impl BgpService for BgpGrpcService {
         request: Request<AddBmpServerRequest>,
     ) -> Result<Response<AddBmpServerResponse>, Status> {
         let inner = request.into_inner();
-        let addr = inner
+        let addr: SocketAddr = inner
             .address
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid BMP server address: {}", e)))?;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::AddBmpServer {
-            addr,
-            statistics_timeout: inner.statistics_timeout,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(AddBmpServerResponse {
-                success: true,
-                message: format!("BMP server {} added", addr),
-            })),
-            Ok(Err(e)) => Ok(Response::new(AddBmpServerResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(
+            self.server
+                .add_bmp_server(addr, inner.statistics_timeout)
+                .await,
+            || format!("BMP server {} added", addr),
+        );
+        Ok(Response::new(AddBmpServerResponse { success, message }))
     }
 
     async fn remove_bmp_server(
         &self,
         request: Request<RemoveBmpServerRequest>,
     ) -> Result<Response<RemoveBmpServerResponse>, Status> {
-        let addr_str = request.into_inner().address;
-        let addr = addr_str
-            .parse()
-            .map_err(|e| Status::invalid_argument(format!("invalid BMP server address: {}", e)))?;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::RemoveBmpServer { addr, response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(RemoveBmpServerResponse {
-                success: true,
-                message: format!("BMP server {} removed", addr),
-            })),
-            Ok(Err(e)) => Ok(Response::new(RemoveBmpServerResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let addr: SocketAddr =
+            request.into_inner().address.parse().map_err(|e| {
+                Status::invalid_argument(format!("invalid BMP server address: {}", e))
+            })?;
+        let (success, message) = reply(self.server.remove_bmp_server(addr).await, || {
+            format!("BMP server {} removed", addr)
+        });
+        Ok(Response::new(RemoveBmpServerResponse { success, message }))
     }
 
     async fn list_bmp_servers(
         &self,
         _request: Request<ListBmpServersRequest>,
     ) -> Result<Response<ListBmpServersResponse>, Status> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetBmpServers { response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        let addresses = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
-
+        let addresses = self.server.bmp_servers().await?;
         Ok(Response::new(ListBmpServersResponse { addresses }))
     }
 
@@ -1435,7 +1084,7 @@ impl BgpService for BgpGrpcService {
         request: Request<AddRpkiCacheRequest>,
     ) -> Result<Response<AddRpkiCacheResponse>, Status> {
         let inner = request.into_inner();
-        let addr: std::net::SocketAddr = inner
+        let addr: SocketAddr = inner
             .address
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid address: {}", e)))?;
@@ -1472,76 +1121,32 @@ impl BgpService for BgpGrpcService {
             expire_interval: inner.expire_interval,
         };
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::AddRpkiCache {
-            config,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(AddRpkiCacheResponse {
-                success: true,
-                message: format!("RPKI cache {} added", addr),
-            })),
-            Ok(Err(e)) => Ok(Response::new(AddRpkiCacheResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(self.server.add_rpki_cache(config).await, || {
+            format!("RPKI cache {} added", addr)
+        });
+        Ok(Response::new(AddRpkiCacheResponse { success, message }))
     }
 
     async fn remove_rpki_cache(
         &self,
         request: Request<RemoveRpkiCacheRequest>,
     ) -> Result<Response<RemoveRpkiCacheResponse>, Status> {
-        let addr: std::net::SocketAddr = request
+        let addr: SocketAddr = request
             .into_inner()
             .address
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid address: {}", e)))?;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::RemoveRpkiCache { addr, response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(RemoveRpkiCacheResponse {
-                success: true,
-                message: format!("RPKI cache {} removed", addr),
-            })),
-            Ok(Err(e)) => Ok(Response::new(RemoveRpkiCacheResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(self.server.remove_rpki_cache(addr).await, || {
+            format!("RPKI cache {} removed", addr)
+        });
+        Ok(Response::new(RemoveRpkiCacheResponse { success, message }))
     }
 
     async fn list_rpki_caches(
         &self,
         _request: Request<ListRpkiCachesRequest>,
     ) -> Result<Response<ListRpkiCachesResponse>, Status> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetRpkiCaches { response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        let (caches, total_vrp_count) = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
+        let (caches, total_vrp_count) = self.server.rpki_caches().await?;
 
         let proto_caches = caches
             .into_iter()
@@ -1570,21 +1175,7 @@ impl BgpService for BgpGrpcService {
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid prefix: {}", e)))?;
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::GetRpkiValidation {
-            prefix,
-            origin_as: inner.origin_as,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        let (validation, covering) = rx
-            .await
-            .map_err(|_| Status::internal("request processing failed"))?;
+        let (validation, covering) = self.server.rpki_validation(prefix, inner.origin_as).await?;
 
         let proto_validation = match validation {
             RpkiValidation::Valid => proto::RpkiValidation::RpkiValid,
@@ -1611,108 +1202,46 @@ impl BgpService for BgpGrpcService {
         &self,
         request: Request<AddDefinedSetRequest>,
     ) -> Result<Response<AddDefinedSetResponse>, Status> {
-        let inner = request.into_inner();
-        let set_config = inner
+        let set_config = request
+            .into_inner()
             .set
             .ok_or_else(|| Status::invalid_argument("set config required"))?;
-
-        // Convert proto to internal types
         let set = proto_to_defined_set_config(&set_config)
             .map_err(|e| Status::invalid_argument(format!("invalid set config: {}", e)))?;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::AddDefinedSet { set, response: tx };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(AddDefinedSetResponse {
-                success: true,
-                message: "defined set added".to_string(),
-            })),
-            Ok(Err(e)) => Ok(Response::new(AddDefinedSetResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(self.server.add_defined_set(set).await, || {
+            "defined set added".to_string()
+        });
+        Ok(Response::new(AddDefinedSetResponse { success, message }))
     }
 
     async fn remove_defined_set(
         &self,
         request: Request<RemoveDefinedSetRequest>,
     ) -> Result<Response<RemoveDefinedSetResponse>, Status> {
-        use crate::policy::DefinedSetType;
-
         let inner = request.into_inner();
-
         let set_type = DefinedSetType::parse(&inner.set_type).map_err(Status::invalid_argument)?;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::RemoveDefinedSet {
-            set_type,
-            name: inner.name,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(RemoveDefinedSetResponse {
-                success: true,
-                message: "defined set removed".to_string(),
-            })),
-            Ok(Err(e)) => Ok(Response::new(RemoveDefinedSetResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(
+            self.server.remove_defined_set(set_type, inner.name).await,
+            || "defined set removed".to_string(),
+        );
+        Ok(Response::new(RemoveDefinedSetResponse { success, message }))
     }
 
     async fn list_defined_sets(
         &self,
         request: Request<ListDefinedSetsRequest>,
     ) -> Result<Response<ListDefinedSetsResponse>, Status> {
-        use crate::policy::DefinedSetType;
-
         let inner = request.into_inner();
-
-        let set_type = if let Some(st) = inner.set_type {
-            Some(DefinedSetType::parse(&st).map_err(Status::invalid_argument)?)
-        } else {
-            None
-        };
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-
-        let req = MgmtOp::ListDefinedSets {
-            set_type,
-            name: inner.name,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(results) => {
-                let sets = results
-                    .into_iter()
-                    .map(defined_set_config_to_proto)
-                    .collect();
-                Ok(Response::new(ListDefinedSetsResponse { sets }))
-            }
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let set_type = inner
+            .set_type
+            .as_deref()
+            .map(DefinedSetType::parse)
+            .transpose()
+            .map_err(Status::invalid_argument)?;
+        let sets = self.server.defined_sets(set_type, inner.name).await?;
+        Ok(Response::new(ListDefinedSetsResponse {
+            sets: sets.into_iter().map(defined_set_config_to_proto).collect(),
+        }))
     }
 
     async fn add_policy(
@@ -1720,94 +1249,38 @@ impl BgpService for BgpGrpcService {
         request: Request<AddPolicyRequest>,
     ) -> Result<Response<AddPolicyResponse>, Status> {
         let inner = request.into_inner();
-
-        // Convert proto statements to internal format
         let statements = inner
             .statements
             .into_iter()
             .map(proto_to_statement_config)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| Status::invalid_argument(format!("invalid statement config: {}", e)))?;
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::AddPolicy {
-            name: inner.name,
-            statements,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(AddPolicyResponse {
-                success: true,
-                message: "policy added".to_string(),
-            })),
-            Ok(Err(e)) => Ok(Response::new(AddPolicyResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) =
+            reply(self.server.add_policy(inner.name, statements).await, || {
+                "policy added".to_string()
+            });
+        Ok(Response::new(AddPolicyResponse { success, message }))
     }
 
     async fn remove_policy(
         &self,
         request: Request<RemovePolicyRequest>,
     ) -> Result<Response<RemovePolicyResponse>, Status> {
-        let inner = request.into_inner();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::RemovePolicy {
-            name: inner.name,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(RemovePolicyResponse {
-                success: true,
-                message: "policy removed".to_string(),
-            })),
-            Ok(Err(e)) => Ok(Response::new(RemovePolicyResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let name = request.into_inner().name;
+        let (success, message) = reply(self.server.remove_policy(name).await, || {
+            "policy removed".to_string()
+        });
+        Ok(Response::new(RemovePolicyResponse { success, message }))
     }
 
     async fn list_policies(
         &self,
         request: Request<ListPoliciesRequest>,
     ) -> Result<Response<ListPoliciesResponse>, Status> {
-        let inner = request.into_inner();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-
-        let req = MgmtOp::ListPolicies {
-            name: inner.name,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(results) => {
-                let policies = results.into_iter().map(policy_info_to_proto).collect();
-                Ok(Response::new(ListPoliciesResponse { policies }))
-            }
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let policies = self.server.policies(request.into_inner().name).await?;
+        Ok(Response::new(ListPoliciesResponse {
+            policies: policies.into_iter().map(policy_info_to_proto).collect(),
+        }))
     }
 
     async fn set_policy_assignment(
@@ -1816,16 +1289,14 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<SetPolicyAssignmentResponse>, Status> {
         let inner = request.into_inner();
 
-        // Parse peer address
         let peer_addr = inner
             .peer_address
-            .parse::<std::net::IpAddr>()
+            .parse::<IpAddr>()
             .map_err(|_| Status::invalid_argument("invalid peer address"))?;
 
-        // Parse direction
         let direction = match inner.direction.as_str() {
-            "import" => crate::server::PolicyDirection::Import,
-            "export" => crate::server::PolicyDirection::Export,
+            "import" => PolicyDirection::Import,
+            "export" => PolicyDirection::Export,
             _ => {
                 return Err(Status::invalid_argument(
                     "direction must be 'import' or 'export'",
@@ -1839,42 +1310,30 @@ impl BgpService for BgpGrpcService {
             .map_err(|_| Status::invalid_argument(format!("unknown SAFI {}", inner.safi)))?;
         let family = AfiSafi::new(afi, safi);
 
-        // Parse default action
         let default_action = inner
             .default_action
             .as_ref()
             .map(|action| match action.as_str() {
-                "accept" => crate::policy::PolicyResult::Accept,
-                "reject" => crate::policy::PolicyResult::Reject,
-                _ => crate::policy::PolicyResult::Reject, // Default to reject
+                "accept" => PolicyResult::Accept,
+                _ => PolicyResult::Reject,
             });
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let req = MgmtOp::SetPolicyAssignment {
-            peer_addr,
-            family,
-            direction,
-            policy_names: inner.policy_names,
-            default_action,
-            response: tx,
-        };
-
-        self.mgmt_request_tx
-            .send(req)
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(SetPolicyAssignmentResponse {
-                success: true,
-                message: "policy assignment set".to_string(),
-            })),
-            Ok(Err(e)) => Ok(Response::new(SetPolicyAssignmentResponse {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let (success, message) = reply(
+            self.server
+                .set_policy_assignment(
+                    peer_addr,
+                    family,
+                    direction,
+                    inner.policy_names,
+                    default_action,
+                )
+                .await,
+            || "policy assignment set".to_string(),
+        );
+        Ok(Response::new(SetPolicyAssignmentResponse {
+            success,
+            message,
+        }))
     }
 
     async fn set_peer_graceful_shutdown(
@@ -1882,25 +1341,14 @@ impl BgpService for BgpGrpcService {
         request: Request<SetPeerGracefulShutdownRequest>,
     ) -> Result<Response<SetPeerGracefulShutdownResponse>, Status> {
         let inner = request.into_inner();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.mgmt_request_tx
-            .send(MgmtOp::SetPeerGracefulShutdown {
-                addr: inner.address,
-                enabled: inner.enabled,
-                response: tx,
-            })
-            .await
-            .map_err(|_| Status::internal("failed to send request"))?;
-
-        match rx.await {
-            Ok(Ok(())) => Ok(Response::new(SetPeerGracefulShutdownResponse {
-                success: true,
-                message: String::new(),
-            })),
-            Ok(Err(e)) => Err(Status::not_found(e)),
-            Err(_) => Err(Status::internal("request processing failed")),
-        }
+        let addr = parse_peer_addr(&inner.address).map_err(Status::invalid_argument)?;
+        self.server
+            .set_peer_graceful_shutdown(addr, inner.enabled)
+            .await?;
+        Ok(Response::new(SetPeerGracefulShutdownResponse {
+            success: true,
+            message: String::new(),
+        }))
     }
 }
 

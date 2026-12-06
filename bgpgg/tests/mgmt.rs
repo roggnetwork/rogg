@@ -17,6 +17,7 @@
 mod utils;
 pub use utils::*;
 
+use bgpgg::bgp::msg_notification::{BgpError, CeaseSubcode};
 use bgpgg::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddLsRouteRequest,
     AddRouteRequest, AddRpkiCacheRequest, AdminState, AfiSafi as ProtoAfiSafi, BgpState,
@@ -24,9 +25,11 @@ use bgpgg::grpc::proto::{
     LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId, Origin, RemoveRouteRequest,
     RibType, Route, SessionConfig,
 };
-use conf::bgp::BgpConfig;
+use bgpgg::peer::BgpState as FsmState;
+use bgpgg::{Error as ApiError, Rib, Server};
+use conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
 use conf::language_bgp::OriginateRoute;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use tokio::net::TcpSocket;
 
 #[tokio::test]
@@ -145,6 +148,109 @@ async fn test_server_without_config_file() {
         .await
         .unwrap_err();
     assert!(err.message().contains("without a config file"));
+}
+
+#[tokio::test]
+async fn test_bgp_handle() {
+    let server1 = start_test_server(test_config(65001, 1)).await;
+    let server2 = start_test_server(test_config(65002, 2)).await;
+    let bgp = &server1.bgp;
+    let peer_ip = server2.address;
+    let peer_config = ConfPeerConfig {
+        port: server2.bgp_port,
+        ..Default::default()
+    };
+
+    bgp.add_peer(peer_ip, peer_config.clone()).await.unwrap();
+    server2.add_peer(&server1).await;
+    poll_until(
+        || async {
+            bgp.peer(peer_ip)
+                .await
+                .is_ok_and(|peer| peer.state == FsmState::Established)
+        },
+        "Timeout waiting for peer to establish",
+    )
+    .await;
+
+    let unknown: IpAddr = "192.0.2.1".parse().unwrap();
+    let errors = [
+        (
+            bgp.add_peer(peer_ip, peer_config).await.unwrap_err(),
+            ApiError::PeerExists(peer_ip),
+        ),
+        (
+            bgp.peer(unknown).await.unwrap_err(),
+            ApiError::PeerNotFound(unknown),
+        ),
+        (
+            bgp.disable_peer(unknown).await.unwrap_err(),
+            ApiError::PeerNotFound(unknown),
+        ),
+        (
+            bgp.routes(Rib::AdjIn(unknown), None).await.unwrap_err(),
+            ApiError::PeerNotFound(unknown),
+        ),
+        (
+            bgp.save_config(uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap_err(),
+            ApiError::FailedPrecondition(
+                "no active configure session (lock file missing or empty)".into(),
+            ),
+        ),
+    ];
+    for (got, want) in errors {
+        assert_eq!(got, want);
+    }
+    assert!(bgp.routes(Rib::Loc, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_start_and_shutdown() {
+    // Shut down explicitly, or by dropping the last handle. Either way peers
+    // get Cease/Administrative Shutdown.
+    for drop_handle in [false, true] {
+        let bgp = Server::start(test_config(65001, 1)).await.unwrap();
+        let mut fake = FakePeer::new("127.0.0.2:0", 65002).await;
+        let fake_ip: IpAddr = "127.0.0.2".parse().unwrap();
+        bgp.add_peer(
+            fake_ip,
+            ConfPeerConfig {
+                port: fake.port(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        fake.accept_and_handshake(65002, Ipv4Addr::new(2, 2, 2, 2), None)
+            .await;
+        poll_until(
+            || async {
+                bgp.peer(fake_ip)
+                    .await
+                    .is_ok_and(|peer| peer.state == FsmState::Established)
+            },
+            "Timeout waiting for peer to establish",
+        )
+        .await;
+
+        let other = bgp.clone();
+        if drop_handle {
+            drop(bgp);
+            drop(other);
+        } else {
+            bgp.shutdown().await.unwrap();
+            assert_eq!(other.peers().await.unwrap_err(), ApiError::Stopped);
+        }
+
+        let notification = fake.read_notification().await;
+        assert_eq!(
+            notification.error(),
+            &BgpError::Cease(CeaseSubcode::AdministrativeShutdown),
+            "drop_handle={drop_handle}"
+        );
+    }
 }
 
 #[tokio::test]

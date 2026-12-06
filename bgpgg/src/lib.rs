@@ -26,6 +26,12 @@ pub mod server;
 pub mod table;
 pub mod types;
 
+pub use server::ops_mgmt::PolicyInfoResponse;
+pub use server::{
+    AdminState, Error, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Rib, Server,
+    ServerInfo,
+};
+
 #[cfg(test)]
 pub(crate) mod test_helpers {
     use crate::bgp::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};

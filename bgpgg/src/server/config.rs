@@ -17,6 +17,7 @@
 //! Disk primitives (lock, snapshot rotation, atomic write, multi-service
 //! merge) live in `conf::fs`.
 
+use super::Error;
 use super::{parse_prefix_and_nexthop, BgpServer};
 use crate::log::error;
 use crate::metrics;
@@ -28,17 +29,13 @@ use std::sync::Arc;
 use std::time::Instant;
 use telemetry::{metric, EmfSink, JsonSink, Sink, Unit};
 
-/// Error message for save, rollback and session checks on a server that has
-/// no rogg.conf (built with `BgpServer::from_config`).
-pub(crate) const ERR_NO_CONFIG_FILE: &str = "server was started without a config file";
-
 /// Validate, apply, persist. On apply failure, returns `Err` without
 /// reverting — operator uses `RollbackConfig` to recover.
 pub(crate) async fn commit_config(
     server: &mut BgpServer,
     new_config: BgpConfig,
     bind_addr: SocketAddr,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let start = Instant::now();
     let result = apply_config(server, new_config, bind_addr).await;
     let name = if result.is_ok() {
@@ -61,17 +58,19 @@ async fn apply_config(
     server: &mut BgpServer,
     new_config: BgpConfig,
     bind_addr: SocketAddr,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     for peer in &new_config.peers {
-        peer.validate()?;
+        peer.validate().map_err(Error::InvalidArgument)?;
     }
     for entry in &new_config.originate {
-        parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop)?;
+        parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop).map_err(Error::InvalidArgument)?;
     }
-    reject_unsupported_changes(&server.config, &new_config)?;
+    reject_unsupported_changes(&server.config, &new_config).map_err(Error::InvalidArgument)?;
 
     let old_config = server.config.clone();
-    reconfigure_all(server, &old_config, &new_config, bind_addr).await?;
+    reconfigure_all(server, &old_config, &new_config, bind_addr)
+        .await
+        .map_err(Error::Internal)?;
 
     let old_sink = old_config
         .telemetry
@@ -89,7 +88,10 @@ async fn apply_config(
         let service = Service::Bgp(new_config.to_bgp_service_body());
         if let Err(e) = persist_service_config(path, service) {
             error!(error = %e, "failed to persist rogg.conf after in-memory commit");
-            return Err(format!("applied but failed to persist: {}", e));
+            return Err(Error::Internal(format!(
+                "applied but failed to persist: {}",
+                e
+            )));
         }
     }
 
@@ -100,10 +102,11 @@ async fn apply_config(
 /// Persist `server.config` to `server.config_path`. Used by the
 /// gRPC-imperative path which mutates `self.config` in place and asks the
 /// operator (or `auto-save`) to flush on demand.
-pub(crate) fn save_config(server: &BgpServer) -> Result<(), String> {
-    let path = server.config_path.as_ref().ok_or(ERR_NO_CONFIG_FILE)?;
+pub(crate) fn save_config(server: &BgpServer) -> Result<(), Error> {
+    let path = server.config_path.as_ref().ok_or(Error::NoConfigFile)?;
     let service = Service::Bgp(server.config.to_bgp_service_body());
-    persist_service_config(path, service).map_err(|e| format!("failed to persist rogg.conf: {}", e))
+    persist_service_config(path, service)
+        .map_err(|e| Error::Internal(format!("failed to persist rogg.conf: {}", e)))
 }
 
 /// Apply the new config to runtime, one subsystem at a time. First failure

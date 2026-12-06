@@ -261,7 +261,7 @@ the program wires them together. There is no central object that owns them.
 
 ```rust
 // BGP alone, no RIB.
-let bgp = rogg::bgp::Bgp::start(bgp_config).await?;
+let bgp = rogg::bgp::Server::start(bgp_config).await?;
 bgp.add_peer(peer_config).await?;
 bgp.announce(route).await?;
 
@@ -277,7 +277,7 @@ bgp.shutdown().await;
 
 // Protocols that share a RIB, wired by the program.
 let rib = rogg::rib::Rib::start(rib_config).await?;
-let bgp = rogg::bgp::Bgp::start(bgp_config).with_rib(rib.client()).await?;
+let bgp = rogg::bgp::Server::start(bgp_config).with_rib(rib.client()).await?;
 let ospf = rogg::ospf::Ospf::start(ospf_config).with_rib(rib.client()).await?;
 ```
 
@@ -298,12 +298,17 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 - `BgpServer::from_config` builds a server from a `BgpConfig` value with no
   file: commit applies in memory, save and rollback fail. `BgpServer::new`
   reads `rogg.conf` and persists to it. (Step 1, done.)
-- `run(self)` loops forever. The only way to stop it is to drop the future.
-- The control surface is `MgmtOp`: callers build oneshot channels, pass
-  addresses as `String`, get `Result<_, String>`, and some fields are proto
-  values (`rib_type: Option<i32>`).
-- There are no events. A program that reacts to peer or route changes has
-  to poll `GetPeers` / `GetRoutes`.
+- `bgpgg::Server::start(config)` (or `BgpServer::start`) binds, spawns the
+  server on the caller's runtime and returns a handle. `Server::shutdown`,
+  or dropping the last handle, sends Cease to peers and stops the tasks.
+  `bgpggd` does this on SIGTERM/SIGINT. `run()` still exists for callers
+  that drive the future.
+- `bgpgg::Server` (`server/handle.rs`, from `BgpServer::handle`) has one
+  async method per management op. `BgpGrpcService` wraps it and only
+  converts proto types. `MgmtOp` is internal. Handlers return
+  `bgpgg::Error`, and `From<Error> for Status` picks the gRPC code. (Step 2.)
+- There are no events (step 4). A program that reacts to peer or route
+  changes has to poll `peers()` / `routes()`.
 - Policy is config only. There is no Rust hook.
 - Telemetry is bound per thread (`telemetry::bound_runtime`). On a caller's
   own runtime, `metric()` is a no-op.
@@ -320,7 +325,7 @@ servers in-process the same way. The engine embeds. What's missing is an API:
          (wires parts itself)            (each wraps one part, gRPC)
           |        |        |                      |
           v        v        v                      v
-     BgpHandle OspfHandle RibHandle   <---  same handles
+   bgp::Server ospf::Server rib::Rib  <---  same handles
           |        |        |
       BGP task OSPF task  RIB task
           \________|________/
@@ -385,12 +390,12 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 ggsh / remote --gRPC--> BgpGrpcService --+
                         (convert only)   |
                                          v
-Rust program --------------------------> Bgp (handle) --MgmtOp--> server loop
+Rust program --------------------------> Server (handle) --MgmtOp--> server loop
 ```
 
 | Layer | Owns |
 |---|---|
-| `Bgp` handle | the API, typed errors, semantic checks, streams, shutdown |
+| `Server` handle | the API, typed errors, semantic checks, streams, shutdown |
 | `server/` | state and behavior, no proto imports |
 | `grpc/convert.rs` | proto <-> Rust types, `Error -> Status` |
 | `grpc/service.rs` | parse, call the handle, convert back |
@@ -405,7 +410,7 @@ Rust program --------------------------> Bgp (handle) --MgmtOp--> server loop
   string parses as an IP, a required field is set, an enum is in range. The
   handle and server check meaning: next hop family, duplicate peer, missing
   policy, `PeerConfig::validate`. Library users get the second kind too.
-- A shared `BgpApi` trait over `Bgp` and the remote `BgpClient` is possible
+- A shared `BgpApi` trait over `Server` and the remote `BgpClient` is possible
   later. Not now: async traits with streams are awkward, and nobody needs it
   yet.
 
@@ -421,14 +426,27 @@ Conveniences on top of the parts. Not needed to use them.
 
 ### Steps
 
-Each step is one PR. BGP goes first, and the shared pieces get pulled out as
-it does, so the second protocol only has to fill them in.
+All steps go in one PR, one commit per step, so each can be reviewed on its
+own. BGP goes first, and the shared pieces get pulled out as it does, so the
+second protocol only has to fill them in.
 
 1. `BgpServer` starts from a `BgpConfig` value. Optional config path. Done.
-2. `BgpHandle`, typed errors, `shutdown`. Move `BgpGrpcService` onto it.
-3. BGP events.
-4. Shared types crate. `Protocol` trait, implemented by BGP.
-5. `rogg` facade crate with `rogg::bgp`, `examples/`, user docs.
-6. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
+2. `Server` handle with `start` and `shutdown`. Move `BgpGrpcService` onto
+   it. One error type, `bgpgg::Error`, for `start` and every call. Done.
+3. Easy to use from code: `add_peer(PeerConfig)` with the address only in the
+   config, typed addresses in `BgpConfig` (`SocketAddr`, `IpAddr`),
+   `BgpConfig::new(asn, router_id)` with defaults and builder setters. An
+   example in `bgpgg/examples/` that CI builds.
+4. BGP events: `Server::subscribe()` on a broadcast channel. Peer state
+   changes, peer up/down with reason, best-path changes. Nothing is sent
+   without subscribers. A lagged subscriber resyncs with a get call. The
+   example waits for peer up instead of polling.
+5. No per-thread globals: telemetry is set per instance, so metrics work on
+   the caller's runtime. The library never installs a `tracing` subscriber.
+6. Shared types crate. `Protocol` trait, implemented by BGP.
+7. `rogg` facade crate: `rogg::bgp::{Server, Config, PeerConfig, Error,
+   Event}`, so users import one crate. A cargo feature per part. Internal
+   bgpgg modules become `pub(crate)`. The example moves here. User docs.
+8. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
    paths to it when attached.
-7. Rust policy hooks.
+9. Rust policy hooks.

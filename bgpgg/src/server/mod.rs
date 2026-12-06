@@ -13,8 +13,10 @@
 // limitations under the License.
 
 pub(crate) mod config;
+mod handle;
 pub(crate) mod metrics;
 pub use config::build_telemetry_sink;
+pub use handle::{Error, Server, ServerInfo};
 pub(crate) mod ops;
 pub(crate) mod ops_mgmt;
 pub(crate) mod prometheus;
@@ -52,7 +54,7 @@ use ops::ServerOp;
 use ops_mgmt::MgmtOp;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::io;
+use std::mem;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use std::os::unix::io::AsRawFd;
@@ -128,30 +130,6 @@ fn rpki_cache_to_transport(config: &RpkiCacheConfig) -> Result<RtrTransport, Str
     }
 }
 
-/// Errors that can occur during server initialization or operation.
-#[derive(Debug)]
-pub enum ServerError {
-    InvalidListenAddr(String),
-    BindError(io::Error),
-    IoError(io::Error),
-    ConfigParse(String),
-    InvalidConfig(String),
-}
-
-impl std::fmt::Display for ServerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ServerError::InvalidListenAddr(addr) => write!(f, "Invalid listen address: {}", addr),
-            ServerError::BindError(e) => write!(f, "Failed to bind listener: {}", e),
-            ServerError::IoError(e) => write!(f, "I/O error: {}", e),
-            ServerError::ConfigParse(msg) => write!(f, "Failed to parse rogg.conf: {}", msg),
-            ServerError::InvalidConfig(msg) => write!(f, "Invalid config: {}", msg),
-        }
-    }
-}
-
-impl std::error::Error for ServerError {}
-
 /// Administrative state of a peer, controls auto-reconnect behavior.
 /// Only reconnect when Up.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -172,6 +150,14 @@ pub enum ResetType {
     SoftOut, // Resend our routes
     Soft,    // Both
     Hard,    // Send CEASE/ADMINISTRATIVE_RESET and reconnect
+}
+
+/// Which RIB to read routes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rib {
+    Loc,
+    AdjIn(IpAddr),
+    AdjOut(IpAddr),
 }
 
 #[derive(Debug, Clone)]
@@ -547,7 +533,7 @@ pub struct BgpServer {
     local_bgp_id: u32,
     pub(crate) local_addr: IpAddr,
     pub(crate) local_port: u16,
-    pub mgmt_tx: mpsc::Sender<MgmtOp>,
+    mgmt_tx: mpsc::Sender<MgmtOp>,
     mgmt_rx: mpsc::Receiver<MgmtOp>,
     pub(crate) op_tx: mpsc::UnboundedSender<ServerOp>,
     op_rx: mpsc::UnboundedReceiver<ServerOp>,
@@ -571,12 +557,15 @@ pub struct BgpServer {
 /// How often the server emits periodic metrics.
 const METRICS_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long shutdown waits for peer tasks to send Cease and exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl BgpServer {
     /// Read and parse `rogg.conf` from `config_path`, then construct the server.
     /// Commits, saves and rollbacks persist to `config_path`.
-    pub fn new(config_path: PathBuf) -> Result<Self, ServerError> {
+    pub fn new(config_path: PathBuf) -> Result<Self, Error> {
         let config = BgpConfig::from_conf_file(&config_path)
-            .map_err(|e| ServerError::ConfigParse(e.to_string()))?;
+            .map_err(|e| Error::InvalidConfig(format!("{}: {}", config_path.display(), e)))?;
         let mut server = Self::from_config(config)?;
         server.config_path = Some(config_path);
         Ok(server)
@@ -584,22 +573,21 @@ impl BgpServer {
 
     /// Construct the server from a config value. Nothing is read from or
     /// written to disk: commit applies in memory, save and rollback fail.
-    pub fn from_config(config: BgpConfig) -> Result<Self, ServerError> {
+    pub fn from_config(config: BgpConfig) -> Result<Self, Error> {
         for peer in &config.peers {
             peer.validate()
-                .map_err(|e| ServerError::InvalidConfig(format!("peer {}: {}", peer.address, e)))?;
+                .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.address, e)))?;
         }
         let local_bgp_id = u32::from(config.router_id);
-        let sock_addr: SocketAddr = config
-            .listen_addr
-            .parse()
-            .map_err(|_| ServerError::InvalidListenAddr(config.listen_addr.clone()))?;
+        let sock_addr: SocketAddr = config.listen_addr.parse().map_err(|_| {
+            Error::InvalidConfig(format!("invalid listen address {}", config.listen_addr))
+        })?;
         let local_addr = sock_addr.ip();
 
         let (mgmt_tx, mgmt_rx) = mpsc::channel(100);
         let (op_tx, op_rx) = mpsc::unbounded_channel();
 
-        let policy_ctx = PolicyContext::from_config(&config).map_err(ServerError::InvalidConfig)?;
+        let policy_ctx = PolicyContext::from_config(&config).map_err(Error::InvalidConfig)?;
 
         let telemetry = Telemetry::new(config.router_id.to_string());
         telemetry.set_sink(build_telemetry_sink(&config));
@@ -626,6 +614,11 @@ impl BgpServer {
             telemetry,
             prometheus_listener: None,
         })
+    }
+
+    /// A handle for managing this server once it runs.
+    pub fn handle(&self) -> Server {
+        Server::new(self.mgmt_tx.clone())
     }
 
     /// Resolve policies for a peer: user-configured first, then session-type fallback.
@@ -676,13 +669,39 @@ impl BgpServer {
         }
     }
 
-    pub async fn run(mut self) -> Result<(), ServerError> {
+    /// Run the server until the future is dropped. `bgpggd` and tests use
+    /// this; library code should use `start`.
+    pub async fn run(mut self) -> Result<(), Error> {
+        let (listener, bind_addr) = self.bind().await?;
+        self.serve(listener, bind_addr).await;
+        Ok(())
+    }
+
+    /// Bind the listener, start the configured peers and services, and spawn
+    /// the server on the current tokio runtime. Returns once the listener is
+    /// bound. The server stops on `Server::shutdown` or when the last handle is
+    /// dropped.
+    pub async fn start(mut self) -> Result<Server, Error> {
+        let bgp = self.handle();
+        let (listener, bind_addr) = self.bind().await?;
+        // Swap out the server's own sender so only handles keep the
+        // management channel open.
+        let (unused_tx, _) = mpsc::channel(1);
+        drop(mem::replace(&mut self.mgmt_tx, unused_tx));
+        tokio::spawn(self.serve(listener, bind_addr));
+        Ok(bgp)
+    }
+
+    async fn bind(&mut self) -> Result<(TcpListener, SocketAddr), Error> {
         info!(listen_addr = %self.config.listen_addr, "BGP server starting");
 
         let listener = TcpListener::bind(&self.config.listen_addr)
             .await
-            .map_err(ServerError::BindError)?;
-        self.local_port = listener.local_addr().map_err(ServerError::IoError)?.port();
+            .map_err(|e| Error::Bind(self.config.listen_addr.clone(), e.kind()))?;
+        self.local_port = listener
+            .local_addr()
+            .map_err(|e| Error::Internal(format!("listener address: {}", e)))?
+            .port();
 
         // Set outgoing TTL=255 on the listener so SYN-ACKs are sent with TTL=255.
         // Remote peers that enforce GTSM by setting IP_MINTTL before connect() will
@@ -701,7 +720,10 @@ impl BgpServer {
         self.init_configured_rpki_caches();
         self.init_configured_originate_routes();
         self.init_configured_prometheus();
+        Ok((listener, bind_addr))
+    }
 
+    async fn serve(mut self, listener: TcpListener, bind_addr: SocketAddr) {
         // Periodic metrics (peer counts, uptime, RIB sizes, memory)
         let mut metrics_interval = tokio::time::interval(METRICS_INTERVAL);
         metrics_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -713,10 +735,19 @@ impl BgpServer {
                     self.accept_peer(stream).await;
                 }
 
-                // Handle management requests
-                Some(req) = self.mgmt_rx.recv() => {
-                    self.handle_mgmt_op(req, bind_addr).await;
-                }
+                // Handle management requests. All handles gone means shut down.
+                req = self.mgmt_rx.recv() => match req {
+                    Some(MgmtOp::Shutdown { response }) => {
+                        self.shutdown().await;
+                        let _ = response.send(Ok(()));
+                        return;
+                    }
+                    Some(req) => self.handle_mgmt_op(req, bind_addr).await,
+                    None => {
+                        self.shutdown().await;
+                        return;
+                    }
+                },
 
                 // Handle server operations from peers
                 Some(op) = self.op_rx.recv() => {
@@ -729,6 +760,33 @@ impl BgpServer {
                     tokio::spawn(metrics::emit_message_counter_metrics(snapshot.peers));
                 }
             }
+        }
+    }
+
+    /// Send Cease to every peer and wait for the peer tasks to exit, then
+    /// stop BMP, RTR and Prometheus tasks.
+    async fn shutdown(&mut self) {
+        info!("BGP server shutting down");
+        let peer_txs: Vec<_> = self.peers.drain().map(|(_, peer)| peer.peer_tx).collect();
+        for peer_tx in &peer_txs {
+            let _ = peer_tx.send(PeerOp::Shutdown(CeaseSubcode::AdministrativeShutdown));
+        }
+        let peers_done = async {
+            for peer_tx in &peer_txs {
+                peer_tx.closed().await;
+            }
+        };
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, peers_done)
+            .await
+            .is_err()
+        {
+            warn!("peer tasks did not stop within the shutdown timeout");
+        }
+
+        self.bmp_tasks.clear();
+        self.rpki_tx = None;
+        if let Some((_, task)) = self.prometheus_listener.take() {
+            task.abort();
         }
     }
 
@@ -1341,7 +1399,7 @@ mod tests {
             (
                 "bad listen addr",
                 bad_listen,
-                Some("Invalid listen address"),
+                Some("invalid listen address"),
             ),
             ("invalid peer", bad_peer, Some("peer 10.0.0.1")),
         ];

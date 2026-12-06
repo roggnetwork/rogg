@@ -80,13 +80,6 @@ async fn run(args: Args, server: BgpServer) -> Result<(), Box<dyn std::error::Er
     let grpc_bound = grpc_listener.local_addr()?;
 
     let runtime_dir = conf_fs::rogg_runtime_dir(args.runtime_dir.as_deref());
-    conf_fs::write_status(
-        &runtime_dir,
-        DaemonKind::Bgp,
-        &StatusFile {
-            grpc_addr: grpc_bound.to_string(),
-        },
-    )?;
 
     info!(
         bgp_addr = %server.config.listen_addr,
@@ -97,18 +90,20 @@ async fn run(args: Args, server: BgpServer) -> Result<(), Box<dyn std::error::Er
         "BGP daemon starting"
     );
 
-    let grpc_service = BgpGrpcService::new(server.mgmt_tx.clone());
+    let bgp = server.start().await?;
+    conf_fs::write_status(
+        &runtime_dir,
+        DaemonKind::Bgp,
+        &StatusFile {
+            grpc_addr: grpc_bound.to_string(),
+        },
+    )?;
+    let grpc_service = BgpGrpcService::new(bgp.clone());
 
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
     tokio::select! {
-        result = server.run() => {
-            if let Err(e) = result {
-                error!(error = %e, "BGP server error");
-            }
-        },
-
         result = tonic::transport::Server::builder()
             .add_service(BgpServiceServer::new(grpc_service))
             .serve_with_incoming(TcpListenerStream::new(grpc_listener)) => {
@@ -126,6 +121,9 @@ async fn run(args: Args, server: BgpServer) -> Result<(), Box<dyn std::error::Er
         },
     }
 
+    if let Err(e) = bgp.shutdown().await {
+        error!(error = %e, "BGP server shutdown failed");
+    }
     conf_fs::remove_status(&runtime_dir, DaemonKind::Bgp);
     Ok(())
 }
