@@ -707,8 +707,8 @@ impl BgpServer {
         self.propagate_routes(delta).await;
     }
 
-    /// Process a peer UPDATE on the server: store in adj-rib-in, validate,
-    /// apply import policy, update loc-rib, propagate, and send BMP.
+    /// Process a peer UPDATE on the server: store in adj-rib-in, enforce
+    /// max-prefix, validate, then apply the routes.
     async fn handle_peer_update(&mut self, peer_ip: IpAddr, mut routes: Vec<PendingRoute>) {
         let Some(peer) = self.peers.get_mut(&peer_ip) else {
             return;
@@ -801,8 +801,13 @@ impl BgpServer {
             warn!(%peer_ip, %family, "discarding new prefixes over the limit");
         }
 
-        // Import policy + loc-rib update (routes processed in arrival order)
-        let Some(peer) = self.peers.get_mut(&peer_ip) else {
+        self.apply_peer_routes(peer_ip, &routes).await;
+    }
+
+    /// Apply import policy to a peer's validated routes (in arrival order),
+    /// update loc-rib, propagate the changes and send BMP route monitoring.
+    async fn apply_peer_routes(&mut self, peer_ip: IpAddr, routes: &[PendingRoute]) {
+        let Some(peer) = self.peers.get(&peer_ip) else {
             return;
         };
         let import_policies = peer.import_policies.clone();
@@ -811,10 +816,11 @@ impl BgpServer {
             .map(|c| (c.asn, c.bgp_id))
             .unwrap_or((None, None));
 
+        let local_asn = self.config.asn;
         let vrp_table = &self.vrp_table;
         let delta = self
             .loc_rib
-            .apply_peer_update(peer_ip, &routes, |prefix, path| {
+            .apply_peer_update(peer_ip, routes, |prefix, path| {
                 apply_import(vrp_table, local_asn, &import_policies, prefix, path)
             });
 
@@ -824,7 +830,7 @@ impl BgpServer {
 
         // BMP route monitoring (uses validated routes, not pre-validation snapshot)
         if let (Some(asn), Some(bgp_id)) = (bmp_peer_asn, bmp_peer_bgp_id) {
-            let (bmp_announced, bmp_withdrawn) = PendingRoute::split(&routes);
+            let (bmp_announced, bmp_withdrawn) = PendingRoute::split(routes);
             self.send_bmp_route_monitoring(peer_ip, asn, bgp_id, &bmp_withdrawn, &bmp_announced);
         }
     }
