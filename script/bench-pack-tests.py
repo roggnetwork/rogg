@@ -8,6 +8,8 @@ for name in ("bgpggd", "ggsh"):
     shutil.copy2(f"{target_debug}/{name}", f"{out}/bin/{name}")
 count = 0
 for line in open(msgs):
+    if not line.startswith("{"):
+        continue
     m = json.loads(line)
     if m.get("reason") != "compiler-artifact" or not m["profile"]["test"] or not m.get("executable"):
         continue
