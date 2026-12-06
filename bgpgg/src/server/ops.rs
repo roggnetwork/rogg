@@ -600,6 +600,8 @@ impl BgpServer {
         peer.adj_rib_in.clear();
         peer.disabled_afi_safi.clear();
         peer.adj_rib_out.clear();
+        // PeerDown is sent below, not again when the peer reports the disconnect
+        peer.bmp_session = None;
 
         // Reset session state to Idle
         if peer.conn.state == BgpState::Established {
@@ -608,7 +610,7 @@ impl BgpServer {
 
         // Tell peer to send NOTIFICATION and close TCP
         if let Some(tx) = peer_tx {
-            let _ = tx.send(PeerOp::Shutdown(CeaseSubcode::MaxPrefixesReached));
+            let _ = tx.send(PeerOp::AutomaticStop(CeaseSubcode::MaxPrefixesReached));
         }
 
         // Remove routes from loc-rib and propagate withdrawals

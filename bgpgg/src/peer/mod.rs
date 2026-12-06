@@ -365,6 +365,9 @@ pub enum PeerOp {
     GetStatistics(oneshot::Sender<PeerStatistics>),
     /// Graceful shutdown - sends CEASE NOTIFICATION with given subcode and closes connection
     Shutdown(CeaseSubcode),
+    /// RFC 4271 Event 8: AutomaticStop - sends CEASE and stays down until a manual start,
+    /// keeping the task alive
+    AutomaticStop(CeaseSubcode),
     /// Hard reset - sends CEASE/ADMINISTRATIVE_RESET, closes connection, but keeps task alive
     /// Peer will auto-reconnect after idle hold timer
     HardReset,
