@@ -172,6 +172,12 @@ impl Peer {
                             let _ = self.send_notification(notif).await;
                             return true;
                         }
+                        PeerOp::AutomaticStop(subcode) => {
+                            self.try_process_event(&FsmEvent::AutomaticStop(subcode)).await;
+                            // After disconnect, so a GR restart timer is cancelled too
+                            self.set_manually_stopped();
+                            return false;
+                        }
                         PeerOp::ManualStop => {
                             info!(peer_ip = %peer_ip, "ManualStop received");
                             self.try_process_event(&FsmEvent::ManualStop).await;

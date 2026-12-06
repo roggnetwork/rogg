@@ -64,6 +64,11 @@ impl Peer {
                             return false;
                         }
                         Some(PeerOp::Shutdown(_)) => return true,
+                        Some(PeerOp::AutomaticStop(_)) => {
+                            // Session already gone: only cancel the automatic restart
+                            self.set_manually_stopped();
+                            return false;
+                        }
                         Some(PeerOp::GetStatistics(response)) => {
                             let _ = response.send(self.statistics.clone());
                         }
@@ -119,6 +124,11 @@ impl Peer {
                             return false;
                         }
                         Some(PeerOp::Shutdown(_)) => return true,
+                        Some(PeerOp::AutomaticStop(_)) => {
+                            // Session already gone: only cancel the automatic restart
+                            self.set_manually_stopped();
+                            return false;
+                        }
                         Some(PeerOp::GetStatistics(response)) => {
                             let _ = response.send(self.statistics.clone());
                         }

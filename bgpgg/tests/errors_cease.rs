@@ -124,6 +124,27 @@ async fn test_max_prefix_limit() {
                 &format!("Test case {}: timeout waiting for peer to go Idle", name),
             )
             .await;
+
+            // Back under the limit, EnablePeer brings the session up again
+            server1
+                .client
+                .remove_route(RemoveRouteRequest {
+                    key: Some(remove_route_request::Key::Prefix("10.2.0.0/24".to_string())),
+                })
+                .await
+                .expect("Failed to remove route");
+            server2
+                .client
+                .enable_peer(server1.address.to_string())
+                .await
+                .expect("Failed to enable peer");
+            poll_until(
+                || async {
+                    verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await
+                },
+                &format!("Test case {}: timeout waiting for re-establishment", name),
+            )
+            .await;
         } else {
             // Discard: peer stays connected, routes are limited
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
