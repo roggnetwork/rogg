@@ -19,6 +19,10 @@ jobs:
     - name: Install Rust
       run: rustup toolchain install
 
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/master' }}
+
     - name: Setup dependencies
       run: make setup
 
@@ -43,6 +47,10 @@ jobs:
     - name: Install Rust
       run: rustup toolchain install
 
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/master' }}
+
     - name: Setup dependencies
       run: make setup
 
@@ -60,13 +68,20 @@ jobs:
         usesh: true
         copyback: false
         mem: 8192
+        cpu: 4
         prepare: |
           ./script/setup-freebsd.sh
         run: |
+          set -e
           . "$HOME/.cargo/env"
-          # FreeBSD runs under QEMU here, so each "vCPU" is much slower than
-          # native. Parallel tests starve each other and time out -- run serially.
-          export RUST_TEST_THREADS=1
-          gmake test
-          gmake systest
-          gmake systest-ggsh
+          # FreeBSD runs in a VM here, so each vCPU is slower than native.
+          # More test threads starve each other and time out.
+          export RUST_TEST_THREADS=2
+          # Lint runs on Linux. Line tables keep panic locations but link faster.
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          cargo build --bin bgpggd --bin ggsh
+          cargo test --workspace --exclude loadtests --no-fail-fast -- --nocapture
+          # Systests run on the debug binaries to skip a release build.
+          export BGPGGD="$PWD/target/debug/bgpggd" GGSH="$PWD/target/debug/ggsh"
+          ./systests/basic.sh
+          ./systests/ggsh.sh
