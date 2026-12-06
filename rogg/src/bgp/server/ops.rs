@@ -362,6 +362,24 @@ impl BgpServer {
         }
         info!(%peer_ip, ?gr_afi_safis, "peer session ended");
 
+        // Delete routes still stale from the previous restart (RFC 4724
+        // Section 4.2). Families in the LLGR phase keep theirs (RFC 9494).
+        let llgr_families: HashSet<AfiSafi> = self
+            .peers
+            .get(&peer_ip)
+            .map(|peer_info| peer_info.llgr_timers.keys().into_iter().collect())
+            .unwrap_or_default();
+        let previously_stale: Vec<AfiSafi> = self
+            .loc_rib
+            .stale_afi_safis(peer_ip)
+            .into_iter()
+            .filter(|afi_safi| gr_afi_safis.contains(afi_safi) && !llgr_families.contains(afi_safi))
+            .collect();
+        let delta = self
+            .loc_rib
+            .remove_peer_routes_stale(peer_ip, &previously_stale);
+        self.propagate_routes(delta).await;
+
         for afi_safi in &gr_afi_safis {
             let count = self.loc_rib.mark_peer_routes_stale(peer_ip, *afi_safi);
             debug!(%peer_ip, %afi_safi, count, "marked routes as stale");

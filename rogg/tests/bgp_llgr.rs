@@ -738,47 +738,51 @@ async fn test_llgr_restart_time_zero() {
     .await;
 }
 
-/// RFC 9494 Section 4.2: LLGR timer MUST NOT be reset on consecutive restart.
+/// Peer restarts again before re-sending its routes or EoR.
+/// GR: the stale route is deleted at the second drop (RFC 4724 Section 4.2).
+/// LLGR: the LLGR timer is not reset (RFC 9494 Section 4.2).
 #[tokio::test]
-async fn test_llgr_consecutive_restart() {
-    let (server, mut fake) = setup_llgr(1, 2).await;
-    announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
+async fn test_consecutive_restart() {
+    // (phase, gr_restart_time, llgr_stale_time)
+    let cases = [("GR", 120, 0), ("LLGR", 1, 2)];
 
-    // Drop TCP -> GR (1s) -> LLGR phase (2s timer starts)
-    drop(fake.stream.take());
+    for (phase, gr_restart_time, llgr_stale_time) in cases {
+        let (server, mut fake) = setup_llgr(gr_restart_time, llgr_stale_time).await;
+        announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
+        drop(fake.stream.take());
 
-    // Wait for LLGR phase to start
-    poll_llgr_stale(&server, "10.0.0.0/24").await;
+        if llgr_stale_time > 0 {
+            poll_llgr_stale(&server, "10.0.0.0/24").await;
+            // Reconnect ~1s into LLGR. The original sweep deadline is ~3s after
+            // the first drop. A reset timer would push it past the timeout.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        poll_peer_not_established(&server, "127.0.0.2").await;
 
-    // Wait ~1s into LLGR phase, then reconnect briefly and drop again
-    tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut fake2 = FakePeer::connect(Some("127.0.0.2"), &server).await;
+        fake2.read_open().await;
+        fake2
+            .send_open_with_llgr(
+                65002,
+                Ipv4Addr::new(2, 2, 2, 2),
+                90,
+                gr_restart_time,
+                llgr_stale_time,
+            )
+            .await;
+        fake2.asn = 65002;
+        fake2.send_keepalive().await;
+        fake2.read_keepalive().await;
+        poll_peer_established(&server, "127.0.0.2").await;
+        drop(fake2.stream.take());
 
-    // Wait for peer to leave Established before reconnecting
-    poll_peer_not_established(&server, "127.0.0.2").await;
-
-    // Second connection + immediate drop (consecutive restart)
-    let mut fake2 = FakePeer::connect(Some("127.0.0.2"), &server).await;
-    fake2.read_open().await;
-    fake2
-        .send_open_with_llgr(65002, Ipv4Addr::new(2, 2, 2, 2), 90, 1, 2)
+        poll_routes_swept(
+            &server,
+            &format!("{phase}: stale route not removed after consecutive restart"),
+            Duration::from_secs(5),
+        )
         .await;
-    fake2.asn = 65002;
-    fake2.send_keepalive().await;
-    fake2.read_keepalive().await;
-
-    // Drop again without sending EoR (consecutive restart)
-    drop(fake2.stream.take());
-
-    // The LLGR timer MUST NOT be restarted. Original deadline is ~3s from first drop
-    // (1s GR + 2s LLST). If timer was reset, route would linger until ~6s+.
-    // Original deadline is ~3s (1s GR + 2s LLST). If timer was reset on
-    // reconnect, route would linger ~6s+. Timeout catches that.
-    poll_routes_swept(
-        &server,
-        "Route should be swept at original LLST deadline, not reset",
-        Duration::from_secs(5),
-    )
-    .await;
+    }
 }
 
 #[tokio::test]
