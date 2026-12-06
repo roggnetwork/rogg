@@ -71,7 +71,7 @@ async fn test_update_missing_well_known_attribute() {
         // RFC 7606: treat-as-withdraw, session stays up
         poll_peer_stats(
             &server,
-            &peer.address,
+            &peer.addr,
             ExpectedStats {
                 update_received: Some(1),
                 ..Default::default()
@@ -120,7 +120,7 @@ async fn test_update_malformed_attribute_list() {
     );
     assert_eq!(notif.data(), &[] as &[u8]);
 
-    let peer_ip = peer.address.clone();
+    let peer_ip = peer.addr.clone();
     // UpdateMessageError = code 3, MalformedAttributeList = subcode 1
     assert_metric(
         &server,
@@ -174,7 +174,7 @@ async fn test_update_attribute_flags_error_origin() {
         // RFC 7606: treat-as-withdraw, session stays up
         poll_peer_stats(
             &server,
-            &peer.address,
+            &peer.addr,
             ExpectedStats {
                 update_received: Some(1),
                 ..Default::default()
@@ -232,7 +232,7 @@ async fn test_update_attribute_flags_error_med_missing_optional_bit() {
     // RFC 7606 Section 7.4: treat-as-withdraw for MED, session stays up
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -352,7 +352,7 @@ async fn test_update_attribute_length_error_with_nlri() {
     // RFC 7606: treat-as-withdraw, session stays up
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -416,7 +416,7 @@ async fn test_update_invalid_origin_attribute() {
 
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -472,7 +472,7 @@ async fn test_update_invalid_next_hop_attribute() {
 
         poll_peer_stats(
             &server,
-            &peer.address,
+            &peer.addr,
             ExpectedStats {
                 update_received: Some(1),
                 ..Default::default()
@@ -502,7 +502,7 @@ async fn test_update_invalid_next_hop_attribute() {
 // RFC 4271 5.1.3 NEXT_HOP semantic validation tests
 
 #[tokio::test]
-async fn test_next_hop_is_local_address_rejected() {
+async fn test_next_hop_is_local_addr_rejected() {
     // Server bound to 127.0.0.1, FakePeer sends UPDATE with NEXT_HOP = 127.0.0.1
     let (server, mut peer) = setup_server_and_fake_peer().await;
 
@@ -578,7 +578,7 @@ async fn test_update_malformed_as_path() {
 
         poll_peer_stats(
             &server,
-            &peer.address,
+            &peer.addr,
             ExpectedStats {
                 update_received: Some(1),
                 ..Default::default()
@@ -751,7 +751,7 @@ async fn test_update_optional_attribute_error() {
     // MED is now treat-as-withdraw (RFC 7606 Section 7.4), so only
     // AGGREGATOR remains as a true attribute-discard case here.
     let (server, mut peer) = setup_server_and_fake_peer().await;
-    apply_import_accept_all(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     let invalid_attr = build_attr_bytes(
         attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
@@ -777,7 +777,7 @@ async fn test_update_optional_attribute_error() {
     // RFC 7606 Section 7.7: attribute-discard for AGGREGATOR, route installed
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -809,7 +809,7 @@ async fn test_update_optional_attribute_error() {
 #[tokio::test]
 async fn test_update_duplicate_attribute() {
     let (server, mut peer) = setup_server_and_fake_peer().await;
-    apply_import_accept_all(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     // Send UPDATE with two ORIGIN attributes (duplicate) - silently keep first
     let nlri = &[24, 10, 11, 12];
@@ -830,7 +830,7 @@ async fn test_update_duplicate_attribute() {
     // RFC 7606: duplicate non-MP attrs silently discarded, session stays up
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -879,7 +879,7 @@ async fn test_update_no_nlri_valid() {
     // Wait for UPDATE to be received
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -916,7 +916,7 @@ async fn test_update_multicast_nlri_ignored() {
     // Wait for UPDATE to be received
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -938,7 +938,7 @@ async fn test_update_multicast_nlri_ignored() {
 async fn test_update_ebgp_local_pref_stripped() {
     // setup_server_and_fake_peer: server=AS65001, peer=AS65002 -> eBGP
     let (server, mut peer) = setup_server_and_fake_peer().await;
-    apply_import_accept_all(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     // Send UPDATE with LOCAL_PREF=200 (should be stripped for eBGP)
     let nlri = &[24, 10, 11, 12]; // 10.11.12.0/24
@@ -1025,7 +1025,7 @@ async fn test_update_multiple_errors_strongest_wins() {
     // TreatAsWithdraw wins over AttributeDiscard -> session stays up, route withdrawn
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -1127,7 +1127,7 @@ async fn test_update_runt_attribute_header() {
         // RFC 7606 Section 4: treat-as-withdraw, session stays up
         poll_peer_stats(
             &server,
-            &peer.address,
+            &peer.addr,
             ExpectedStats {
                 update_received: Some(1),
                 ..Default::default()
@@ -1179,7 +1179,7 @@ async fn test_update_attribute_length_overrun() {
     // RFC 7606 Section 4: treat-as-withdraw, session stays up
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -1716,7 +1716,7 @@ async fn test_malformed_attribute_actions() {
             case.capabilities,
         )
         .await;
-        apply_import_accept_all(&server, &peer.address).await;
+        apply_import_accept_all(&server, &peer.addr).await;
 
         // First install the route with a valid UPDATE
         peer.send_raw(&build_raw_update(
@@ -1762,7 +1762,7 @@ async fn test_malformed_attribute_actions() {
 
         poll_peer_stats(
             &server,
-            &peer.address,
+            &peer.addr,
             ExpectedStats {
                 update_received: Some(2),
                 ..Default::default()
@@ -1836,7 +1836,7 @@ async fn test_malformed_withdrawn_routes_nlri() {
     let mut peer =
         FakePeer::connect_and_handshake(None, &server, 65002, Ipv4Addr::new(2, 2, 2, 2), None)
             .await;
-    apply_import_accept_all(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     // First install a route via valid UPDATE
     peer.send_raw(&build_raw_update(
@@ -1952,7 +1952,7 @@ async fn test_discard_only_no_nlri_no_escalation() {
     // Attribute-discard errors should NOT trigger Section 5.2 escalation
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(1),
             ..Default::default()
@@ -2031,7 +2031,7 @@ async fn setup_addpath_fake_peer() -> (TestServer, FakePeer) {
         ]),
     )
     .await;
-    poll_peer_established(&server, &fake.address).await;
+    poll_peer_established(&server, &fake.addr).await;
     (server, fake)
 }
 
@@ -2130,7 +2130,7 @@ async fn test_update_classic_nlri_keeps_next_hop_attr() {
                 prefix,
                 PathParams {
                     next_hop,
-                    peer_address: peer.address.clone(),
+                    peer_addr: peer.addr.clone(),
                     as_path: vec![as_sequence(vec![65002])],
                     origin: Some(ProtoOrigin::Igp),
                     local_pref: Some(100),
@@ -2231,7 +2231,7 @@ async fn test_update_batch_validated_per_update() {
 
     poll_peer_stats(
         &server,
-        &peer.address,
+        &peer.addr,
         ExpectedStats {
             update_received: Some(2),
             ..Default::default()
@@ -2339,7 +2339,7 @@ async fn route_prefixes(server: &TestServer) -> Vec<String> {
 #[tokio::test]
 async fn test_update_unnegotiated_afi_safi_discarded() {
     let (server, mut peer) = setup_addpath_fake_peer().await;
-    apply_import_accept_all(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     // Two unicast routes, path ID 1
     peer.send_raw(&announce(Afi::Ipv4, Safi::Unicast, "10.1.0.0/24", Some(1)))
@@ -2456,8 +2456,8 @@ async fn test_update_unnegotiated_nlri_mixed_with_mp() {
         Some(vec![build_multiprotocol_capability_ipv6_unicast()]),
     )
     .await;
-    poll_peer_established(&server, &peer.address).await;
-    apply_import_accept_all(&server, &peer.address).await;
+    poll_peer_established(&server, &peer.addr).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     peer.send_raw(&announce(Afi::Ipv6, Safi::Unicast, "2001:db8:1::/48", None))
         .await;

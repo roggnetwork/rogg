@@ -28,7 +28,7 @@ configs:
         listen-addr 0.0.0.0:179
 
         peer speaker2 {
-          address 172.20.0.20
+          addr 172.20.0.20
           remote-as 65002
         }
       }
@@ -41,7 +41,7 @@ configs:
         listen-addr 0.0.0.0:179
 
         peer speaker1 {
-          address 172.20.0.10
+          addr 172.20.0.10
           remote-as 65001
         }
       }

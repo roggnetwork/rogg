@@ -117,7 +117,7 @@ async fn test_rs_addpath_no_path_hiding() {
         &client1,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: client1.address.to_string(),
+            next_hop: client1.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -128,7 +128,7 @@ async fn test_rs_addpath_no_path_hiding() {
         &client2,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: client2.address.to_string(),
+            next_hop: client2.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -141,15 +141,15 @@ async fn test_rs_addpath_no_path_hiding() {
         vec![Route {
             paths: vec![
                 build_path(PathParams {
-                    next_hop: client1.address.to_string(),
-                    peer_address: rs.address.to_string(),
+                    next_hop: client1.addr.to_string(),
+                    peer_addr: rs.addr.to_string(),
                     as_path: vec![as_sequence(vec![65001])],
                     local_pref: Some(100),
                     ..Default::default()
                 }),
                 build_path(PathParams {
-                    next_hop: client2.address.to_string(),
-                    peer_address: rs.address.to_string(),
+                    next_hop: client2.addr.to_string(),
+                    peer_addr: rs.addr.to_string(),
                     as_path: vec![as_sequence(vec![65002])],
                     local_pref: Some(100),
                     ..Default::default()
@@ -177,9 +177,9 @@ async fn test_rs_no_add_path_no_path_hiding() {
 
     apply_export_neighbor_reject_policy(
         &rs,
-        &client3.address.to_string(),
+        &client3.addr.to_string(),
         "reject-client1",
-        &client1.address.to_string(),
+        &client1.addr.to_string(),
     )
     .await;
 
@@ -188,7 +188,7 @@ async fn test_rs_no_add_path_no_path_hiding() {
         &client1,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: client1.address.to_string(),
+            next_hop: client1.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -198,7 +198,7 @@ async fn test_rs_no_add_path_no_path_hiding() {
         &client2,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: client2.address.to_string(),
+            next_hop: client2.addr.to_string(),
             origin: Some(Origin::Incomplete),
             ..Default::default()
         })),
@@ -211,8 +211,8 @@ async fn test_rs_no_add_path_no_path_hiding() {
         expected_route(
             "10.0.0.0/24",
             PathParams {
-                next_hop: client2.address.to_string(),
-                peer_address: rs.address.to_string(),
+                next_hop: client2.addr.to_string(),
+                peer_addr: rs.addr.to_string(),
                 as_path: vec![as_sequence(vec![65002])],
                 origin: Some(Origin::Incomplete),
                 local_pref: Some(100),
@@ -238,7 +238,7 @@ async fn test_rs_rr_mutual_exclusion() {
 
     let result = server
         .client
-        .add_peer(client.address.to_string(), Some(config))
+        .add_peer(client.addr.to_string(), Some(config))
         .await;
     assert!(
         result.is_err(),
@@ -256,7 +256,7 @@ async fn test_rs_addpath_receive_rejected() {
     let result = server
         .client
         .add_peer(
-            client.address.to_string(),
+            client.addr.to_string(),
             Some(SessionConfig {
                 rs_client: Some(true),
                 add_path_receive: Some(true),
@@ -408,7 +408,7 @@ async fn test_rs_attribute_transparency() {
             &client1,
             RouteParams::Ip(Box::new(IpRouteParams {
                 prefix: "10.0.0.0/24".to_string(),
-                next_hop: client1.address.to_string(),
+                next_hop: client1.addr.to_string(),
                 ..case.route
             })),
         )
@@ -419,8 +419,8 @@ async fn test_rs_attribute_transparency() {
             expected_route(
                 "10.0.0.0/24",
                 PathParams {
-                    next_hop: client1.address.to_string(), // RS must not modify next hop
-                    peer_address: rs.address.to_string(),
+                    next_hop: client1.addr.to_string(), // RS must not modify next hop
+                    peer_addr: rs.addr.to_string(),
                     local_pref: Some(100),
                     origin: Some(Origin::Igp),
                     ..case.expected
@@ -502,7 +502,7 @@ async fn test_rs_unknown_attr_transparency() {
             PathParams {
                 as_path: vec![as_sequence(vec![65001])],
                 next_hop: "127.0.0.5".to_string(),
-                peer_address: rs.address.to_string(),
+                peer_addr: rs.addr.to_string(),
                 local_pref: Some(100),
                 origin: Some(Origin::Igp),
                 unknown_attributes: vec![
@@ -626,7 +626,7 @@ async fn test_rs_well_known_communities_block_propagation() {
                 PathParams {
                     as_path: vec![as_sequence(vec![65001])],
                     next_hop: "127.0.0.5".to_string(),
-                    peer_address: rs.address.to_string(),
+                    peer_addr: rs.addr.to_string(),
                     local_pref: Some(100),
                     origin: Some(Origin::Igp),
                     ..Default::default()

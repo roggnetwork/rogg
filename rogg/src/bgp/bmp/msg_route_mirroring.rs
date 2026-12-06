@@ -98,7 +98,7 @@ pub struct RouteMirroringMessage {
 impl RouteMirroringMessage {
     pub fn new(
         peer_distinguisher: PeerDistinguisher,
-        peer_address: IpAddr,
+        peer_addr: IpAddr,
         peer_as: u32,
         peer_bgp_id: u32,
         use_4byte_asn: bool,
@@ -108,7 +108,7 @@ impl RouteMirroringMessage {
         Self {
             peer_header: PeerHeader::new(
                 peer_distinguisher,
-                peer_address,
+                peer_addr,
                 peer_as,
                 peer_bgp_id,
                 false,

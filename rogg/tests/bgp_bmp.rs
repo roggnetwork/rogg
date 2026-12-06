@@ -35,7 +35,7 @@ use std::net::Ipv4Addr;
 #[tokio::test]
 async fn test_add_bmp_server_sends_initiation() {
     let mut bmp_server = FakeBmpServer::new().await;
-    let bmp_addr = bmp_server.address();
+    let bmp_addr = bmp_server.addr();
 
     let server = start_test_server(test_config(65001, 1)).await;
 
@@ -121,15 +121,15 @@ async fn test_add_bmp_server_with_existing_peers() {
 
     // Sort peers by address
     let mut peers = [peer1, peer2];
-    peers.sort_by_key(|p| p.address);
+    peers.sort_by_key(|p| p.addr);
 
     // Both routes in mesh
     let route_1 = IpNetwork::V4(Ipv4Net {
-        address: Ipv4Addr::new(10, 0, 0, 0),
+        addr: Ipv4Addr::new(10, 0, 0, 0),
         prefix_length: 24,
     });
     let route_2 = IpNetwork::V4(Ipv4Net {
-        address: Ipv4Addr::new(10, 0, 1, 0),
+        addr: Ipv4Addr::new(10, 0, 1, 0),
         prefix_length: 24,
     });
 
@@ -140,16 +140,16 @@ async fn test_add_bmp_server_with_existing_peers() {
     // and a RouteMonitoring for each peer's adj-rib-in (2 routes per peer = 4
     // total in the mesh). Read tolerant of collision churn under load.
     let (mut peer_ups, route_messages) = bmp_server
-        .collect_initial_dump(&[peers[0].address, peers[1].address], &[route_1, route_2])
+        .collect_initial_dump(&[peers[0].addr, peers[1].addr], &[route_1, route_2])
         .await;
-    peer_ups.sort_by_key(|p| p.peer_header.peer_address);
+    peer_ups.sort_by_key(|p| p.peer_header.peer_addr);
 
     // Verify each peer up message
     assert_bmp_peer_up_msg(
         &peer_ups[0],
         &ExpectedPeerUp {
-            local_addr: server.address,
-            peer_addr: peers[0].address,
+            local_addr: server.addr,
+            peer_addr: peers[0].addr,
             peer_as: peers[0].asn,
             peer_bgp_id: u32::from(peers[0].client.router_id),
             peer_port: None, // Port is non-deterministic with active-active peering
@@ -158,8 +158,8 @@ async fn test_add_bmp_server_with_existing_peers() {
     assert_bmp_peer_up_msg(
         &peer_ups[1],
         &ExpectedPeerUp {
-            local_addr: server.address,
-            peer_addr: peers[1].address,
+            local_addr: server.addr,
+            peer_addr: peers[1].addr,
             peer_as: peers[1].asn,
             peer_bgp_id: u32::from(peers[1].client.router_id),
             peer_port: None, // Port is non-deterministic with active-active peering
@@ -171,8 +171,8 @@ async fn test_add_bmp_server_with_existing_peers() {
     let mut route_2_count = 0;
 
     for rm in &route_messages {
-        let peer_addr = rm.peer_header().peer_address;
-        let peer = peers.iter().find(|p| p.address == peer_addr).unwrap();
+        let peer_addr = rm.peer_header().peer_addr;
+        let peer = peers.iter().find(|p| p.addr == peer_addr).unwrap();
         let nlri = rm.bgp_update().nlri_prefixes();
 
         // Each message should have exactly one route
@@ -190,7 +190,7 @@ async fn test_add_bmp_server_with_existing_peers() {
         assert_bmp_route_monitoring_msg(
             rm,
             &ExpectedRouteMonitoring {
-                peer_addr: peer.address,
+                peer_addr: peer.addr,
                 peer_as: peer.asn,
                 peer_bgp_id: u32::from(peer.client.router_id),
                 peer_flags: 0,
@@ -239,14 +239,14 @@ async fn test_peer_up_down() {
     bmp_server
         .assert_messages_skip_routes(&[
             ExpectedBmpMessage::PeerUp(ExpectedPeerUp {
-                local_addr: server1.address,
-                peer_addr: server2.address,
+                local_addr: server1.addr,
+                peer_addr: server2.addr,
                 peer_as: server2.asn,
                 peer_bgp_id: u32::from(server2.client.router_id),
                 peer_port: None, // Port is non-deterministic
             }),
             ExpectedBmpMessage::PeerDown(ExpectedPeerDown {
-                peer_addr: server2.address,
+                peer_addr: server2.addr,
                 peer_as: server2.asn,
                 peer_bgp_id: u32::from(server2.client.router_id),
                 reason: rogg::bgp::types::PeerDownReason::PeerDeConfigured,
@@ -307,12 +307,12 @@ async fn test_route_monitoring_on_updates() {
     // Should receive 2 RouteMonitoring messages (one per UPDATE from peer)
     bmp_server
         .assert_route_monitoring(&ExpectedRouteMonitoring {
-            peer_addr: server2.address,
+            peer_addr: server2.addr,
             peer_as: server2.asn,
             peer_bgp_id: u32::from(server2.client.router_id),
             peer_flags: 0,
             nlri: vec![IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 0, 0),
+                addr: Ipv4Addr::new(10, 0, 0, 0),
                 prefix_length: 24,
             })],
             withdrawn: vec![],
@@ -321,12 +321,12 @@ async fn test_route_monitoring_on_updates() {
 
     bmp_server
         .assert_route_monitoring(&ExpectedRouteMonitoring {
-            peer_addr: server2.address,
+            peer_addr: server2.addr,
             peer_as: server2.asn,
             peer_bgp_id: u32::from(server2.client.router_id),
             peer_flags: 0,
             nlri: vec![IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 1, 0),
+                addr: Ipv4Addr::new(10, 0, 1, 0),
                 prefix_length: 24,
             })],
             withdrawn: vec![],
@@ -384,13 +384,13 @@ async fn test_route_monitoring_on_updates() {
     // Should receive RouteMonitoring for withdrawal
     bmp_server
         .assert_route_monitoring(&ExpectedRouteMonitoring {
-            peer_addr: server2.address,
+            peer_addr: server2.addr,
             peer_as: server2.asn,
             peer_bgp_id: u32::from(server2.client.router_id),
             peer_flags: 0,
             nlri: vec![],
             withdrawn: vec![IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 0, 0),
+                addr: Ipv4Addr::new(10, 0, 0, 0),
                 prefix_length: 24,
             })],
         })
@@ -399,12 +399,12 @@ async fn test_route_monitoring_on_updates() {
     // Should receive RouteMonitoring for new announcement
     bmp_server
         .assert_route_monitoring(&ExpectedRouteMonitoring {
-            peer_addr: server2.address,
+            peer_addr: server2.addr,
             peer_as: server2.asn,
             peer_bgp_id: u32::from(server2.client.router_id),
             peer_flags: 0,
             nlri: vec![IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 2, 0),
+                addr: Ipv4Addr::new(10, 0, 2, 0),
                 prefix_length: 24,
             })],
             withdrawn: vec![],
@@ -422,7 +422,7 @@ async fn test_bmp_termination_on_remove() {
     // Remove the BMP server destination
     server
         .client
-        .remove_bmp_server(bmp_server.address())
+        .remove_bmp_server(bmp_server.addr())
         .await
         .unwrap();
 
@@ -443,7 +443,7 @@ async fn test_bmp_statistics() {
     // Add BMP server with statistics enabled (1 second interval)
     server1
         .client
-        .add_bmp_server(bmp_server.address(), Some(1))
+        .add_bmp_server(bmp_server.addr(), Some(1))
         .await
         .unwrap();
 
@@ -473,14 +473,14 @@ async fn test_bmp_statistics() {
     bmp_server
         .assert_messages_skip_routes(&[
             ExpectedBmpMessage::PeerUp(ExpectedPeerUp {
-                local_addr: server1.address,
-                peer_addr: server2.address,
+                local_addr: server1.addr,
+                peer_addr: server2.addr,
                 peer_as: server2.asn,
                 peer_bgp_id: u32::from(server2.client.router_id),
                 peer_port: None,
             }),
             ExpectedBmpMessage::Statistics(ExpectedStatistics {
-                peer_addr: server2.address,
+                peer_addr: server2.addr,
                 peer_as: server2.asn,
                 peer_bgp_id: u32::from(server2.client.router_id),
                 stats: vec![(StatType::RoutesInAdjRibIn as u16, 0)],
@@ -525,7 +525,7 @@ async fn test_bmp_statistics() {
 
     bmp_server
         .wait_for_statistics(&ExpectedStatistics {
-            peer_addr: server2.address,
+            peer_addr: server2.addr,
             peer_as: server2.asn,
             peer_bgp_id: u32::from(server2.client.router_id),
             stats: vec![(StatType::RoutesInAdjRibIn as u16, 2)],
@@ -536,12 +536,12 @@ async fn test_bmp_statistics() {
 #[tokio::test]
 async fn test_configured_bmp_server() {
     let mut bmp_server = FakeBmpServer::new().await;
-    let bmp_addr = bmp_server.address();
+    let bmp_addr = bmp_server.addr();
 
     // Create config with BMP server configured
     let mut config = test_config(65001, 1);
     config.bmp_servers.push(BmpConfig {
-        address: bmp_addr.to_string(),
+        addr: bmp_addr.to_string(),
         statistics_timeout: None,
     });
 

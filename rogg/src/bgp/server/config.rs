@@ -25,7 +25,6 @@ use crate::conf::bgp::{BgpConfig, TelemetrySink};
 use crate::conf::fs::persist_service_config;
 use crate::conf::language::Service;
 use crate::telemetry::{EmfSink, JsonSink, Sink, Unit};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,10 +33,9 @@ use std::time::Instant;
 pub(crate) async fn commit_config(
     server: &mut BgpServer,
     new_config: BgpConfig,
-    bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let start = Instant::now();
-    let result = apply_config(server, new_config, bind_addr).await;
+    let result = apply_config(server, new_config).await;
     let name = if result.is_ok() {
         metrics::CONFIG_RELOAD_SUCCESS_COUNT
     } else {
@@ -54,11 +52,7 @@ pub(crate) async fn commit_config(
     result
 }
 
-async fn apply_config(
-    server: &mut BgpServer,
-    new_config: BgpConfig,
-    bind_addr: SocketAddr,
-) -> Result<(), Error> {
+async fn apply_config(server: &mut BgpServer, new_config: BgpConfig) -> Result<(), Error> {
     for peer in &new_config.peers {
         peer.validate().map_err(Error::InvalidArgument)?;
     }
@@ -68,7 +62,7 @@ async fn apply_config(
     reject_unsupported_changes(&server.config, &new_config).map_err(Error::InvalidArgument)?;
 
     let old_config = server.config.clone();
-    reconfigure_all(server, &old_config, &new_config, bind_addr)
+    reconfigure_all(server, &old_config, &new_config)
         .await
         .map_err(Error::Internal)?;
 
@@ -116,9 +110,8 @@ async fn reconfigure_all(
     server: &mut BgpServer,
     old: &BgpConfig,
     new: &BgpConfig,
-    bind_addr: SocketAddr,
 ) -> Result<(), String> {
-    server.reconfigure_peers(new, bind_addr).await;
+    server.reconfigure_peers(new).await;
     server.reconfigure_originate_routes(old, new).await;
     server.reconfigure_bmp_servers(old, new).await?;
     server.reconfigure_rpki_caches(old, new).await?;

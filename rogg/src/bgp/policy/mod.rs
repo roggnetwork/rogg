@@ -208,7 +208,7 @@ pub(crate) mod test_helpers {
 
     pub fn test_prefix() -> IpNetwork {
         IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         })
     }

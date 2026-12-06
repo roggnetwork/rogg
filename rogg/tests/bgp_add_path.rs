@@ -69,7 +69,7 @@ async fn send_and_validate_addpath_routes(
     server4: &TestServer,
     server5: &TestServer,
 ) {
-    let server3_addr = server3.address.to_string();
+    let server3_addr = server3.addr.to_string();
     for (server, next_hop) in [(server1, "192.168.1.1"), (server2, "192.168.2.1")] {
         announce_route(
             server,
@@ -89,16 +89,16 @@ async fn send_and_validate_addpath_routes(
             paths: vec![
                 build_path(PathParams {
                     as_path: vec![as_sequence(vec![65001])],
-                    next_hop: server1.address.to_string(),
-                    peer_address: server1.address.to_string(),
+                    next_hop: server1.addr.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
                 }),
                 build_path(PathParams {
                     as_path: vec![as_sequence(vec![65002])],
-                    next_hop: server2.address.to_string(),
-                    peer_address: server2.address.to_string(),
+                    next_hop: server2.addr.to_string(),
+                    peer_addr: server2.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -130,7 +130,7 @@ fn expected_routes(peer_addr: &str, as_paths: Vec<Vec<u32>>) -> Vec<Route> {
                 build_path(PathParams {
                     as_path: vec![as_sequence(as_path)],
                     next_hop: peer_addr.to_string(),
-                    peer_address: peer_addr.to_string(),
+                    peer_addr: peer_addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -154,7 +154,7 @@ async fn test_addpath_multiple_paths() {
 #[tokio::test]
 async fn test_addpath_withdraw() {
     let (server1, server2, server3, server4, server5) = setup_addpath_topology(65003, 65004).await;
-    let server3_addr = server3.address.to_string();
+    let server3_addr = server3.addr.to_string();
 
     send_and_validate_addpath_routes(&server1, &server2, &server3, &server4, &server5).await;
 
@@ -178,7 +178,7 @@ async fn test_addpath_withdraw() {
 #[tokio::test]
 async fn test_addpath_peer_disconnect() {
     let (server1, server2, server3, server4, server5) = setup_addpath_topology(65003, 65004).await;
-    let server3_addr = server3.address.to_string();
+    let server3_addr = server3.addr.to_string();
 
     send_and_validate_addpath_routes(&server1, &server2, &server3, &server4, &server5).await;
 
@@ -345,7 +345,7 @@ fn addpath_nlri(path_id: u32, prefix_bytes: &[u8]) -> Vec<u8> {
 #[tokio::test]
 async fn test_addpath_rr_no_reflect_to_originator() {
     let (rr, client1, client2) = setup_rr_addpath_topology().await;
-    let client1_addr = client1.address.to_string();
+    let client1_addr = client1.addr.to_string();
 
     for (server, next_hop) in [(&client1, "192.168.1.1"), (&client2, "192.168.2.1")] {
         announce_route(
@@ -365,7 +365,7 @@ async fn test_addpath_rr_no_reflect_to_originator() {
             rr.client
                 .list_routes(ListRoutesRequest {
                     rib_type: Some(RibType::AdjOut as i32),
-                    peer_address: Some(client1_addr.clone()),
+                    peer_addr: Some(client1_addr.clone()),
                     ..Default::default()
                 })
                 .await
@@ -430,7 +430,7 @@ async fn test_addpath_per_path_withdrawal() {
     let ibgp_path = |next_hop: &str| {
         build_path(PathParams {
             next_hop: next_hop.to_string(),
-            peer_address: fake_addr.clone(),
+            peer_addr: fake_addr.clone(),
             origin: Some(Origin::Igp),
             local_pref: Some(100),
             ..Default::default()
@@ -581,7 +581,7 @@ async fn test_originator_id_rejection_preserves_other_paths() {
 #[tokio::test]
 async fn test_addpath_soft_reset_withdraws_stale_paths() {
     let (server1, server2, server3, server4, _server5) = setup_addpath_topology(65003, 65004).await;
-    let server4_addr = server4.address.to_string();
+    let server4_addr = server4.addr.to_string();
 
     send_and_validate_addpath_routes(&server1, &server2, &server3, &server4, &_server5).await;
 
@@ -621,7 +621,7 @@ async fn test_addpath_soft_reset_withdraws_stale_paths() {
                 .client
                 .list_routes(ListRoutesRequest {
                     rib_type: Some(RibType::AdjOut as i32),
-                    peer_address: Some(server4_addr.clone()),
+                    peer_addr: Some(server4_addr.clone()),
                     ..Default::default()
                 })
                 .await
@@ -649,7 +649,7 @@ async fn test_addpath_graceful_restart_stale_sweep() {
     let ibgp_path = |next_hop: &str| {
         build_path(PathParams {
             next_hop: next_hop.to_string(),
-            peer_address: "127.0.0.2".to_string(),
+            peer_addr: "127.0.0.2".to_string(),
             origin: Some(Origin::Igp),
             local_pref: Some(100),
             ..Default::default()
@@ -910,8 +910,8 @@ async fn test_addpath_ibgp() {
 
     // S4 (iBGP ADD-PATH): both paths, next_hop preserved from eBGP learn (S1/S2 addresses),
     // no AS prepend on S3->S4 iBGP hop
-    let server1_addr = server1.address.to_string();
-    let server2_addr = server2.address.to_string();
+    let server1_addr = server1.addr.to_string();
+    let server2_addr = server2.addr.to_string();
     poll_rib_addpath(&[(
         &server4,
         vec![Route {
@@ -919,7 +919,7 @@ async fn test_addpath_ibgp() {
                 build_path(PathParams {
                     as_path: vec![as_sequence(vec![65001])],
                     next_hop: server1_addr.clone(),
-                    peer_address: _server3.address.to_string(),
+                    peer_addr: _server3.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -927,7 +927,7 @@ async fn test_addpath_ibgp() {
                 build_path(PathParams {
                     as_path: vec![as_sequence(vec![65002])],
                     next_hop: server2_addr.clone(),
-                    peer_address: _server3.address.to_string(),
+                    peer_addr: _server3.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()

@@ -915,7 +915,7 @@ async fn test_failed_reconnect_drops_gr_stale_routes() {
         .client
         .list_routes(ListRoutesRequest {
             rib_type: Some(RibType::AdjIn as i32),
-            peer_address: Some("127.0.0.2".to_string()),
+            peer_addr: Some("127.0.0.2".to_string()),
             ..Default::default()
         })
         .await

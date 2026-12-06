@@ -50,7 +50,7 @@ use crate::net::apply_tcp_md5;
 use crate::net::remove_tcp_md5;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::set_ttl_max;
-use crate::net::{bind_addr_from_ip, resolve_interface_index, IpNetwork};
+use crate::net::{create_tcp_listener, resolve_interface_index, IpNetwork};
 use crate::telemetry::Telemetry;
 use ops::ServerOp;
 use ops_mgmt::MgmtOp;
@@ -164,7 +164,7 @@ pub enum Table {
 #[derive(Debug, Clone)]
 pub struct GetPeersResponse {
     pub name: String,
-    pub address: String,
+    pub addr: String,
     pub asn: Option<u32>,
     pub state: BgpState,
     pub admin_state: AdminState,
@@ -175,7 +175,7 @@ pub struct GetPeersResponse {
 #[derive(Debug, Clone)]
 pub struct GetPeerResponse {
     pub name: String,
-    pub address: String,
+    pub addr: String,
     pub asn: Option<u32>,
     pub state: BgpState,
     pub admin_state: AdminState,
@@ -208,7 +208,7 @@ pub enum BmpOp {
         peer_ip: IpAddr,
         peer_as: u32,
         peer_bgp_id: u32,
-        local_address: IpAddr,
+        local_addr: IpAddr,
         local_port: u16,
         remote_port: u16,
         sent_open: OpenMessage,
@@ -256,7 +256,7 @@ impl BmpTaskInfo {
 pub struct ConnectionInfo {
     pub sent_open: OpenMessage,
     pub received_open: OpenMessage,
-    pub local_address: IpAddr,
+    pub local_addr: IpAddr,
     pub local_port: u16,
     pub remote_port: u16,
     /// Our addresses for NEXT_HOP, one per family. The family the session
@@ -587,7 +587,7 @@ impl BgpServer {
         for peer in &mut config.peers {
             peer.fill_name();
             peer.validate()
-                .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.address, e)))?;
+                .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.addr, e)))?;
         }
         let local_bgp_id = u32::from(config.router_id);
         let sock_addr: SocketAddr = config.listen_addr.parse().map_err(|_| {
@@ -706,8 +706,8 @@ impl BgpServer {
     /// Run the server until the future is dropped. `rogg-bgpd` and tests use
     /// this; library code should use `start`.
     pub async fn run(mut self) -> Result<(), Error> {
-        let (listener, bind_addr) = self.bind().await?;
-        self.serve(listener, bind_addr).await;
+        let listener = self.bind().await?;
+        self.serve(listener).await;
         Ok(())
     }
 
@@ -717,20 +717,19 @@ impl BgpServer {
     /// dropped.
     pub async fn start(mut self) -> Result<Server, Error> {
         let bgp = self.handle();
-        let (listener, bind_addr) = self.bind().await?;
+        let listener = self.bind().await?;
         // Swap out the server's own sender so only handles keep the
         // management channel open.
         let (unused_tx, _) = mpsc::channel(1);
         drop(mem::replace(&mut self.mgmt_tx, unused_tx));
-        tokio::spawn(self.serve(listener, bind_addr));
+        tokio::spawn(self.serve(listener));
         Ok(bgp)
     }
 
-    async fn bind(&mut self) -> Result<(TcpListener, SocketAddr), Error> {
+    async fn bind(&mut self) -> Result<TcpListener, Error> {
         info!(listen_addr = %self.config.listen_addr, "BGP server starting");
 
-        let listener = TcpListener::bind(&self.config.listen_addr)
-            .await
+        let listener = create_tcp_listener(SocketAddr::new(self.local_addr, self.local_port))
             .map_err(|e| Error::Bind(self.config.listen_addr.clone(), e.kind()))?;
         self.local_port = listener
             .local_addr()
@@ -748,16 +747,15 @@ impl BgpServer {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         self.setup_listener_tcp_md5(&listener);
 
-        let bind_addr = bind_addr_from_ip(self.local_addr);
-        self.init_configured_peers(bind_addr);
+        self.init_configured_peers();
         self.init_configured_bmp_servers();
         self.init_configured_rpki_caches();
         self.init_configured_originate_routes();
         self.init_configured_prometheus();
-        Ok((listener, bind_addr))
+        Ok(listener)
     }
 
-    async fn serve(mut self, listener: TcpListener, bind_addr: SocketAddr) {
+    async fn serve(mut self, listener: TcpListener) {
         // Periodic metrics (peer counts, uptime, RIB sizes, memory)
         let mut metrics_interval = tokio::time::interval(METRICS_INTERVAL);
         metrics_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -776,7 +774,7 @@ impl BgpServer {
                         let _ = response.send(Ok(()));
                         return;
                     }
-                    Some(req) => self.handle_mgmt_op(req, bind_addr).await,
+                    Some(req) => self.handle_mgmt_op(req).await,
                     None => {
                         self.shutdown().await;
                         return;
@@ -830,11 +828,11 @@ impl BgpServer {
     /// Initialize configured peers from `self.config.peers` and spawn their
     /// tasks. Per-peer config stays in `self.config.peers` for the lifetime
     /// of the server; `PeerInfo` only carries runtime state.
-    fn init_configured_peers(&mut self, bind_addr: SocketAddr) {
+    fn init_configured_peers(&mut self) {
         let peer_specs: Vec<PeerConfig> = self.config.peers.clone();
         for peer_cfg in peer_specs {
             let Ok(peer_addr) = peer_cfg.socket_addr() else {
-                error!(addr = %peer_cfg.address, "invalid peer address in config");
+                error!(addr = %peer_cfg.addr, "invalid peer address in config");
                 continue;
             };
             let peer_ip = peer_addr.ip();
@@ -842,7 +840,7 @@ impl BgpServer {
             let admin_down = peer_cfg.admin_down;
             let allow_auto_start = peer_cfg.allow_automatic_start();
 
-            let peer_tx = self.spawn_peer(peer_addr, peer_cfg, bind_addr);
+            let peer_tx = self.spawn_peer(peer_addr, peer_cfg);
             self.peers
                 .insert(peer_ip, PeerInfo::new(admin_down, peer_tx.clone()));
 
@@ -861,7 +859,7 @@ impl BgpServer {
     /// Diff `self.config.peers` (the running peer set) vs `new.peers` and
     /// apply: spawn added, drop removed, restart modified. Called by
     /// `commit_config` BEFORE `self.config` is replaced with `new`.
-    pub(crate) async fn reconfigure_peers(&mut self, new: &BgpConfig, bind_addr: SocketAddr) {
+    pub(crate) async fn reconfigure_peers(&mut self, new: &BgpConfig) {
         let old_ips: Vec<IpAddr> = self
             .config
             .peers
@@ -881,11 +879,11 @@ impl BgpServer {
                 continue;
             };
             match self.config.find_peer(ip) {
-                None => self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr),
+                None => self.spawn_and_start_peer(ip, new_cfg.clone()),
                 Some(old_cfg) if !old_cfg.same_session(new_cfg) => {
                     info!(%ip, "peer config changed -- restarting session");
                     self.shutdown_and_remove_peer(ip).await;
-                    self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr);
+                    self.spawn_and_start_peer(ip, new_cfg.clone());
                 }
                 Some(_) => {}
             }
@@ -894,8 +892,8 @@ impl BgpServer {
 
     fn init_configured_bmp_servers(&mut self) {
         for bmp_cfg in &self.config.bmp_servers.clone() {
-            let Ok(addr) = bmp_cfg.address.parse::<SocketAddr>() else {
-                error!(addr = %bmp_cfg.address, "invalid BMP server address in config");
+            let Ok(addr) = bmp_cfg.addr.parse::<SocketAddr>() else {
+                error!(addr = %bmp_cfg.addr, "invalid BMP server address in config");
                 continue;
             };
 
@@ -918,15 +916,15 @@ impl BgpServer {
         let mut new_by_addr: HashMap<SocketAddr, &BmpConfig> = HashMap::new();
         for cfg in &new.bmp_servers {
             let addr = cfg
-                .address
+                .addr
                 .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid BMP server address '{}': {}", cfg.address, e))?;
+                .map_err(|e| format!("invalid BMP server address '{}': {}", cfg.addr, e))?;
             new_by_addr.insert(addr, cfg);
         }
         let old_by_addr: HashMap<SocketAddr, &BmpConfig> = old
             .bmp_servers
             .iter()
-            .filter_map(|c| c.address.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
             .collect();
 
         for addr in old_by_addr.keys() {
@@ -989,16 +987,16 @@ impl BgpServer {
         let mut new_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = HashMap::new();
         for cfg in &new.rpki_caches {
             let addr = cfg
-                .address
+                .addr
                 .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cfg.address, e))?;
+                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cfg.addr, e))?;
             rpki_cache_to_transport(cfg)?;
             new_by_addr.insert(addr, cfg);
         }
         let old_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = old
             .rpki_caches
             .iter()
-            .filter_map(|c| c.address.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
             .collect();
 
         if new_by_addr.is_empty() && old_by_addr.is_empty() {
@@ -1026,16 +1024,16 @@ impl BgpServer {
     /// `handle_add_rpki_cache`.
     pub(crate) fn spawn_single_rpki_cache(&mut self, cfg: &RpkiCacheConfig) -> Result<(), String> {
         let addr: SocketAddr = cfg
-            .address
+            .addr
             .parse()
-            .map_err(|e| format!("invalid RPKI cache address '{}': {}", cfg.address, e))?;
+            .map_err(|e| format!("invalid RPKI cache address '{}': {}", cfg.addr, e))?;
         let transport = rpki_cache_to_transport(cfg)?;
         let rpki_tx = match &self.rpki_tx {
             Some(tx) => tx.clone(),
             None => self.spawn_rtr_manager(),
         };
         let cache_config = RtrCacheConfig {
-            address: addr,
+            addr,
             preference: cfg.preference,
             transport,
             retry_interval: cfg.retry_interval,
@@ -1070,8 +1068,8 @@ impl BgpServer {
         let rpki_tx = self.spawn_rtr_manager();
 
         for rpki_cfg in &self.config.rpki_caches.clone() {
-            let Ok(addr) = rpki_cfg.address.parse::<SocketAddr>() else {
-                error!(addr = %rpki_cfg.address, "invalid RPKI cache address in config");
+            let Ok(addr) = rpki_cfg.addr.parse::<SocketAddr>() else {
+                error!(addr = %rpki_cfg.addr, "invalid RPKI cache address in config");
                 continue;
             };
 
@@ -1084,7 +1082,7 @@ impl BgpServer {
             };
 
             let cache_config = RtrCacheConfig {
-                address: addr,
+                addr,
                 preference: rpki_cfg.preference,
                 transport,
                 retry_interval: rpki_cfg.retry_interval,
@@ -1206,7 +1204,6 @@ impl BgpServer {
         &self,
         addr: SocketAddr,
         config: PeerConfig,
-        bind_addr: SocketAddr,
     ) -> mpsc::UnboundedSender<PeerOp> {
         let (peer_tx, peer_rx) = mpsc::unbounded_channel();
 
@@ -1215,7 +1212,6 @@ impl BgpServer {
             asn: self.config.asn,
             bgp_id: Ipv4Addr::from(self.local_bgp_id.to_be_bytes()),
             hold_time: self.config.hold_time_secs,
-            addr: bind_addr,
             cluster_id: self.config.cluster_id(),
             llgr,
         };
@@ -1238,15 +1234,10 @@ impl BgpServer {
 
     /// Spawn a peer task and start it. Honors `config.admin_down`: the task is
     /// spawned but no Start op is sent.
-    pub(crate) fn spawn_and_start_peer(
-        &mut self,
-        peer_ip: IpAddr,
-        config: PeerConfig,
-        bind_addr: SocketAddr,
-    ) {
+    pub(crate) fn spawn_and_start_peer(&mut self, peer_ip: IpAddr, config: PeerConfig) {
         let peer_addr = SocketAddr::new(peer_ip, config.port);
 
-        let peer_tx = self.spawn_peer(peer_addr, config.clone(), bind_addr);
+        let peer_tx = self.spawn_peer(peer_addr, config.clone());
 
         self.peers
             .insert(peer_ip, PeerInfo::new(config.admin_down, peer_tx.clone()));
@@ -1315,6 +1306,15 @@ impl BgpServer {
         let Ok(remote) = stream.peer_addr() else {
             error!("failed to get peer address");
             return;
+        };
+        // A [::] listener reports IPv4 peers as v4-mapped. Keep other IPv6
+        // addresses whole: link-local peers need the scope ID.
+        let remote = match remote {
+            SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+                Some(v4) => SocketAddr::new(IpAddr::V4(v4), v6.port()),
+                None => remote,
+            },
+            SocketAddr::V4(_) => remote,
         };
         let peer_ip = remote.ip();
 
@@ -1443,7 +1443,7 @@ mod tests {
 
         let mut bad_peer = valid.clone();
         bad_peer.peers.push(PeerConfig {
-            address: "10.0.0.1".to_string(),
+            addr: "10.0.0.1".to_string(),
             rr_client: true,
             rs_client: true,
             ..Default::default()
@@ -1600,7 +1600,7 @@ mod tests {
         let mut config = BgpConfig::new(65000, Ipv4Addr::new(1, 1, 1, 1))
             .with_listen_addr("127.0.0.1:0".parse().unwrap());
         config.peers.push(PeerConfig {
-            address: peer_ip.to_string(),
+            addr: peer_ip.to_string(),
             ..Default::default()
         });
         let mut server = BgpServer::from_config(config).unwrap();

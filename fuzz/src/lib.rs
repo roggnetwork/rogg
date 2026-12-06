@@ -127,10 +127,10 @@ impl Prefix {
     pub fn from_rogg(nlri: &Nlri) -> Self {
         match nlri.prefix {
             IpNetwork::V4(net) => {
-                Prefix::new(1, net.prefix_length, &net.address.octets(), nlri.path_id)
+                Prefix::new(1, net.prefix_length, &net.addr.octets(), nlri.path_id)
             }
             IpNetwork::V6(net) => {
-                Prefix::new(2, net.prefix_length, &net.address.octets(), nlri.path_id)
+                Prefix::new(2, net.prefix_length, &net.addr.octets(), nlri.path_id)
             }
         }
     }

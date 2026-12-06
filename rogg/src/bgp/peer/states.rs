@@ -405,7 +405,6 @@ pub(super) mod tests {
     use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, UpdateMessageError};
     use crate::conf::bgp::PeerConfig;
     use std::collections::HashSet;
-    use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::AsyncReadExt;
@@ -434,12 +433,10 @@ pub(super) mod tests {
         let (_peer_tx, peer_rx) = mpsc::unbounded_channel();
 
         // Create peer directly for testing
-        let local_ip = crate::net::ipv4(127, 0, 0, 1);
         let local_config = LocalConfig {
             asn: 65000,
             bgp_id: std::net::Ipv4Addr::new(1, 1, 1, 1),
             hold_time: 180,
-            addr: SocketAddr::new(local_ip, 0),
             cluster_id: std::net::Ipv4Addr::new(1, 1, 1, 1),
             llgr: None,
         };

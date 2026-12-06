@@ -56,7 +56,7 @@ pub enum ServerOp {
     /// Connection info sent when peer establishes
     PeerConnectionInfo {
         peer_ip: IpAddr,
-        local_address: IpAddr,
+        local_addr: IpAddr,
         local_port: u16,
         remote_port: u16,
         sent_open: OpenMessage,
@@ -165,7 +165,7 @@ impl BgpServer {
             }
             ServerOp::PeerConnectionInfo {
                 peer_ip,
-                local_address,
+                local_addr,
                 local_port,
                 remote_port,
                 sent_open,
@@ -174,7 +174,7 @@ impl BgpServer {
             } => {
                 self.handle_peer_connection_info(
                     peer_ip,
-                    local_address,
+                    local_addr,
                     local_port,
                     remote_port,
                     sent_open,
@@ -326,7 +326,7 @@ impl BgpServer {
     fn handle_peer_connection_info(
         &mut self,
         peer_ip: IpAddr,
-        local_address: IpAddr,
+        local_addr: IpAddr,
         local_port: u16,
         remote_port: u16,
         sent_open: OpenMessage,
@@ -338,7 +338,7 @@ impl BgpServer {
             .find_peer(peer_ip)
             .and_then(|cfg| cfg.interface.as_ref())
             .and_then(|iface| get_interface_link_local(iface).ok());
-        let (local_ipv4, local_ipv6) = match local_address {
+        let (local_ipv4, local_ipv6) = match local_addr {
             IpAddr::V4(local) => (Some(local), interface_ipv6_for_ipv4(local)),
             IpAddr::V6(local) => (interface_ipv4_for_ipv6(local), Some(local)),
         };
@@ -348,7 +348,7 @@ impl BgpServer {
             peer.conn.conn_info = Some(super::ConnectionInfo {
                 sent_open,
                 received_open,
-                local_address,
+                local_addr,
                 local_port,
                 remote_port,
                 local_ipv4,
@@ -481,7 +481,7 @@ impl BgpServer {
                 peer_ip,
                 peer_as: identity.peer_as,
                 peer_bgp_id: identity.peer_bgp_id,
-                local_address: conn_info.local_address,
+                local_addr: conn_info.local_addr,
                 local_port: conn_info.local_port,
                 remote_port: conn_info.remote_port,
                 sent_open: conn_info.sent_open,
@@ -836,7 +836,7 @@ impl BgpServer {
             .as_ref()
             .map(|c| c.multiprotocol.clone())
             .unwrap_or_default();
-        let local_address = conn.conn_info.as_ref().map(|ci| ci.local_address);
+        let local_addr = conn.conn_info.as_ref().map(|ci| ci.local_addr);
         let bmp_peer = (conn.asn, conn.bgp_id);
 
         // AFI/SAFI validation (RFC 4760 Section 7)
@@ -863,7 +863,7 @@ impl BgpServer {
         // adj-rib-in nor count toward max-prefix
         withdraw_invalid_routes(&mut routes, |path| {
             (is_ebgp && peer_cfg.enforce_first_as && !check_first_as(path, peer_asn, peer_ip))
-                || is_next_hop_local(path, local_address)
+                || is_next_hop_local(path, local_addr)
                 || has_as_path_loop(path, local_asn)
                 || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
         });
@@ -1044,8 +1044,8 @@ fn scrub_ebgp_pending_routes(routes: &mut [PendingRoute]) {
 }
 
 /// RFC 4271 5.1.3a: NEXT_HOP must not be local address.
-fn is_next_hop_local(path: &Path, local_address: Option<IpAddr>) -> bool {
-    let Some(local_ip) = local_address else {
+fn is_next_hop_local(path: &Path, local_addr: Option<IpAddr>) -> bool {
+    let Some(local_ip) = local_addr else {
         return false;
     };
     match (&path.attrs.next_hop, local_ip) {

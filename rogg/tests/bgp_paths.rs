@@ -77,26 +77,25 @@ async fn test_origin_preservation() {
         .await;
     }
 
-    // Helper to build expected routes with different AS_PATH, next_hop, and peer_address
-    let build_expected_routes =
-        |as_path: Vec<AsPathSegment>, next_hop: &str, peer_address: String| {
-            test_routes
-                .iter()
-                .map(|(prefix, _, origin)| {
-                    expected_route(
-                        prefix,
-                        PathParams {
-                            as_path: as_path.clone(),
-                            next_hop: next_hop.to_string(),
-                            peer_address: peer_address.clone(),
-                            origin: Some(*origin),
-                            local_pref: Some(100),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect()
-        };
+    // Helper to build expected routes with different AS_PATH, next_hop, and peer_addr
+    let build_expected_routes = |as_path: Vec<AsPathSegment>, next_hop: &str, peer_addr: String| {
+        test_routes
+            .iter()
+            .map(|(prefix, _, origin)| {
+                expected_route(
+                    prefix,
+                    PathParams {
+                        as_path: as_path.clone(),
+                        next_hop: next_hop.to_string(),
+                        peer_addr: peer_addr.clone(),
+                        origin: Some(*origin),
+                        local_pref: Some(100),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect()
+    };
 
     // Verify ORIGIN is preserved at each hop
     // eBGP rewrites NEXT_HOP to local address of the sending speaker
@@ -105,16 +104,16 @@ async fn test_origin_preservation() {
             server2,
             build_expected_routes(
                 vec![as_sequence(vec![65001])],
-                &server1.address.to_string(),
-                server1.address.to_string(),
+                &server1.addr.to_string(),
+                server1.addr.to_string(),
             ),
         ),
         (
             server3,
             build_expected_routes(
                 vec![as_sequence(vec![65002, 65001])],
-                &server2.address.to_string(),
-                server2.address.to_string(),
+                &server2.addr.to_string(),
+                server2.addr.to_string(),
             ),
         ),
     ])
@@ -165,8 +164,8 @@ async fn test_as_path_prepending_ebgp_vs_ibgp() {
                 "10.0.0.0/24",
                 PathParams {
                     as_path: vec![as_sequence(vec![65001])], // iBGP: S2 did NOT modify AS_PATH
-                    next_hop: server1.address.to_string(),   // iBGP: NEXT_HOP preserved from S2
-                    peer_address: server2.address.to_string(),
+                    next_hop: server1.addr.to_string(),      // iBGP: NEXT_HOP preserved from S2
+                    peer_addr: server2.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -221,7 +220,7 @@ async fn test_originating_speaker_as_path() {
                 PathParams {
                     as_path: vec![],                     // iBGP: originating speaker sends empty AS_PATH
                     next_hop: "192.168.1.1".to_string(), // iBGP: NEXT_HOP preserved (explicit value, not 0.0.0.0)
-                    peer_address: server1.address.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -361,8 +360,8 @@ async fn test_next_hop_locally_originated_to_ibgp() {
             "10.0.0.0/24",
             PathParams {
                 as_path: vec![], // iBGP: empty AS_PATH for locally-originated route
-                next_hop: server1.address.to_string(), // NEXT_HOP should be set to S1's local address
-                peer_address: server1.address.to_string(),
+                next_hop: server1.addr.to_string(), // NEXT_HOP should be set to S1's local address
+                peer_addr: server1.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 ..Default::default()
@@ -409,7 +408,7 @@ async fn test_next_hop_rewrite_to_ebgp() {
                 PathParams {
                     as_path: vec![],                       // iBGP: empty AS_PATH
                     next_hop: "192.168.1.100".to_string(), // iBGP: NEXT_HOP preserved
-                    peer_address: server1.address.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -475,8 +474,8 @@ async fn test_local_pref_send_to_ibgp() {
                 "10.0.0.0/24",
                 PathParams {
                     as_path: vec![as_sequence(vec![65000])], // iBGP preserves AS_PATH
-                    next_hop: server1.address.to_string(),   // iBGP preserves NEXT_HOP
-                    peer_address: server2.address.to_string(),
+                    next_hop: server1.addr.to_string(),      // iBGP preserves NEXT_HOP
+                    peer_addr: server2.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100), // LOCAL_PREF preserved from S2's UPDATE (proves it was included)
                     ..Default::default()
@@ -526,7 +525,7 @@ async fn test_local_pref_not_sent_to_ebgp() {
             PathParams {
                 as_path: vec![],                     // iBGP: empty AS_PATH
                 next_hop: "192.168.1.1".to_string(), // iBGP: NEXT_HOP preserved
-                peer_address: server1.address.to_string(),
+                peer_addr: server1.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(200), // LOCAL_PREF=200 preserved via iBGP
                 ..Default::default()
@@ -597,8 +596,8 @@ async fn test_med_propagation_over_ibgp() {
                 "10.0.0.0/24",
                 PathParams {
                     as_path: vec![as_sequence(vec![65000])], // iBGP preserves AS_PATH
-                    next_hop: server1.address.to_string(),   // iBGP preserves NEXT_HOP
-                    peer_address: server2.address.to_string(),
+                    next_hop: server1.addr.to_string(),      // iBGP preserves NEXT_HOP
+                    peer_addr: server2.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100), // LOCAL_PREF preserved from S2
                     med: Some(50),         // MED=50 propagated over iBGP (proves propagation)
@@ -723,8 +722,8 @@ async fn test_med_not_propagated_via_ibgp_to_other_as() {
             "10.0.0.0/24",
             PathParams {
                 as_path: vec![as_sequence(vec![65000])],
-                next_hop: server1.address.to_string(),
-                peer_address: server2.address.to_string(),
+                next_hop: server1.addr.to_string(),
+                peer_addr: server2.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 med: Some(50), // Preserved via iBGP
@@ -799,8 +798,8 @@ async fn test_atomic_aggregate_propagation() {
             "10.0.0.0/24",
             PathParams {
                 as_path: vec![as_sequence(vec![65001])], // iBGP: AS_PATH preserved
-                next_hop: server1.address.to_string(),   // iBGP: NEXT_HOP preserved
-                peer_address: server2.address.to_string(),
+                next_hop: server1.addr.to_string(),      // iBGP: NEXT_HOP preserved
+                peer_addr: server2.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),  // LOCAL_PREF preserved from S2
                 atomic_aggregate: true, // ATOMIC_AGGREGATE=true (propagated from S1 -> S2 -> S3)
@@ -876,7 +875,7 @@ async fn test_unknown_optional_attribute_propagation() {
                     PathParams {
                         as_path: vec![as_sequence(vec![65001])],
                         next_hop: "10.0.0.1".to_string(),
-                        peer_address: server2.address.to_string(),
+                        peer_addr: server2.addr.to_string(),
                         origin: Some(Origin::Igp),
                         local_pref: Some(100),
                         unknown_attributes: expected_unknown_attrs.clone(),
@@ -1237,7 +1236,7 @@ async fn test_well_known_communities() {
                 ExpectPathId::Present,
             ) && server1
                 .client
-                .get_peer(server2.address.to_string())
+                .get_peer(server2.addr.to_string())
                 .await
                 .ok()
                 .and_then(|(_, stats)| stats)
@@ -1305,7 +1304,7 @@ async fn test_extended_communities_filtering() {
         let expected_next_hop = if asn1 == asn2 {
             announced_next_hop.clone()
         } else {
-            server1.address.to_string()
+            server1.addr.to_string()
         };
 
         announce_route(
@@ -1326,7 +1325,7 @@ async fn test_extended_communities_filtering() {
                 PathParams {
                     as_path: expected_as_path,
                     next_hop: expected_next_hop,
-                    peer_address: server1.address.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     local_pref: Some(100),
                     extended_communities: expected_communities,
                     ..Default::default()
@@ -1413,8 +1412,8 @@ async fn test_asn_route_propagation() {
             })),
             PathParams {
                 as_path: vec![as_sequence(vec![asns[0]])],
-                next_hop: s1.address.to_string(),
-                peer_address: s1.address.to_string(),
+                next_hop: s1.addr.to_string(),
+                peer_addr: s1.addr.to_string(),
                 local_pref: Some(100),
                 origin: Some(rogg::bgp::grpc::proto::Origin::Igp),
                 ..Default::default()
@@ -1981,8 +1980,8 @@ async fn test_best_path_selection() {
     }
 
     // Verify s3 selected the expected winner for each case
-    let s1_addr = server1.address.to_string();
-    let s2_addr = server2.address.to_string();
+    let s1_addr = server1.addr.to_string();
+    let s2_addr = server2.addr.to_string();
     for case in &cases {
         let expected_peer = if case.s1_wins { &s1_addr } else { &s2_addr };
         poll_until(
@@ -2000,7 +1999,7 @@ async fn test_best_path_selection() {
                 let Some(best) = route.paths.first() else {
                     return false;
                 };
-                best.peer_address == *expected_peer
+                best.peer_addr == *expected_peer
             },
             &format!(
                 "Timeout: {} - expected winner peer {}",
@@ -2048,8 +2047,8 @@ async fn test_large_community_set_over_255_bytes_readvertises() {
             "10.0.0.0/24",
             PathParams {
                 as_path: vec![as_sequence(vec![65002, 65001])],
-                next_hop: server2.address.to_string(),
-                peer_address: server2.address.to_string(),
+                next_hop: server2.addr.to_string(),
+                peer_addr: server2.addr.to_string(),
                 local_pref: Some(100),
                 large_communities: expected_large_comms,
                 ..Default::default()
