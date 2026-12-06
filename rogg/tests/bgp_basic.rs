@@ -505,10 +505,10 @@ async fn test_ipv6_route_exchange() {
 }
 
 #[tokio::test]
-async fn test_ipv6_nexthop_rewrite() {
+async fn test_ipv6_route_over_ipv4_session_keeps_next_hop() {
     let server1 = start_test_server(bgp_config(
         65001,
-        "[::ffff:127.0.0.1]:0",
+        "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
         90,
     ))
@@ -516,7 +516,7 @@ async fn test_ipv6_nexthop_rewrite() {
 
     let server2 = start_test_server(bgp_config(
         65002,
-        "[::ffff:127.0.0.2]:0",
+        "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
         90,
     ))
@@ -540,7 +540,11 @@ async fn test_ipv6_nexthop_rewrite() {
             next_hop: "2001:db8::1".to_string(),
             ..Default::default()
         })),
-        PathParams::from_peer(&server2),
+        // IPv6 route over an IPv4 session keeps its explicit next hop (RFC 2545).
+        PathParams {
+            next_hop: "2001:db8::1".to_string(),
+            ..PathParams::from_peer(&server2)
+        },
     )
     .await;
 
@@ -784,6 +788,98 @@ async fn test_adj_rib_out_no_stale_on_best_change() {
         1,
         "adj-rib-out should have 1 path, not stale entries"
     );
+}
+
+/// MP_REACH_NLRI for IPv6 Unicast with a 16-byte next hop.
+fn attr_mp_reach_ipv6(next_hop: Ipv6Addr, nlri: &[u8]) -> Vec<u8> {
+    let mut value = Vec::new();
+    value.extend_from_slice(&2u16.to_be_bytes()); // AFI = IPv6
+    value.push(1); // SAFI = Unicast
+    value.push(16); // Next hop length
+    value.extend_from_slice(&next_hop.octets());
+    value.push(0); // Reserved
+    value.extend_from_slice(nlri);
+    build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_REACH_NLRI,
+        value.len() as u8,
+        &value,
+    )
+}
+
+/// On an IPv6 socket, the OS reports the server's address on an IPv4 session as
+/// ::ffff:127.0.0.1. The server must treat it as 127.0.0.1: IPv4 routes get
+/// 127.0.0.1 as next hop, IPv6 routes keep their own next hop.
+#[tokio::test]
+async fn test_ebgp_next_hop_with_v4_mapped_local_address() {
+    let ipv6_next_hop: Ipv6Addr = "2001:db8::1".parse().unwrap();
+    // (attrs after ORIGIN and AS_PATH, IPv4 NLRI, expected next hop at the other peer)
+    let cases = [
+        (
+            attr_next_hop(Ipv4Addr::new(192, 168, 1, 1)),
+            vec![24, 10, 0, 0],
+            NextHopAddr::Ipv4(Ipv4Addr::new(127, 0, 0, 1)),
+        ),
+        (
+            attr_mp_reach_ipv6(ipv6_next_hop, &[32, 0x20, 0x01, 0x0d, 0xb8]),
+            vec![],
+            NextHopAddr::Ipv6(ipv6_next_hop),
+        ),
+    ];
+
+    for (next_hop_attr, nlri, expected) in cases {
+        let mut config = test_config(65001, 1);
+        config.listen_addr = "[::ffff:127.0.0.1]:0".to_string();
+        let server = start_test_server(config).await;
+
+        for addr in ["::ffff:127.0.0.2", "::ffff:127.0.0.3"] {
+            server
+                .client
+                .add_peer(
+                    addr.to_string(),
+                    Some(SessionConfig {
+                        afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+            apply_permit_all(&server, addr).await;
+        }
+
+        let mut fakes = Vec::new();
+        for (local_ip, asn, router_id) in [("127.0.0.2", 65002, 2), ("127.0.0.3", 65003, 3)] {
+            fakes.push(
+                FakePeer::connect_and_handshake(
+                    Some(local_ip),
+                    &server,
+                    asn,
+                    Ipv4Addr::new(router_id, router_id, router_id, router_id),
+                    Some(vec![
+                        build_multiprotocol_capability_ipv4_unicast(),
+                        build_multiprotocol_capability_ipv6_unicast(),
+                        build_capability_4byte_asn(asn),
+                    ]),
+                )
+                .await,
+            );
+        }
+
+        let update = build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_4byte(vec![65002]),
+                &next_hop_attr,
+            ],
+            &nlri,
+            None,
+        );
+        fakes[0].send_raw(&update).await;
+
+        let received = fakes[1].read_update().await;
+        assert_eq!(received.next_hop(), Some(expected));
+    }
 }
 
 /// Test next-hop-self: B rewrites NEXT_HOP to its own address before advertising
