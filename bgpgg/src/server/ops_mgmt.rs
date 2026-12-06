@@ -14,8 +14,8 @@
 
 use super::config::{commit_config, save_config};
 use super::{
-    AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse, GetPeersResponse, PeerInfo,
-    PolicyDirection, ResetType,
+    bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
+    GetPeersResponse, PeerInfo, PolicyDirection, ResetType,
 };
 use crate::bgp::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::multiprotocol::{Afi, AfiSafi, Safi};
@@ -1819,7 +1819,6 @@ pub(super) fn send_initial_bmp_state(
     task_tx: &mpsc::UnboundedSender<Arc<BmpOp>>,
     established_peers: Vec<(IpAddr, &PeerInfo)>,
 ) {
-    use crate::bgp::msg::MessageFormat;
     use crate::peer::outgoing::batch_announcements;
     use crate::rib::RoutePath;
 
@@ -1852,12 +1851,7 @@ pub(super) fn send_initial_bmp_state(
         };
         if let (Some(asn), Some(bgp_id)) = (conn.asn, conn.bgp_id) {
             let routes = peer_info.adj_rib_in.get_routes(None);
-            let format = MessageFormat {
-                use_4byte_asn: peer_info.supports_4byte_asn(),
-                add_path: peer_info.add_path_receive_mask(),
-                is_ebgp: false,
-                enhanced_rr: false,
-            };
+            let format = bmp_route_format(Some(peer_info));
 
             // Build BMP Route Monitoring messages for this peer's routes.
             let announcements: Vec<RoutePath> = routes

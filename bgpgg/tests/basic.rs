@@ -15,15 +15,17 @@
 mod utils;
 pub use utils::*;
 
-use bgpgg::bgp::msg::{AddPathMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
+use bgpgg::bgp::msg::{AfiSafiMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
+use bgpgg::bgp::msg_notification::BgpError;
 use bgpgg::bgp::msg_update::{PathAttrValue, UpdateMessage};
 use bgpgg::bgp::msg_update_types::{attr_flags, attr_type_code, NextHopAddr, Nlri};
+use bgpgg::bgp::multiprotocol::{Afi, AfiSafi, Safi};
 use bgpgg::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddRouteRequest, BgpState,
     ListRoutesRequest, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
 };
 use bgpgg::net::IpNetwork;
-use conf::bgp::BgpConfig;
+use conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
 use conf::language_bgp::OriginateRoute;
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -945,6 +947,134 @@ async fn test_next_hop_self_cross_family() {
     .await;
 }
 
+/// MP_REACH_NLRI for IPv4 Unicast with a 16-byte IPv6 next hop (RFC 8950).
+fn attr_mp_reach_ipv4_with_ipv6_next_hop(next_hop: Ipv6Addr, nlri: &[u8]) -> Vec<u8> {
+    let mut value = Vec::new();
+    value.extend_from_slice(&1u16.to_be_bytes()); // AFI = IPv4
+    value.push(1); // SAFI = Unicast
+    value.push(16); // Next hop length
+    value.extend_from_slice(&next_hop.octets());
+    value.push(0); // Reserved
+    value.extend_from_slice(nlri);
+    build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_REACH_NLRI,
+        value.len() as u8,
+        &value,
+    )
+}
+
+/// RFC 8950: with Extended Next Hop Encoding negotiated over an IPv6 eBGP
+/// session, IPv4 routes are sent and received with IPv6 next hops in
+/// MP_REACH_NLRI. Without it, IPv4 routes keep their IPv4 next hop and an IPv6
+/// next hop for IPv4 NLRI is an error.
+#[tokio::test]
+async fn test_extended_next_hop() {
+    // (server enables extended-next-hop, fake peer advertises it)
+    let cases = [(true, true), (true, false), (false, true)];
+
+    for (server_enhe, peer_enhe) in cases {
+        let negotiated = server_enhe && peer_enhe;
+        let mut config = BgpConfig::new(65001, "[::1]:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        config
+            .insert_peer(ConfPeerConfig {
+                address: "::1".to_string(),
+                passive_mode: true,
+                extended_next_hop: server_enhe,
+                ..Default::default()
+            })
+            .unwrap();
+        let server = start_test_server(config).await;
+        apply_permit_all(&server, "::1").await;
+
+        let mut caps = vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_capability_4byte_asn(65002),
+        ];
+        if peer_enhe {
+            // Capability 5: AFI 1, SAFI 1, next hop AFI 2
+            caps.push(vec![5, 6, 0, 1, 0, 1, 0, 2]);
+        }
+        let mut peer = FakePeer::connect_and_handshake(
+            Some("::1"),
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            Some(caps),
+        )
+        .await;
+        if negotiated {
+            peer.extended_next_hop =
+                AfiSafiMask::NONE.with(&AfiSafi::new(Afi::Ipv4, Safi::Unicast));
+        }
+
+        // Send: eBGP rewrites the next hop to our session address. It is IPv6,
+        // so without the capability the IPv4 next hop is kept.
+        announce_route(
+            &server,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: "10.1.0.0/24".to_string(),
+                next_hop: "192.168.1.1".to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+        let update = peer.read_update().await;
+        let (expected_next_hop, in_mp_reach) = if negotiated {
+            (NextHopAddr::Ipv6(Ipv6Addr::LOCALHOST), true)
+        } else {
+            (NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)), false)
+        };
+        assert_eq!(update.next_hop(), Some(expected_next_hop));
+        assert_eq!(update.nlri_prefixes(), vec!["10.1.0.0/24".parse().unwrap()]);
+        let has_mp_reach = update
+            .path_attributes()
+            .iter()
+            .any(|attr| matches!(attr.value, PathAttrValue::MpReachNlri(_)));
+        assert_eq!(has_mp_reach, in_mp_reach);
+
+        // Receive: IPv4 route with an IPv6 next hop.
+        let next_hop: Ipv6Addr = "2001:db8::9".parse().unwrap();
+        let update = build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_4byte(vec![65002]),
+                &attr_mp_reach_ipv4_with_ipv6_next_hop(next_hop, &[24, 10, 2, 0]),
+            ],
+            &[],
+            None,
+        );
+        peer.send_raw(&update).await;
+
+        if negotiated {
+            poll_route_exists(
+                &server,
+                expected_route(
+                    "10.2.0.0/24",
+                    PathParams {
+                        next_hop: next_hop.to_string(),
+                        peer_address: "::1".to_string(),
+                        as_path: vec![as_sequence(vec![65002])],
+                        origin: Some(Origin::Igp),
+                        local_pref: Some(100),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await;
+        } else {
+            // RFC 7606 Section 7.11: malformed MP_REACH_NLRI resets the session
+            let notif = peer.read_notification().await;
+            assert!(
+                matches!(notif.error(), BgpError::UpdateMessageError(_)),
+                "got {:?}",
+                notif.error()
+            );
+        }
+    }
+}
+
 // ---- GTSM TTL security (RFC 5082) ----
 
 // Happy path: both peers set ttl_min=255. Over loopback, TTL is not decremented,
@@ -1379,9 +1509,10 @@ async fn test_large_update_is_split() {
     let prefixes: Vec<_> = ipv4.chain(ipv6).collect();
     let format = MessageFormat {
         use_4byte_asn: true,
-        add_path: AddPathMask::NONE,
+        add_path: AfiSafiMask::NONE,
         is_ebgp: true,
         enhanced_rr: false,
+        extended_next_hop: AfiSafiMask::NONE,
     };
     for is_v4 in [true, false] {
         let nlri: Vec<Nlri> = prefixes

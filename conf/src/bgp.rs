@@ -487,6 +487,10 @@ pub struct PeerConfig {
     /// RFC 8097: Attach RPKI Origin Validation State extended community on export
     #[serde(default)]
     pub send_rpki_community: bool,
+    /// RFC 8950: advertise the Extended Next Hop Encoding capability for IPv4
+    /// Unicast, to send and receive IPv4 routes with IPv6 next hops.
+    #[serde(default)]
+    pub extended_next_hop: bool,
     /// Additional AFI/SAFIs beyond default IPv4/IPv6 unicast (e.g. BGP-LS).
     /// Each entry can optionally override peer-level settings for that family.
     #[serde(default)]
@@ -691,6 +695,7 @@ impl Default for PeerConfig {
             interface: None,
             llgr: None,
             send_rpki_community: false,
+            extended_next_hop: false,
             afi_safis: Vec::new(),
             admin_down: false,
         }
@@ -1581,6 +1586,9 @@ fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
     if peer.send_rpki_community {
         out.push(Setting::SendRpkiCommunity(true));
     }
+    if peer.extended_next_hop {
+        out.push(Setting::ExtendedNextHop(true));
+    }
     if peer.admin_down {
         out.push(Setting::AdminDown(true));
     }
@@ -1718,6 +1726,7 @@ fn peer_config_from_block(peer: &PeerBlock) -> PeerConfig {
             }
             Setting::EnforceFirstAs(val) => config.enforce_first_as = *val,
             Setting::SendRpkiCommunity(val) => config.send_rpki_community = *val,
+            Setting::ExtendedNextHop(val) => config.extended_next_hop = *val,
             Setting::AdminDown(val) => config.admin_down = *val,
             _ => {}
         }
@@ -2492,6 +2501,7 @@ service bgp {
                 min_route_advertisement_interval_secs: Some(15),
                 enforce_first_as: false,
                 send_rpki_community: true,
+                extended_next_hop: true,
                 ..Default::default()
             })
             .unwrap();
@@ -2525,6 +2535,7 @@ service bgp {
         );
         assert_eq!(parsed.enforce_first_as, original.enforce_first_as);
         assert_eq!(parsed.send_rpki_community, original.send_rpki_community);
+        assert_eq!(parsed.extended_next_hop, original.extended_next_hop);
     }
 
     #[test]

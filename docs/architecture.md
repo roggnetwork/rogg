@@ -45,7 +45,13 @@ changes faster than this document.
 - `SessionType` (`Ebgp` / `Ibgp`) is set after OPEN by comparing ASNs. It
   changes attribute handling (LOCAL_PREF, NEXT_HOP, AS_PATH prepend).
 - `PeerCapabilities` holds what was negotiated in OPEN: multiprotocol, route
-  refresh (and enhanced), 4-byte ASN, graceful restart, ADD-PATH, LLGR.
+  refresh (and enhanced), 4-byte ASN, graceful restart, ADD-PATH, LLGR,
+  extended next hop (RFC 8950).
+- Export NEXT_HOP (`build_export_next_hop` in `peer/outgoing.rs`): eBGP and
+  next-hop-self use the session's local address, iBGP and route server
+  clients keep the path's next hop. A next hop that doesn't fit the route's
+  family is not sent: an IPv4 route takes an IPv6 next hop only if the peer
+  negotiated extended next hop, and then goes in MP_REACH_NLRI.
 
 ### Message flow
 
@@ -146,7 +152,8 @@ Resolution:
   changed path. This includes the peer that caused the change; split horizon
   is applied per path on export.
 - ADD-PATH is negotiated in OPEN (capability 69). When it is on, each NLRI
-  has a 4-byte path ID (`AddPathMask`).
+  has a 4-byte path ID. `MessageFormat.add_path` holds the families
+  that use it.
 - Config: `add-path-send all` in a peer's `family` block. `add-path-receive`
   is only settable over gRPC (`AddPeer` / `UpdatePeer`).
 

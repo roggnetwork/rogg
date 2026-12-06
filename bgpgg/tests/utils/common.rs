@@ -30,7 +30,7 @@ pub fn init_test_logging() {
 use std::collections::{HashMap, HashSet};
 
 use bgpgg::bgp::msg::{
-    read_bgp_message, read_bgp_message_bytes, AddPathMask, BgpMessage, Message, MessageFormat,
+    read_bgp_message, read_bgp_message_bytes, AfiSafiMask, BgpMessage, Message, MessageFormat,
     MessageType, BGP_MARKER, PRE_OPEN_FORMAT,
 };
 use bgpgg::bgp::msg_keepalive::KeepaliveMessage;
@@ -56,7 +56,7 @@ use bgpgg::server::BgpServer;
 use conf::bgp::BgpConfig;
 use conf::testutil::TempDir;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
@@ -1993,6 +1993,18 @@ pub async fn verify_server_info(
     assert_eq!(info.num_paths, expected_num_routes, "num_paths mismatch");
 }
 
+/// Server address to connect to and local address to bind. The local address
+/// defaults to the unspecified address of the server's family.
+fn fake_peer_addrs(local_ip: Option<&str>, peer: &TestServer) -> (SocketAddr, SocketAddr) {
+    let peer_addr = SocketAddr::new(peer.address, peer.bgp_port);
+    let local_ip = match local_ip {
+        Some(ip) => ip.parse().unwrap(),
+        None if peer_addr.is_ipv6() => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    };
+    (peer_addr, SocketAddr::new(local_ip, 0))
+}
+
 /// Fake BGP peer for testing error handling
 ///
 /// This allows sending raw/malformed BGP messages to test error handling.
@@ -2005,22 +2017,23 @@ pub struct FakePeer {
     /// Whether this peer advertised 4-byte ASN capability
     pub supports_4byte_asn: bool,
     /// ADD-PATH mask for parsing incoming UPDATEs from the remote peer.
-    pub add_path: AddPathMask,
+    pub add_path: AfiSafiMask,
+    /// Extended next hop (RFC 8950): IPv4 families whose incoming routes may
+    /// carry an IPv6 next hop.
+    pub extended_next_hop: AfiSafiMask,
 }
 
 impl FakePeer {
     /// Connect TCP only. Use local_ip to bind to specific address.
     pub async fn connect(local_ip: Option<&str>, peer: &TestServer) -> Self {
-        use std::net::SocketAddr;
         use tokio::net::TcpSocket;
 
-        let local_ip = local_ip.unwrap_or("0.0.0.0");
-        let local_addr: SocketAddr = format!("{}:0", local_ip).parse().unwrap();
-        let peer_addr: SocketAddr = format!("{}:{}", peer.address, peer.bgp_port)
-            .parse()
-            .unwrap();
-
-        let socket = TcpSocket::new_v4().unwrap();
+        let (peer_addr, local_addr) = fake_peer_addrs(local_ip, peer);
+        let socket = if local_addr.is_ipv6() {
+            TcpSocket::new_v6().unwrap()
+        } else {
+            TcpSocket::new_v4().unwrap()
+        };
         socket.set_reuseaddr(true).unwrap();
         socket.bind(local_addr).unwrap();
         let stream = socket.connect(peer_addr).await.unwrap();
@@ -2032,7 +2045,8 @@ impl FakePeer {
             asn: 0,
             listener: None,
             supports_4byte_asn: false,
-            add_path: AddPathMask::NONE,
+            add_path: AfiSafiMask::NONE,
+            extended_next_hop: AfiSafiMask::NONE,
         }
     }
 
@@ -2045,16 +2059,14 @@ impl FakePeer {
         peer: &TestServer,
         min_ttl: u8,
     ) -> Self {
-        use std::net::SocketAddr;
         use tokio::net::TcpSocket;
 
-        let local_ip = local_ip.unwrap_or("0.0.0.0");
-        let local_addr: SocketAddr = format!("{}:0", local_ip).parse().unwrap();
-        let peer_addr: SocketAddr = format!("{}:{}", peer.address, peer.bgp_port)
-            .parse()
-            .unwrap();
-
-        let socket = TcpSocket::new_v4().unwrap();
+        let (peer_addr, local_addr) = fake_peer_addrs(local_ip, peer);
+        let socket = if local_addr.is_ipv6() {
+            TcpSocket::new_v6().unwrap()
+        } else {
+            TcpSocket::new_v4().unwrap()
+        };
         socket.set_reuseaddr(true).unwrap();
         socket.bind(local_addr).unwrap();
 
@@ -2070,7 +2082,8 @@ impl FakePeer {
             asn: 0,
             listener: None,
             supports_4byte_asn: false,
-            add_path: AddPathMask::NONE,
+            add_path: AfiSafiMask::NONE,
+            extended_next_hop: AfiSafiMask::NONE,
         }
     }
 
@@ -2110,7 +2123,8 @@ impl FakePeer {
             asn: local_asn,
             listener: Some(listener),
             supports_4byte_asn: false,
-            add_path: AddPathMask::NONE,
+            add_path: AfiSafiMask::NONE,
+            extended_next_hop: AfiSafiMask::NONE,
         }
     }
 
@@ -2127,9 +2141,9 @@ impl FakePeer {
     }
 
     /// Scan raw capabilities for ADD-PATH (code 69) entries where we advertised
-    /// receive (mode bit 0). Returns an AddPathMask for those AFI/SAFIs.
-    fn parse_addpath_receive(caps: &[Vec<u8>]) -> AddPathMask {
-        let mut mask = AddPathMask::NONE;
+    /// receive (mode bit 0). Returns an AfiSafiMask for those AFI/SAFIs.
+    fn parse_addpath_receive(caps: &[Vec<u8>]) -> AfiSafiMask {
+        let mut mask = AfiSafiMask::NONE;
         for cap in caps {
             if cap.len() >= 6 && cap[0] == 69 {
                 let data = &cap[2..];
@@ -2156,6 +2170,7 @@ impl FakePeer {
             add_path: self.add_path,
             is_ebgp: false,
             enhanced_rr: false,
+            extended_next_hop: self.extended_next_hop,
         }
     }
 
@@ -2636,6 +2651,7 @@ impl FakePeer {
             listener: None,
             supports_4byte_asn: self.supports_4byte_asn,
             add_path: self.add_path,
+            extended_next_hop: self.extended_next_hop,
         }
     }
 }

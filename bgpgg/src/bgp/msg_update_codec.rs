@@ -204,12 +204,21 @@ fn validate_mp_next_hop_len(
     afi: &Afi,
     safi: &Safi,
     next_hop_len: usize,
+    format: MessageFormat,
 ) -> Result<(), ParserError> {
     // Validate next hop length based on AFI/SAFI.
     // IPv4=4, IPv6=16 or 32 (global or global+link-local per RFC 2545).
+    // IPv4 families may also use an IPv6 next hop if negotiated (RFC 8950 Section 3).
     // BGP-LS uses IPv4 or IPv6 next hop based on session type (RFC 9552 Section 5.5).
     // BGP-LS-VPN (SAFI 72) prepends an 8-byte all-zero RD to the next hop.
     let valid = match (afi, safi) {
+        (Afi::Ipv4, _)
+            if format
+                .extended_next_hop
+                .contains(&AfiSafi::new(*afi, *safi)) =>
+        {
+            next_hop_len == 4 || next_hop_len == 16 || next_hop_len == 32
+        }
         (Afi::Ipv4, Safi::Unicast | Safi::Multicast | Safi::MplsLabel) => next_hop_len == 4,
         (Afi::Ipv6, Safi::Unicast | Safi::Multicast | Safi::MplsLabel) => {
             next_hop_len == 16 || next_hop_len == 32
@@ -231,6 +240,9 @@ fn validate_mp_next_hop_len(
 /// Parse an MP_REACH_NLRI next hop. Its length is already validated.
 fn parse_mp_next_hop(next_hop: &[u8], afi: Afi) -> Result<NextHopAddr, ParserError> {
     match afi {
+        // RFC 8950: IPv6 next hop for IPv4 NLRI. Length was checked against
+        // the negotiated capability.
+        Afi::Ipv4 if next_hop.len() != 4 => parse_ipv6_next_hop(next_hop),
         Afi::Ipv4 => {
             let addr = exact::<4>(next_hop)
                 .map(Ipv4Addr::from)
@@ -587,7 +599,7 @@ pub(super) fn read_attr_mp_reach_nlri(
     // Resolve ADD-PATH from the AFI/SAFI declared in this attribute
     let add_path = format.add_path.contains(&AfiSafi::new(afi, safi));
 
-    validate_mp_next_hop_len(&afi, &safi, next_hop_len)?;
+    validate_mp_next_hop_len(&afi, &safi, next_hop_len, format)?;
     let (Ok(next_hop), Ok(_reserved)) = (reader.bytes(next_hop_len), reader.u8()) else {
         return Err(attribute_length_error());
     };
@@ -1296,6 +1308,7 @@ mod tests {
     use crate::bgp::bgpls_nlri::{
         build_ls_nlri, LsDescriptors, LsNlriType, LsProtocolId, NodeDescriptor,
     };
+    use crate::bgp::msg::AfiSafiMask;
     use crate::bgp::msg_notification::{BgpError, UpdateMessageError};
     use crate::bgp::msg_update_types::AttrType;
     use crate::bgp::{
@@ -2223,6 +2236,75 @@ mod tests {
                 Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
             )
         );
+    }
+
+    #[test]
+    fn test_mp_reach_ipv4_with_ipv6_next_hop() {
+        let global = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let link_local = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+        let enhe_format = MessageFormat {
+            extended_next_hop: AfiSafiMask::NONE.with(&AfiSafi::new(Afi::Ipv4, Safi::Unicast)),
+            ..DEFAULT_FORMAT
+        };
+        let enhe_multicast = |next_hop| MpReachNlri {
+            afi: Afi::Ipv4,
+            safi: Safi::Multicast,
+            next_hop,
+            nlri: vec![nlri_v4(10, 0, 0, 0, 8, None)],
+            ls_nlri: vec![],
+        };
+        let ipv4_unicast = |next_hop| MpReachNlri {
+            safi: Safi::Unicast,
+            ..enhe_multicast(next_hop)
+        };
+
+        // (name, attr, format, parses)
+        let cases = vec![
+            (
+                "16-byte next hop, negotiated",
+                ipv4_unicast(NextHopAddr::Ipv6(global)),
+                enhe_format,
+                true,
+            ),
+            (
+                "32-byte next hop, negotiated",
+                ipv4_unicast(NextHopAddr::Ipv6WithLinkLocal(global, link_local)),
+                enhe_format,
+                true,
+            ),
+            (
+                "4-byte next hop, negotiated",
+                ipv4_unicast(NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1))),
+                enhe_format,
+                true,
+            ),
+            (
+                "16-byte next hop, not negotiated",
+                ipv4_unicast(NextHopAddr::Ipv6(global)),
+                DEFAULT_FORMAT,
+                false,
+            ),
+            (
+                "multicast, only unicast negotiated",
+                enhe_multicast(NextHopAddr::Ipv6(global)),
+                enhe_format,
+                false,
+            ),
+        ];
+
+        for (name, mp_reach, format, parses) in cases {
+            let bytes = write_attr_mp_reach_nlri(&mp_reach);
+            match read_attr_mp_reach_nlri(&bytes, format) {
+                Ok(parsed) => {
+                    assert!(parses, "{name}: expected error");
+                    assert_eq!(parsed, mp_reach, "{name}");
+                }
+                Err(err) => {
+                    assert!(!parses, "{name}: unexpected error {err:?}");
+                    assert_eq!(err, attribute_length_error(), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

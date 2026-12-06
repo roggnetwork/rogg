@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::msg::{AddPathMask, BgpMessage, Message, MessageFormat, PRE_OPEN_FORMAT};
+use crate::bgp::msg::{AfiSafiMask, BgpMessage, Message, MessageFormat, PRE_OPEN_FORMAT};
 use crate::bgp::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::bgp::msg_open::OpenMessage;
 use crate::bgp::msg_open_types::{
-    AddPathCapability, AddPathMode, GracefulRestartCapability, LlgrCapability,
+    AddPathCapability, AddPathMode, ExtendedNextHopCapability, GracefulRestartCapability,
+    LlgrCapability,
 };
 use crate::bgp::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::msg_update::UpdateMessage;
@@ -120,6 +121,8 @@ pub struct PeerCapabilities {
     pub add_path: Option<AddPathCapability>,
     /// Long-Lived Graceful Restart capability (RFC 9494)
     pub llgr: Option<LlgrCapability>,
+    /// Extended Next Hop Encoding capability (RFC 8950)
+    pub extended_next_hop: ExtendedNextHopCapability,
 }
 
 impl PeerCapabilities {
@@ -139,7 +142,18 @@ impl PeerCapabilities {
             // RFC 4724 Section 4.2: helper procedures depend on the peer's capability
             graceful_restart: peer.graceful_restart.clone(),
             llgr: negotiate_llgr(local.llgr.as_ref(), peer.llgr.as_ref()),
+            extended_next_hop: local.extended_next_hop.intersect(&peer.extended_next_hop),
         }
+    }
+
+    /// Extended next hop (RFC 8950): IPv4 AFI/SAFIs whose routes may carry an
+    /// IPv6 next hop.
+    pub fn extended_next_hop_mask(&self) -> AfiSafiMask {
+        self.extended_next_hop
+            .entries
+            .iter()
+            .filter(|(_, next_hop_afi)| *next_hop_afi == Afi::Ipv6)
+            .fold(AfiSafiMask::NONE, |mask, (afi_safi, _)| mask.with(afi_safi))
     }
 
     /// Check if a specific AFI/SAFI is negotiated, including implicit IPv4 Unicast
@@ -185,7 +199,7 @@ impl PeerCapabilities {
     /// MessageFormat for parsing incoming UPDATEs from this peer.
     /// Includes ADD-PATH for all AFI/SAFIs where receive is negotiated.
     pub fn receive_format(&self, session_type: Option<SessionType>) -> MessageFormat {
-        let mut add_path = AddPathMask::NONE;
+        let mut add_path = AfiSafiMask::NONE;
         if let Some(ap) = &self.add_path {
             for (afi_safi, mode) in &ap.entries {
                 if mode.can_receive() {
@@ -198,13 +212,14 @@ impl PeerCapabilities {
             add_path,
             is_ebgp: session_type == Some(SessionType::Ebgp),
             enhanced_rr: self.enhanced_route_refresh,
+            extended_next_hop: self.extended_next_hop_mask(),
         }
     }
 
     /// Build MessageFormat for encoding outgoing messages to this peer.
     /// Includes ADD-PATH for all AFI/SAFIs where send is negotiated.
     pub fn send_format(&self, session_type: Option<SessionType>) -> MessageFormat {
-        let mut add_path = AddPathMask::NONE;
+        let mut add_path = AfiSafiMask::NONE;
         if let Some(ap) = &self.add_path {
             for (afi_safi, mode) in &ap.entries {
                 if mode.can_send() {
@@ -217,6 +232,7 @@ impl PeerCapabilities {
             add_path,
             is_ebgp: session_type == Some(SessionType::Ebgp),
             enhanced_rr: self.enhanced_route_refresh,
+            extended_next_hop: self.extended_next_hop_mask(),
         }
     }
 

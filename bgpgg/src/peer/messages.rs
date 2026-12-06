@@ -50,6 +50,12 @@ fn llgr_to_entries(config: &LlgrConfig) -> Vec<LlgrEntry> {
         .collect()
 }
 
+/// IPv4 AFI/SAFIs whose routes we can send and receive with an IPv6 next
+/// hop, advertised in the extended next hop capability (RFC 8950 Section 3).
+fn extended_next_hop_families() -> [AfiSafi; 1] {
+    [AfiSafi::new(Afi::Ipv4, Safi::Unicast)]
+}
+
 /// AFI/SAFIs to advertise in our OPEN. Configured families if any are
 /// listed, otherwise IPv4 Unicast as the implicit default.
 fn advertised_afi_safis(config: &PeerConfig) -> Vec<AfiSafi> {
@@ -105,6 +111,18 @@ fn build_optional_params(
         caps.push(Capability::new_llgr(&llgr_entries));
     }
 
+    // RFC 8950: IPv6 next hops for the configured families that support it
+    if config.extended_next_hop {
+        let entries: Vec<_> = afi_safis
+            .iter()
+            .filter(|afi_safi| extended_next_hop_families().contains(afi_safi))
+            .map(|afi_safi| (*afi_safi, Afi::Ipv6))
+            .collect();
+        if !entries.is_empty() {
+            caps.push(Capability::new_extended_next_hop(&entries));
+        }
+    }
+
     // ADD-PATH (RFC 7911) if configured
     let add_path_send = !matches!(config.add_path_send, AddPathSend::Disabled);
     if let Some(mode) = AddPathMode::from_flags(add_path_send, config.add_path_receive) {
@@ -157,6 +175,14 @@ pub(super) fn extract_capabilities(open_msg: &OpenMessage) -> PeerCapabilities {
             BgpCapabiltyCode::Llgr => {
                 // RFC 9494: Parse LLGR capability
                 capabilities.llgr = cap.as_llgr();
+            }
+            BgpCapabiltyCode::ExtendedNextHop => {
+                if let Some(ext_nh) = cap.as_extended_next_hop() {
+                    capabilities
+                        .extended_next_hop
+                        .entries
+                        .extend(ext_nh.entries);
+                }
             }
             _ => {}
         }
@@ -680,7 +706,9 @@ impl Peer {
 mod tests {
     use super::*;
     use crate::bgp::msg_notification::CeaseSubcode;
-    use crate::bgp::msg_open_types::{BgpCapabiltyCode, Capability, LlgrEntry, OptionalParam};
+    use crate::bgp::msg_open_types::{
+        BgpCapabiltyCode, Capability, ExtendedNextHopCapability, LlgrEntry, OptionalParam,
+    };
     use crate::bgp::msg_update::{
         AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, UpdateMessage,
     };
@@ -1102,5 +1130,78 @@ mod tests {
         assert!(caps.multiprotocol.contains(&ipv4_unicast));
         assert!(caps.multiprotocol.contains(&ipv6_unicast));
         assert!(caps.multiprotocol.contains(&ls));
+    }
+
+    #[test]
+    fn test_extended_next_hop_capability_advertised() {
+        let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        let ipv6_only = vec![AfiSafiConfig::new(Afi::Ipv6, Safi::Unicast)];
+
+        // (name, extended_next_hop, afi_safis, expected entries)
+        let cases = vec![
+            ("disabled", false, vec![], vec![]),
+            (
+                "enabled, implicit IPv4 Unicast",
+                true,
+                vec![],
+                vec![(ipv4_unicast, Afi::Ipv6)],
+            ),
+            ("enabled, no IPv4 Unicast", true, ipv6_only, vec![]),
+        ];
+
+        for (name, extended_next_hop, afi_safis, expected) in cases {
+            let config = PeerConfig {
+                extended_next_hop,
+                afi_safis,
+                ..PeerConfig::default()
+            };
+            let open_msg =
+                create_open_message(65001, 180, Ipv4Addr::new(1, 1, 1, 1), &config, &None);
+            let advertised = open_msg
+                .optional_params
+                .iter()
+                .flat_map(|p| p.capabilities())
+                .any(|cap| matches!(cap.code, BgpCapabiltyCode::ExtendedNextHop));
+            assert_eq!(advertised, !expected.is_empty(), "{name}");
+
+            let caps = extract_capabilities(&open_msg);
+            assert_eq!(caps.extended_next_hop.entries, expected, "{name}");
+            assert_eq!(
+                caps.extended_next_hop_mask().contains(&ipv4_unicast),
+                !expected.is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_extended_next_hop_negotiation() {
+        let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        let with_enhe = PeerCapabilities {
+            extended_next_hop: ExtendedNextHopCapability {
+                entries: vec![(ipv4_unicast, Afi::Ipv6)],
+            },
+            ..PeerCapabilities::default()
+        };
+        let without = PeerCapabilities::default();
+
+        let cases = vec![
+            ("both", &with_enhe, &with_enhe, true),
+            ("local only", &with_enhe, &without, false),
+            ("peer only", &without, &with_enhe, false),
+        ];
+        for (name, local, peer, expected) in cases {
+            let negotiated = PeerCapabilities::negotiate(local, peer);
+            for format in [
+                negotiated.receive_format(None),
+                negotiated.send_format(None),
+            ] {
+                assert_eq!(
+                    format.extended_next_hop.contains(&ipv4_unicast),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
     }
 }

@@ -15,7 +15,7 @@
 use crate::bgp::bgpls_attr::LsAttr;
 use crate::bgp::community::LLGR_STALE;
 use crate::bgp::merge_as_paths;
-use crate::bgp::msg::AddPathMask;
+use crate::bgp::msg::AfiSafiMask;
 use crate::bgp::msg_update::{
     Aggregator, AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, PathAttribute, UpdateMessage,
 };
@@ -141,7 +141,7 @@ impl Path {
     }
 
     /// Returns the local path ID if ADD-PATH is enabled for this AFI/SAFI
-    pub fn path_id_for(&self, add_path: &AddPathMask, afi_safi: &AfiSafi) -> Option<u32> {
+    pub fn path_id_for(&self, add_path: &AfiSafiMask, afi_safi: &AfiSafi) -> Option<u32> {
         if add_path.contains(afi_safi) {
             self.local_path_id
         } else {

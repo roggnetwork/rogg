@@ -830,6 +830,7 @@ fn setting_matches_peer_key(setting: &Setting, key: PeerKey) -> bool {
             )
             | (PeerKey::EnforceFirstAs, Setting::EnforceFirstAs(_))
             | (PeerKey::SendRpkiCommunity, Setting::SendRpkiCommunity(_))
+            | (PeerKey::ExtendedNextHop, Setting::ExtendedNextHop(_))
             | (PeerKey::AdminDown, Setting::AdminDown(_))
     )
 }

@@ -20,7 +20,7 @@ pub(crate) mod ops_mgmt;
 pub(crate) mod prometheus;
 pub(crate) mod propagate;
 
-use crate::bgp::msg::{AddPathMask, Message, MessageFormat, PRE_OPEN_FORMAT};
+use crate::bgp::msg::{Message, MessageFormat, PRE_OPEN_FORMAT};
 use crate::bgp::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::bgp::msg_open::OpenMessage;
 use crate::bgp::msg_update::{NextHopAddr, Origin, UpdateMessage};
@@ -522,12 +522,19 @@ impl PeerInfo {
             .map(|caps| caps.supports_four_octet_asn())
             .unwrap_or(true)
     }
+}
 
-    pub fn add_path_receive_mask(&self) -> AddPathMask {
-        self.established_conn()
-            .map(|conn| conn.receive_format().add_path)
-            .unwrap_or(AddPathMask::NONE)
-    }
+/// Format for re-encoding a peer's received routes for BMP, as on the
+/// session. Without a session: 4-byte ASN and no other capabilities.
+pub(crate) fn bmp_route_format(peer_info: Option<&PeerInfo>) -> MessageFormat {
+    peer_info
+        .and_then(|peer| peer.established_conn())
+        .and_then(|conn| conn.capabilities.as_ref())
+        .map(|caps| caps.receive_format(None))
+        .unwrap_or(MessageFormat {
+            use_4byte_asn: true,
+            ..PRE_OPEN_FORMAT
+        })
 }
 
 pub struct BgpServer {
