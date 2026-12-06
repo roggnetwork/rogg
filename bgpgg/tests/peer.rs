@@ -21,8 +21,8 @@ use bgpgg::bgp::community;
 use bgpgg::bgp::msg_notification::{BgpError, OpenMessageError};
 use bgpgg::bgp::msg_update_types::AS_TRANS;
 use bgpgg::grpc::proto::{
-    AdminState, Afi, BgpState, GracefulRestartConfig, ListRoutesRequest, Origin, Peer, ResetType,
-    Safi, SessionConfig,
+    remove_route_request, AdminState, Afi, BgpState, GracefulRestartConfig, ListRoutesRequest,
+    Origin, Peer, RemoveRouteRequest, ResetType, Safi, SessionConfig,
 };
 use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
@@ -913,6 +913,66 @@ async fn test_mrai_rate_limiting() {
         )
         .await;
     }
+}
+
+/// UPDATEs queued by MRAI must not outlive the session (RFC 4271 Section 9.2.1.1)
+#[tokio::test]
+async fn test_mrai_queue_cleared_on_session_reset() {
+    let mrai_secs = 5;
+    let (server1, server2) = setup_two_peered_servers(PeerConfig {
+        min_route_advertisement_interval_secs: Some(mrai_secs),
+        ..Default::default()
+    })
+    .await;
+    let peer_addr = server2.address.to_string();
+    let server2_routes = vec![expected_route(
+        "10.1.0.0/24",
+        PathParams::from_peer(&server1),
+    )];
+
+    // 10.1 is sent at once and starts the MRAI window. 10.2 is queued.
+    for prefix in ["10.1.0.0/24", "10.2.0.0/24"] {
+        announce_route(
+            &server1,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: prefix.to_string(),
+                next_hop: "192.168.1.1".to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+    }
+    poll_rib(&[(&server2, server2_routes.clone())]).await;
+
+    // Withdraw 10.2 while the session is down.
+    server1
+        .client
+        .disable_peer(peer_addr.clone())
+        .await
+        .unwrap();
+    poll_peer_state(&server1, BgpState::Idle).await;
+    server1
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::Prefix("10.2.0.0/24".to_string())),
+        })
+        .await
+        .unwrap();
+    server1.client.enable_peer(peer_addr).await.unwrap();
+
+    // The new session must never send the stale 10.2, even after the MRAI window.
+    poll_until_stable(
+        || async {
+            server2
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| routes_match(&routes, &server2_routes, ExpectPathId::Present))
+        },
+        Duration::from_secs(mrai_secs * 2 + 2),
+        "server2 should hold only 10.1 after the session reset",
+    )
+    .await;
 }
 
 #[tokio::test]
