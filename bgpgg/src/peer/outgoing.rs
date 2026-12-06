@@ -637,54 +637,62 @@ fn evaluate_export_policy(
     false
 }
 
-const CHUNK_SIZE: usize = 10_000;
-
-/// Export all routes to a peer, filtering through export policy.
-/// Returns the routes that were actually sent (post-policy).
-pub fn export_all_routes_to_peer(
-    routes: &[RoutePath],
-    ctx: &PeerExportContext,
-    format: MessageFormat,
-) -> Vec<RoutePath> {
-    let mut all_sent = Vec::new();
-    for chunk in routes.chunks(CHUNK_SIZE) {
-        let filtered = compute_routes_for_peer(chunk, ctx);
-        send_batched_announcements(ctx, &filtered, format);
-        all_sent.extend(filtered);
-    }
-    all_sent
+/// UPDATEs encoded from a peer's announcements.
+struct EncodedUpdates {
+    /// Serialized UPDATEs, ready to send.
+    updates: Vec<Vec<u8>>,
+    /// Routes not encoded because their path attributes are too large for
+    /// one UPDATE, as (route key, path ID or None without ADD-PATH).
+    unfit: HashSet<(RouteKey, Option<u32>)>,
 }
 
-/// Batch announcements by shared path attributes and send them to the peer,
-/// split into UPDATEs that fit MAX_MESSAGE_SIZE.
-fn send_batched_announcements(
+/// Batch announcements by shared path attributes and encode them into UPDATEs
+/// of at most MAX_MESSAGE_SIZE. If a batch's attributes are too large for
+/// that, its routes are not advertised (RFC 4271 Section 9.2) and go in
+/// `unfit` instead.
+fn encode_announcements(
     ctx: &PeerExportContext,
-    to_send: &[RoutePath],
+    routes: &[RoutePath],
     format: MessageFormat,
-) {
-    let batches = batch_announcements(to_send, &format.add_path);
+) -> EncodedUpdates {
+    let mut encoded = EncodedUpdates {
+        updates: Vec::new(),
+        unfit: HashSet::new(),
+    };
+    for batch in batch_announcements(routes, &format.add_path) {
+        let updates: Vec<Vec<u8>> = batch
+            .to_updates(format)
+            .iter()
+            .map(UpdateMessage::serialize)
+            .collect();
+        if updates
+            .iter()
+            .any(|update| update.len() > MAX_MESSAGE_SIZE as usize)
+        {
+            error!(peer_addr = %ctx.peer_addr, count = batch.keys.len(),
+                   max_size = MAX_MESSAGE_SIZE,
+                   "path attributes exceed maximum UPDATE size, not advertising");
+            let path_id = batch.path.path_id_for(&format.add_path, &batch.afi_safi);
+            encoded
+                .unfit
+                .extend(batch.keys.into_iter().map(|key| (key, path_id)));
+            continue;
+        }
+        encoded.updates.extend(updates);
+    }
+    encoded
+}
 
-    for batch in batches {
-        let mut sent = 0;
-        for update in batch.to_updates(format) {
-            let serialized = update.serialize();
-            // Only when the path attributes alone don't fit
-            if serialized.len() > MAX_MESSAGE_SIZE as usize {
-                warn!(peer_addr = %ctx.peer_addr, size = serialized.len(),
-                      max_size = MAX_MESSAGE_SIZE,
-                      "UPDATE exceeds maximum size, not advertising");
-                continue;
-            }
-            if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(serialized)) {
-                error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send UPDATE to peer");
-                return;
-            }
-            sent += 1;
+fn send_announcements(ctx: &PeerExportContext, updates: Vec<Vec<u8>>, count: usize) {
+    let sent = updates.len();
+    for update in updates {
+        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(update)) {
+            error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send UPDATE to peer");
+            return;
         }
-        if sent > 0 {
-            info!(count = batch.keys.len(), updates = sent, peer_addr = %ctx.peer_addr,
-                  "propagated routes to peer");
-        }
+    }
+    if sent > 0 {
+        info!(count, updates = sent, peer_addr = %ctx.peer_addr, "propagated routes to peer");
     }
 }
 
@@ -752,7 +760,9 @@ fn build_withdrawals_for_route(
 ///
 /// For each changed prefix, computes the desired export state and diffs against
 /// adj-rib-out. Withdrawals fall out naturally when a prefix has no exportable path
-/// (filtered, withdrawn, or absent) but exists in adj-rib-out.
+/// (filtered, withdrawn, absent, or too large to send) but exists in adj-rib-out.
+/// Announcements are encoded before the diff, so a route that doesn't fit in an
+/// UPDATE is handled like a policy reject (RFC 4271 Sections 9.1.3 and 9.2).
 ///
 /// Unified for both ADD-PATH and non-ADD-PATH peers. The only difference is:
 /// - Candidate selection: all paths (ADD-PATH) vs best path only
@@ -763,8 +773,9 @@ pub fn propagate_routes_to_peer(
     loc_rib: &LocRib,
     adj_rib_out: &mut AdjRibOut,
 ) {
+    let add_path = &ctx.send_format.add_path;
     for afi_safi in ctx.afi_safis() {
-        let send_add_path = ctx.send_format.add_path.contains(&afi_safi);
+        let send_add_path = add_path.contains(&afi_safi);
         // ADD-PATH peers need all changed paths to track per-path state.
         // RFC 7947: RS clients without ADD-PATH also need all changes to avoid path hiding.
         let route_keys = if send_add_path || ctx.rs_client {
@@ -773,15 +784,28 @@ pub fn propagate_routes_to_peer(
             &delta.best_changed
         };
 
-        let mut announcements: Vec<RoutePath> = Vec::new();
+        let selected: Vec<(&RouteKey, Vec<RoutePath>)> = route_keys
+            .iter()
+            .filter(|route_key| route_key.afi_safi() == afi_safi)
+            .map(|route_key| {
+                let export_paths = select_paths_for_export(route_key, send_add_path, loc_rib, ctx);
+                (route_key, export_paths)
+            })
+            .collect();
+        let announcements: Vec<RoutePath> = selected
+            .iter()
+            .flat_map(|(_, export_paths)| export_paths.iter().cloned())
+            .collect();
+        let encoded = encode_announcements(ctx, &announcements, ctx.send_format);
+
         let mut withdrawals: Vec<Withdrawal> = Vec::new();
-
-        for route_key in route_keys {
-            if route_key.afi_safi() != afi_safi {
-                continue;
+        for (route_key, mut export_paths) in selected {
+            if !encoded.unfit.is_empty() {
+                export_paths.retain(|route| {
+                    let path_id = route.path.path_id_for(add_path, &afi_safi);
+                    !encoded.unfit.contains(&(route.key.clone(), path_id))
+                });
             }
-
-            let export_paths = select_paths_for_export(route_key, send_add_path, loc_rib, ctx);
             let stale_paths = adj_rib_out.stale_paths(route_key, &export_paths);
 
             withdrawals.extend(build_withdrawals_for_route(
@@ -791,21 +815,19 @@ pub fn propagate_routes_to_peer(
                 send_add_path,
             ));
 
-            announcements.extend(export_paths);
-
             for path in &stale_paths {
                 if let Some(pid) = path.local_path_id {
                     adj_rib_out.remove_path(route_key, pid);
                 }
             }
+            for RoutePath { key, path } in export_paths {
+                adj_rib_out.insert(key, path);
+            }
         }
 
         send_withdrawals(ctx, withdrawals, ctx.send_format);
-        send_batched_announcements(ctx, &announcements, ctx.send_format);
-
-        for RoutePath { key, path } in announcements {
-            adj_rib_out.insert(key, path);
-        }
+        let count = announcements.len() - encoded.unfit.len();
+        send_announcements(ctx, encoded.updates, count);
     }
 }
 
@@ -1580,9 +1602,9 @@ mod tests {
     }
 
     #[test]
-    fn test_send_announcements_oversized_message() {
-        // RFC 4271 Section 9.2: Messages exceeding MAX_MESSAGE_SIZE must not be sent
-        let (tx, mut rx) = mpsc::unbounded_channel();
+    fn test_encode_announcements_too_large() {
+        // RFC 4271 Section 9.2: a route that doesn't fit is not advertised
+        let (tx, _rx) = mpsc::unbounded_channel();
         let peer_addr = test_ip(1);
         let policy =
             Arc::new(Policy::new("test".to_string()).with(Statement::new().then(Action::Accept)));
@@ -1653,21 +1675,12 @@ mod tests {
             send_rpki_community: false,
         };
         let filtered = compute_routes_for_peer(&routes, &ctx);
-        send_batched_announcements(
-            &ctx,
-            &filtered,
-            MessageFormat {
-                use_4byte_asn: false,
-                add_path: AddPathMask::NONE,
-                is_ebgp: false,
-                enhanced_rr: false,
-            },
-        );
+        let encoded = encode_announcements(&ctx, &filtered, ctx.send_format);
 
-        // Verify no message was sent
-        assert!(
-            rx.try_recv().is_err(),
-            "Oversized UPDATE should not be sent"
+        assert!(encoded.updates.is_empty());
+        assert_eq!(
+            encoded.unfit,
+            HashSet::from([(RouteKey::Prefix(prefix), None)])
         );
     }
 

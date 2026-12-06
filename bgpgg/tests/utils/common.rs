@@ -30,8 +30,8 @@ pub fn init_test_logging() {
 use std::collections::{HashMap, HashSet};
 
 use bgpgg::bgp::msg::{
-    read_bgp_message, AddPathMask, BgpMessage, Message, MessageFormat, MessageType, BGP_MARKER,
-    PRE_OPEN_FORMAT,
+    read_bgp_message, read_bgp_message_bytes, AddPathMask, BgpMessage, Message, MessageFormat,
+    MessageType, BGP_MARKER, PRE_OPEN_FORMAT,
 };
 use bgpgg::bgp::msg_keepalive::KeepaliveMessage;
 use bgpgg::bgp::msg_notification::NotificationMessage;
@@ -2468,6 +2468,24 @@ impl FakePeer {
         }
     }
 
+    /// Read the raw bytes of an UPDATE message (skips any KEEPALIVEs) with 5s timeout
+    pub async fn read_update_bytes(&mut self) -> Vec<u8> {
+        let result = timeout(Duration::from_secs(5), async {
+            loop {
+                let bytes = read_bgp_message_bytes(self.stream.as_mut().unwrap())
+                    .await
+                    .expect("Failed to read UPDATE");
+                match bytes[18] {
+                    msg_type if msg_type == MessageType::Update.as_u8() => return bytes,
+                    msg_type if msg_type == MessageType::Keepalive.as_u8() => continue,
+                    msg_type => panic!("Expected UPDATE, got message type {msg_type}"),
+                }
+            }
+        })
+        .await;
+        result.expect("Timeout waiting for UPDATE message")
+    }
+
     /// Read the next non-KEEPALIVE BGP message from the stream.
     pub async fn read_message(&mut self) -> BgpMessage {
         let format = self.message_format();
@@ -3215,6 +3233,35 @@ pub async fn apply_export_accept_all(server: &TestServer, peer_addr: &str) {
         )
         .await;
     apply_policy_to_common_families(server, peer_addr, "export", "permit-all").await;
+}
+
+/// Add a FakePeer at `address` to `hub` (IPv4 and IPv6 unicast, 4-octet ASN,
+/// export accept-all) and complete the handshake.
+pub async fn connect_fake_peer(hub: &TestServer, address: &str, asn: u32) -> FakePeer {
+    let mut fake = FakePeer::new(&format!("{address}:0"), asn).await;
+    hub.client
+        .add_peer(
+            address.to_string(),
+            Some(SessionConfig {
+                port: Some(fake.port() as u32),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    apply_export_accept_all(hub, address).await;
+    fake.accept_and_handshake(
+        asn,
+        address.parse().unwrap(),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+            build_capability_4byte_asn(asn),
+        ]),
+    )
+    .await;
+    fake
 }
 
 /// Apply accept-all import and export on a server for a specific peer address.

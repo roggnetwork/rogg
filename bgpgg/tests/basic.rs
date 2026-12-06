@@ -1291,33 +1291,6 @@ async fn test_originate_propagates_at_startup() {
     assert!(!has_route(&server1, "not-a-prefix").await);
 }
 
-async fn connect_fake_peer(hub: &TestServer, address: &str, asn: u32) -> FakePeer {
-    let mut fake = FakePeer::new(&format!("{address}:0"), asn).await;
-    hub.client
-        .add_peer(
-            address.to_string(),
-            Some(SessionConfig {
-                port: Some(fake.port() as u32),
-                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
-    apply_export_accept_all(hub, address).await;
-    fake.accept_and_handshake(
-        asn,
-        address.parse().unwrap(),
-        Some(vec![
-            build_multiprotocol_capability_ipv4_unicast(),
-            build_multiprotocol_capability_ipv6_unicast(),
-            build_capability_4byte_asn(asn),
-        ]),
-    )
-    .await;
-    fake
-}
-
 /// RFC 4271 Section 4: announcements and withdrawals of many prefixes must be
 /// split into UPDATEs of at most 4096 octets, both live and in the table dump
 /// to a new peer.
