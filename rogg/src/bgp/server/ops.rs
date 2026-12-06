@@ -351,28 +351,25 @@ impl BgpServer {
         peer.conn.reset();
         peer.adj_rib_out.clear();
         peer.rr_stale_timers.cancel_all();
-        // For non-GR disconnect, clear adj-rib-in and disabled AFI/SAFIs;
-        // GR keeps adj-rib-in (routes are stale but retained)
+        // RFC 4724 Section 4.2: only families in the GR capability are retained
+        for (afi_safi, _) in peer.adj_rib_in.family_counts() {
+            if !gr_afi_safis.contains(&afi_safi) {
+                peer.adj_rib_in.clear_afi_safi(afi_safi);
+            }
+        }
         if gr_afi_safis.is_empty() {
-            peer.adj_rib_in.clear();
             peer.disabled_afi_safi.clear();
         }
-        info!(%peer_ip, "peer session ended");
+        info!(%peer_ip, ?gr_afi_safis, "peer session ended");
 
-        // RFC 4724: Handle routes based on Graceful Restart state
-        if !gr_afi_safis.is_empty() {
-            info!(%peer_ip, ?gr_afi_safis,
-                  "peer disconnected with Graceful Restart - marking routes as stale (Receiving Speaker mode)");
+        for afi_safi in &gr_afi_safis {
+            let count = self.loc_rib.mark_peer_routes_stale(peer_ip, *afi_safi);
+            debug!(%peer_ip, %afi_safi, count, "marked routes as stale");
+        }
 
-            // Mark routes stale for each GR-enabled AFI/SAFI
-            for afi_safi in gr_afi_safis {
-                let count = self.loc_rib.mark_peer_routes_stale(peer_ip, afi_safi);
-                debug!(%peer_ip, %afi_safi, count, "marked routes as stale");
-            }
-            // No withdrawals are propagated (RFC 4724 Section 4.1)
-        } else if was_established {
-            // Only propagate withdrawals if the disconnected connection was Established
-            let delta = self.loc_rib.remove_routes_from_peer(peer_ip);
+        // Only propagate withdrawals if the disconnected connection was Established
+        if was_established {
+            let delta = self.loc_rib.retain_peer_routes(peer_ip, &gr_afi_safis);
             self.propagate_routes(delta).await;
         }
 

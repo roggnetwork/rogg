@@ -142,25 +142,6 @@ fn remove_paths_from_route(route: &mut Route, should_remove: impl Fn(&Path) -> b
     freed_path_ids
 }
 
-/// Collect freed path IDs from all routes owned by a peer, removing those paths.
-fn collect_peer_path_ids<'a>(
-    routes: impl Iterator<Item = &'a mut Route>,
-    peer_ip: IpAddr,
-) -> Vec<u32> {
-    let mut freed_path_ids = Vec::new();
-    for route in routes {
-        freed_path_ids.extend(
-            route
-                .paths
-                .iter()
-                .filter(|p| p.is_from_peer(peer_ip))
-                .filter_map(|p| p.local_path_id),
-        );
-        route.paths.retain(|p| !p.is_from_peer(peer_ip));
-    }
-    freed_path_ids
-}
-
 impl<A: PathIdAllocator> LocRib<A> {
     fn get_route_mut(&mut self, key: &RouteKey) -> Option<&mut Route> {
         match key {
@@ -242,20 +223,6 @@ impl<A: PathIdAllocator> LocRib<A> {
         }
 
         keys
-    }
-
-    fn clear_peer_paths(&mut self, peer_ip: IpAddr) {
-        let freed = collect_peer_path_ids(self.ipv4_unicast.values_mut(), peer_ip);
-        self.path_ids.free_all(freed);
-        self.ipv4_unicast.retain(|_, route| !route.paths.is_empty());
-
-        let freed = collect_peer_path_ids(self.ipv6_unicast.values_mut(), peer_ip);
-        self.path_ids.free_all(freed);
-        self.ipv6_unicast.retain(|_, route| !route.paths.is_empty());
-
-        let freed = collect_peer_path_ids(self.link_state.values_mut(), peer_ip);
-        self.path_ids.free_all(freed);
-        self.link_state.retain(|_, route| !route.paths.is_empty());
     }
 
     /// Remove paths from a specific peer for a given route key.
@@ -452,7 +419,16 @@ impl<A: PathIdAllocator> LocRib<A> {
     /// Remove all routes from a peer. Returns a RouteDelta with best_changed
     /// (prefixes where best path changed) and changed (all affected prefixes).
     pub fn remove_routes_from_peer(&mut self, peer_ip: IpAddr) -> RouteDelta {
-        let changed = self.get_peer_route_keys(peer_ip);
+        self.retain_peer_routes(peer_ip, &[])
+    }
+
+    /// Keep a peer's routes only in the `keep` families; remove the rest.
+    pub fn retain_peer_routes(&mut self, peer_ip: IpAddr, keep: &[AfiSafi]) -> RouteDelta {
+        let changed: Vec<RouteKey> = self
+            .get_peer_route_keys(peer_ip)
+            .into_iter()
+            .filter(|key| !keep.contains(&key.afi_safi()))
+            .collect();
 
         let old_best: HashMap<RouteKey, Arc<Path>> = changed
             .iter()
@@ -462,7 +438,9 @@ impl<A: PathIdAllocator> LocRib<A> {
             })
             .collect();
 
-        self.clear_peer_paths(peer_ip);
+        for key in &changed {
+            self.remove_peer_path(key, peer_ip, None);
+        }
 
         let best_changed = changed
             .iter()
