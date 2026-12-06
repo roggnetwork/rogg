@@ -15,7 +15,6 @@
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::peer::PendingRoute;
 use crate::bgp::rpki::vrp::RpkiValidation;
-use crate::bgp::rpki::vrp::Vrp;
 use crate::bgp::table::path_id::{BitmapPathIdAllocator, PathIdAllocator};
 use crate::bgp::table::stale::transition_to_llgr;
 use crate::bgp::table::types::RouteKey;
@@ -25,7 +24,7 @@ use crate::bgp::table::{
 use crate::bgp::table::{RouteTable, TableKind};
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};
 use crate::net::prefix::PrefixMap;
-use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
+use crate::net::{Ipv4Net, Ipv6Net};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -480,22 +479,6 @@ impl<A: PathIdAllocator> LocRib<A> {
         }
         delta
     }
-
-    /// Find all route prefixes in the RIB affected by VRP additions and removals.
-    pub fn affected_prefixes(&self, added: &[Vrp], removed: &[Vrp]) -> HashSet<IpNetwork> {
-        let mut affected = HashSet::new();
-        for vrp in added.iter().chain(removed) {
-            for prefix in self.subtree_prefixes(&vrp.prefix) {
-                affected.insert(prefix);
-            }
-        }
-        affected
-    }
-
-    /// Find all prefixes in the RIB that are subnets of (or equal to) the given prefix.
-    pub fn subtree_prefixes(&self, prefix: &IpNetwork) -> Vec<IpNetwork> {
-        self.subtree(prefix)
-    }
 }
 
 #[cfg(test)]
@@ -506,7 +489,7 @@ mod tests {
     use crate::bgp::wire::community;
     use crate::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
     use crate::bgp::wire::multiprotocol::Safi;
-    use crate::net::{Ipv4Net, Ipv6Net};
+    use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
     use std::net::Ipv6Addr;
 
     fn test_peer_ip() -> IpAddr {
