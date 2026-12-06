@@ -482,18 +482,54 @@ fn build_ebgp_next_hop(
     checked_next_hop(prefix, *path.next_hop(), ipv6_for_ipv4)
 }
 
+/// Drop the link-local address from a next hop. If no global address is left,
+/// use the local address, or filter the route if it is not IPv6.
+// TODO: RFC 2545 Section 3 allows keeping the link-local when the peer and
+// the global next hop share our subnet.
+fn drop_link_local_next_hop(
+    next_hop: &NextHopAddr,
+    local_next_hop: IpAddr,
+    prefix: &IpNetwork,
+) -> Option<NextHopAddr> {
+    match next_hop {
+        NextHopAddr::Ipv6WithLinkLocal(global, _) if !global.is_unspecified() => {
+            Some(NextHopAddr::Ipv6(*global))
+        }
+        NextHopAddr::Ipv6WithLinkLocal(_, _) => link_local_replacement(local_next_hop, prefix),
+        NextHopAddr::Ipv6(addr) if addr.is_unicast_link_local() => {
+            link_local_replacement(local_next_hop, prefix)
+        }
+        other => Some(*other),
+    }
+}
+
+fn link_local_replacement(local_next_hop: IpAddr, prefix: &IpNetwork) -> Option<NextHopAddr> {
+    match local_next_hop {
+        IpAddr::V6(addr) => Some(NextHopAddr::Ipv6(addr)),
+        IpAddr::V4(_) => {
+            warn!(%prefix, "filtering route with link-local next hop: no IPv6 local address");
+            None
+        }
+    }
+}
+
 /// iBGP: keep the path's next hop. Locally originated routes without one use
-/// the local address.
+/// the local address. Learned routes lose their link-local next hop, which is
+/// only valid on the link it was learned on (RFC 2545 Section 3).
 fn build_ibgp_next_hop(
     path: &Path,
     local_next_hop: IpAddr,
     prefix: &IpNetwork,
     ipv6_for_ipv4: bool,
 ) -> Option<NextHopAddr> {
-    let next_hop = if path.source().is_local() && path.next_hop().is_unspecified() {
-        local_next_hop.into()
+    let next_hop = if path.source().is_local() {
+        if path.next_hop().is_unspecified() {
+            local_next_hop.into()
+        } else {
+            *path.next_hop()
+        }
     } else {
-        *path.next_hop()
+        drop_link_local_next_hop(path.next_hop(), local_next_hop, prefix)?
     };
     checked_next_hop(prefix, next_hop, ipv6_for_ipv4)
 }
@@ -1272,6 +1308,57 @@ mod tests {
         assert_eq!(result[0].asn_list, vec![65001, 65002]);
         assert_eq!(result[1].segment_type, AsPathSegmentType::AsSet);
         assert_eq!(result[1].asn_list, vec![65003, 65004, 65005]);
+    }
+
+    #[test]
+    fn test_drop_link_local_next_hop() {
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let link_local: Ipv6Addr = "fe80::1".parse().unwrap();
+        let local_v6: IpAddr = "2001:db8::ff".parse().unwrap();
+        let local_v4: IpAddr = "10.0.0.1".parse().unwrap();
+        let prefix: IpNetwork = "2001:db8:1::/48".parse().unwrap();
+
+        let cases = [
+            (
+                "global + link-local -> global only",
+                NextHopAddr::Ipv6WithLinkLocal(global, link_local),
+                local_v6,
+                Some(NextHopAddr::Ipv6(global)),
+            ),
+            (
+                ":: + link-local -> local",
+                NextHopAddr::Ipv6WithLinkLocal(Ipv6Addr::UNSPECIFIED, link_local),
+                local_v6,
+                Some(local_v6.into()),
+            ),
+            (
+                "link-local only -> local",
+                NextHopAddr::Ipv6(link_local),
+                local_v6,
+                Some(local_v6.into()),
+            ),
+            (
+                "link-local only, no IPv6 local address -> filtered",
+                NextHopAddr::Ipv6(link_local),
+                local_v4,
+                None,
+            ),
+            (
+                "global -> preserved",
+                NextHopAddr::Ipv6(global),
+                local_v6,
+                Some(NextHopAddr::Ipv6(global)),
+            ),
+        ];
+
+        for (name, next_hop, local, expected) in cases {
+            assert_eq!(
+                drop_link_local_next_hop(&next_hop, local, &prefix),
+                expected,
+                "{}",
+                name
+            );
+        }
     }
 
     #[test]

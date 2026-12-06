@@ -127,6 +127,8 @@ the socket tests need Linux.
 - Say what a thing is, don't overexplain or justify it. Leave out where it
   comes from, which fn sets it, when to call it, and what the code already
   shows. Write `/// Resolved import policies.`
+- Don't refer to rogg in the third person in comments (`rogg sends ...`).
+  Write `we send ...`.
 - Use plain ASCII in comments and docs: write `Section`, not `§`, and `->`,
   not unicode arrows.
 
