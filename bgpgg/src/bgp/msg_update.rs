@@ -204,7 +204,7 @@ impl UpdateMessage {
         // BGP-LS Attribute (type 29) -- RFC 9552 Section 8.2.2: omit if absent
         if let Some(ref ls_attr) = path.attrs.ls_attr {
             path_attributes.push(PathAttribute {
-                flags: PathAttrFlag(PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE),
+                flags: PathAttrFlag(PathAttrFlag::OPTIONAL),
                 value: PathAttrValue::LsAttr(ls_attr.clone()),
             });
         }
@@ -2861,6 +2861,15 @@ mod tests {
 
             assert_eq!(msg.ls_nlri_list().len(), 1, "case: {}", tc.name);
             assert_eq!(msg.ls_attr().is_some(), tc.has_ls_attr, "case: {}", tc.name);
+
+            // RFC 9552 Section 5.3: optional, non-transitive
+            let ls_flags = msg
+                .path_attributes
+                .iter()
+                .find(|attr| matches!(attr.value, PathAttrValue::LsAttr(_)))
+                .map(|attr| attr.flags.0);
+            let expected_flags = tc.has_ls_attr.then_some(PathAttrFlag::OPTIONAL);
+            assert_eq!(ls_flags, expected_flags, "case: {}", tc.name);
 
             let decoded = UpdateMessage::from_bytes(msg.to_bytes(), DEFAULT_FORMAT).unwrap();
             assert_eq!(decoded.ls_nlri_list().len(), 1, "case: {}", tc.name);
