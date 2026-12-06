@@ -2318,7 +2318,7 @@ mod tests {
 
         for (name, ls_attr) in cases {
             let attr = PathAttribute::new(
-                PathAttrFlag(PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE),
+                PathAttrFlag(PathAttrFlag::OPTIONAL),
                 PathAttrValue::LsAttr(ls_attr.clone()),
             );
             let wire = write_path_attribute(&attr, true);
@@ -2338,7 +2338,7 @@ mod tests {
         value.extend_from_slice(&[0x01, 0x02]); // only 2 bytes available
 
         let mut wire = Vec::new();
-        wire.push(PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE); // flags
+        wire.push(PathAttrFlag::OPTIONAL); // flags
         wire.push(AttrType::LinkState as u8); // type 29
         wire.push(value.len() as u8); // length
         wire.extend_from_slice(&value);

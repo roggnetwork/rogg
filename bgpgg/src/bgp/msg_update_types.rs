@@ -327,7 +327,8 @@ impl AttrType {
             AttrType::ExtendedCommunities => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
             AttrType::As4Path => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
             AttrType::As4Aggregator => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
-            AttrType::LinkState => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
+            // RFC 9552 Section 5.3: optional, non-transitive
+            AttrType::LinkState => PathAttrFlag::OPTIONAL,
             AttrType::LargeCommunities => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
         }
     }
