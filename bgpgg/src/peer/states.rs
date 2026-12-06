@@ -531,7 +531,7 @@ impl Peer {
 
     /// Handle ManualStop event - sends admin shutdown notification and transitions to Idle
     pub(super) async fn handle_manual_stop(&mut self) -> Result<(), PeerError> {
-        self.manually_stopped = true;
+        self.set_manually_stopped();
         let notif = NotificationMessage::new(
             BgpError::Cease(CeaseSubcode::AdministrativeShutdown),
             Vec::new(),

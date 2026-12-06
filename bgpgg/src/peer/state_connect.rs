@@ -214,7 +214,7 @@ impl Peer {
             // RFC 4271 8.2.2: ManualStop in Connect state
             (BgpState::Idle, FsmEvent::ManualStop) => {
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
-                self.manually_stopped = true;
+                self.set_manually_stopped();
                 self.fsm.reset_connect_retry_counter();
                 self.fsm.timers.stop_connect_retry();
             }

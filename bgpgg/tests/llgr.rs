@@ -750,3 +750,33 @@ async fn test_llgr_consecutive_restart() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn test_disable_peer_flushes_stale_routes() {
+    // (phase, gr_restart_time, llgr_stale_time)
+    let cases = [("GR", 120, 0), ("LLGR", 1, 600)];
+
+    for (phase, gr_restart_time, llgr_stale_time) in cases {
+        let (server, mut fake) = setup_llgr(gr_restart_time, llgr_stale_time).await;
+        announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
+        drop(fake);
+
+        if llgr_stale_time > 0 {
+            poll_llgr_stale(&server, "10.0.0.0/24").await;
+        } else {
+            poll_peer_not_established(&server, "127.0.0.2").await;
+        }
+
+        server
+            .client
+            .disable_peer("127.0.0.2".to_string())
+            .await
+            .unwrap();
+        poll_routes_swept(
+            &server,
+            &format!("{phase}: stale route not removed on DisablePeer"),
+            Duration::from_secs(5),
+        )
+        .await;
+    }
+}

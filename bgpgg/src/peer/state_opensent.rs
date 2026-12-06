@@ -29,7 +29,7 @@ impl Peer {
         match (new_state, event) {
             // RFC 4271 8.2.2: ManualStop in session states
             (BgpState::Idle, FsmEvent::ManualStop) => {
-                self.manually_stopped = true;
+                self.set_manually_stopped();
                 let notif = NotificationMessage::new(
                     BgpError::Cease(CeaseSubcode::AdministrativeShutdown),
                     Vec::new(),

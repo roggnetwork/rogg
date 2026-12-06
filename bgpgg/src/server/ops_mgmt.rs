@@ -243,7 +243,7 @@ impl BgpServer {
                 self.handle_remove_peer(addr, response, bind_addr).await;
             }
             MgmtOp::DisablePeer { addr, response } => {
-                self.handle_disable_peer(addr, response);
+                self.handle_disable_peer(addr, response).await;
             }
             MgmtOp::EnablePeer { addr, response } => {
                 self.handle_enable_peer(addr, response);
@@ -567,7 +567,11 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    fn handle_disable_peer(&mut self, addr: String, response: oneshot::Sender<Result<(), String>>) {
+    async fn handle_disable_peer(
+        &mut self,
+        addr: String,
+        response: oneshot::Sender<Result<(), String>>,
+    ) {
         let _lock = match conf::fs::acquire_shared_lock(&self.config_path) {
             Ok(f) => f,
             Err(e) => {
@@ -594,6 +598,8 @@ impl BgpServer {
         if let Some(cfg) = self.config.find_peer_mut(peer_ip) {
             cfg.admin_down = true;
         }
+
+        self.remove_peer_routes(peer_ip).await;
 
         let _ = response.send(Ok(()));
     }

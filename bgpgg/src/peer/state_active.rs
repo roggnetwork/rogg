@@ -191,7 +191,7 @@ impl Peer {
                     let _ = self.send_notification(notif).await;
                 }
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
-                self.manually_stopped = true;
+                self.set_manually_stopped();
                 self.fsm.reset_connect_retry_counter();
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.stop_delay_open_timer();
