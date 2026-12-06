@@ -160,92 +160,155 @@ async fn test_max_prefix_limit() {
     }
 }
 
+/// Over the limit, only new prefixes are discarded: updates to accepted
+/// prefixes and withdrawals still apply, and discarded prefixes don't count.
 #[tokio::test]
-async fn test_max_prefix_over_limit_applies_withdrawals() {
-    let server1 = start_test_server(BgpConfig::new(
-        65001,
-        "127.0.0.1:0",
-        Ipv4Addr::new(1, 1, 1, 1),
-        300,
-    ))
-    .await;
-    let server2 = start_test_server(BgpConfig::new(
-        65002,
-        "127.0.0.2:0",
-        Ipv4Addr::new(2, 2, 2, 2),
-        300,
-    ))
-    .await;
+async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
+    // (name, action, allow_automatic_stop)
+    let test_cases = vec![
+        ("discard", MaxPrefixAction::Discard, None),
+        (
+            "terminate_no_auto_stop",
+            MaxPrefixAction::Terminate,
+            Some(false),
+        ),
+    ];
 
-    server1.add_peer(&server2).await;
-    server2
-        .client
-        .add_peer(
-            "127.0.0.1".to_string(),
-            Some(SessionConfig {
-                port: Some(server1.bgp_port as u32),
-                max_prefix: Some(MaxPrefixSetting {
-                    limit: 2,
-                    action: MaxPrefixAction::Terminate as i32,
+    for (name, action, allow_automatic_stop) in test_cases {
+        let server1 = start_test_server(BgpConfig::new(
+            65001,
+            "127.0.0.1:0",
+            Ipv4Addr::new(1, 1, 1, 1),
+            300,
+        ))
+        .await;
+        let server2 = start_test_server(BgpConfig::new(
+            65002,
+            "127.0.0.2:0",
+            Ipv4Addr::new(2, 2, 2, 2),
+            300,
+        ))
+        .await;
+
+        server1.add_peer(&server2).await;
+        server2
+            .client
+            .add_peer(
+                "127.0.0.1".to_string(),
+                Some(SessionConfig {
+                    port: Some(server1.bgp_port as u32),
+                    max_prefix: Some(MaxPrefixSetting {
+                        limit: 2,
+                        action: action as i32,
+                    }),
+                    allow_automatic_stop,
+                    ..Default::default()
                 }),
-                allow_automatic_stop: Some(false),
-                ..Default::default()
-            }),
+            )
+            .await
+            .expect("Failed to add peer");
+        apply_permit_all_routes(&server1, &server2).await;
+        poll_until(
+            || async { verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await },
+            "Timeout waiting for peering",
         )
-        .await
-        .expect("Failed to add peer");
-    apply_permit_all_routes(&server1, &server2).await;
-    poll_until(
-        || async { verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await },
-        "Timeout waiting for peering",
-    )
-    .await;
+        .await;
 
-    // Two routes fit, the other two are over the limit
-    let prefixes: Vec<String> = (0..4).map(|i| format!("10.{}.0.0/24", i)).collect();
-    for (count, prefix) in prefixes.iter().enumerate() {
+        // 10.0 and 10.1 fit, 10.2 and 10.3 are over the limit, then 10.1 is
+        // re-announced with a new MED.
+        let steps = [
+            ("10.0.0.0/24", None),
+            ("10.1.0.0/24", None),
+            ("10.2.0.0/24", None),
+            ("10.3.0.0/24", None),
+            ("10.1.0.0/24", Some(50)),
+        ];
+        for (count, (prefix, med)) in steps.iter().enumerate() {
+            announce_route(
+                &server1,
+                RouteParams::Ip(Box::new(IpRouteParams {
+                    prefix: prefix.to_string(),
+                    next_hop: "1.1.1.1".to_string(),
+                    med: *med,
+                    ..Default::default()
+                })),
+            )
+            .await;
+            poll_peer_stats(
+                &server2,
+                &server1.address.to_string(),
+                ExpectedStats {
+                    min_update_received: Some(count as u64 + 1),
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        // Exact RIB: 10.2 and 10.3 were discarded, 10.1 has the new MED
+        poll_rib(&[(
+            &server2,
+            vec![
+                expected_route("10.0.0.0/24", PathParams::from_peer(&server1)),
+                expected_route(
+                    "10.1.0.0/24",
+                    PathParams {
+                        med: Some(50),
+                        ..PathParams::from_peer(&server1)
+                    },
+                ),
+            ],
+        )])
+        .await;
+
+        // The withdrawal applies and frees room for a new prefix
+        server1
+            .client
+            .remove_route(RemoveRouteRequest {
+                key: Some(remove_route_request::Key::Prefix("10.0.0.0/24".to_string())),
+            })
+            .await
+            .expect("Failed to remove route");
+        poll_rib(&[(
+            &server2,
+            vec![expected_route(
+                "10.1.0.0/24",
+                PathParams {
+                    med: Some(50),
+                    ..PathParams::from_peer(&server1)
+                },
+            )],
+        )])
+        .await;
+
         announce_route(
             &server1,
             RouteParams::Ip(Box::new(IpRouteParams {
-                prefix: prefix.clone(),
+                prefix: "10.4.0.0/24".to_string(),
                 next_hop: "1.1.1.1".to_string(),
                 ..Default::default()
             })),
         )
         .await;
-        poll_peer_stats(
+        poll_rib(&[(
             &server2,
-            &server1.address.to_string(),
-            ExpectedStats {
-                min_update_received: Some(count as u64 + 1),
-                ..Default::default()
-            },
-        )
+            vec![
+                expected_route(
+                    "10.1.0.0/24",
+                    PathParams {
+                        med: Some(50),
+                        ..PathParams::from_peer(&server1)
+                    },
+                ),
+                expected_route("10.4.0.0/24", PathParams::from_peer(&server1)),
+            ],
+        )])
         .await;
+        assert!(
+            verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await,
+            "Test case {}: peer should remain established",
+            name
+        );
     }
-
-    // Still over the limit after this withdrawal
-    server1
-        .client
-        .remove_route(RemoveRouteRequest {
-            key: Some(remove_route_request::Key::Prefix(prefixes[0].clone())),
-        })
-        .await
-        .expect("Failed to remove route");
-
-    poll_until(
-        || async {
-            let routes = server2
-                .client
-                .list_routes(ListRoutesRequest::default())
-                .await
-                .expect("Failed to get routes");
-            routes.len() == 1
-        },
-        "Timeout waiting for the withdrawal to be applied",
-    )
-    .await;
-    assert!(verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await);
 }
 
 #[tokio::test]

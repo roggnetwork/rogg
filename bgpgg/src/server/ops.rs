@@ -741,17 +741,32 @@ impl BgpServer {
         let local_bgp_id = self.config.router_id;
         let cluster_id = self.config.cluster_id();
 
-        // Extract announced/withdrawn for adj-rib-in and validation checks
-        let (announced, withdrawn) = PendingRoute::split(&routes);
+        // Announcements for AFI/SAFI validation, before max-prefix drops any
+        let (announced, _) = PendingRoute::split(&routes);
 
-        // Store ALL routes in adj-rib-in first (RFC 4271 3.2: "unprocessed")
-        for (key, path_id) in &withdrawn {
-            peer.adj_rib_in.remove_route(key, *path_id);
-        }
-        for route_path in &announced {
-            peer.adj_rib_in
-                .add_route(route_path.key.clone(), Arc::clone(&route_path.path));
-        }
+        // Store routes in adj-rib-in in arrival order (RFC 4271 3.2: "unprocessed").
+        // A new prefix over its family's max-prefix limit is dropped instead.
+        let mut over_limit: HashSet<AfiSafi> = HashSet::new();
+        routes.retain(|route| match route {
+            PendingRoute::Withdraw((key, path_id)) => {
+                peer.adj_rib_in.remove_route(key, *path_id);
+                true
+            }
+            PendingRoute::Announce(route_path) => {
+                let family = route_path.key.afi_safi();
+                let over = max_prefix_for_family.get(&family).is_some_and(|setting| {
+                    peer.adj_rib_in
+                        .exceeds_limit(&route_path.key, setting.limit as usize)
+                });
+                if over {
+                    over_limit.insert(family);
+                    return false;
+                }
+                peer.adj_rib_in
+                    .add_route(route_path.key.clone(), Arc::clone(&route_path.path));
+                true
+            }
+        });
 
         // AFI/SAFI validation (RFC 4760 Section 7)
         if !announced.is_empty() && !validate_afi_safi(peer, &announced, &negotiated_afi_safis) {
@@ -771,41 +786,19 @@ impl BgpServer {
             scrub_ebgp_pending_routes(&mut routes);
         }
 
-        // Per-family max-prefix check: each family uses its own override or falls back
-        // to the peer-level max_prefix setting.
-        let families_in_update: HashSet<AfiSafi> =
-            routes.iter().map(|r| r.route_key().afi_safi()).collect();
-        let mut discard_families: HashSet<AfiSafi> = HashSet::new();
-        for family in &families_in_update {
-            if let Some(setting) = max_prefix_for_family.get(family) {
-                let current = peer.adj_rib_in.family_count(family);
-                if current > setting.limit as usize {
-                    match setting.action {
-                        MaxPrefixAction::Terminate => {
-                            warn!(%peer_ip, %family, limit = setting.limit, current,
-                                  "max prefix limit exceeded");
-                            if peer_cfg.allow_automatic_stop {
-                                self.handle_max_prefix_terminate(peer_ip).await;
-                                return;
-                            }
-                            warn!(%peer_ip, %family,
-                                  "allow_automatic_stop=false, discarding announcements");
-                            discard_families.insert(*family);
-                        }
-                        MaxPrefixAction::Discard => {
-                            warn!(%peer_ip, %family, limit = setting.limit, current,
-                                  "max prefix limit reached, discarding new prefixes");
-                            discard_families.insert(*family);
-                        }
-                    }
-                }
+        // Max-prefix: each family uses its own override or falls back to the
+        // peer-level setting.
+        for family in &over_limit {
+            let Some(setting) = max_prefix_for_family.get(family) else {
+                continue;
+            };
+            warn!(%peer_ip, %family, limit = setting.limit, "max prefix limit exceeded");
+            if matches!(setting.action, MaxPrefixAction::Terminate) && peer_cfg.allow_automatic_stop
+            {
+                self.handle_max_prefix_terminate(peer_ip).await;
+                return;
             }
-        }
-        if !discard_families.is_empty() {
-            routes.retain(|r| match r {
-                PendingRoute::Announce(rp) => !discard_families.contains(&rp.key.afi_safi()),
-                PendingRoute::Withdraw(_) => true,
-            });
+            warn!(%peer_ip, %family, "discarding new prefixes over the limit");
         }
 
         // Import policy + loc-rib update (routes processed in arrival order)

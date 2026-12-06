@@ -92,6 +92,12 @@ impl AdjRibIn {
         self.tables.family_count(family)
     }
 
+    /// True if adding `key` would take its family over `limit` prefixes.
+    /// Replacing a prefix already stored never does.
+    pub fn exceeds_limit(&self, key: &RouteKey, limit: usize) -> bool {
+        self.get_route(key).is_none() && self.family_count(&key.afi_safi()) >= limit
+    }
+
     pub fn clear(&mut self) {
         self.tables.clear();
     }
@@ -125,9 +131,9 @@ impl AdjRibIn {
 mod tests {
     use super::*;
     use crate::bgp::msg_update::{AsPathSegment, AsPathSegmentType};
-    use crate::net::Ipv4Net;
+    use crate::net::{Ipv4Net, Ipv6Net};
     use crate::test_helpers::*;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     fn test_peer_ip() -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
@@ -194,6 +200,36 @@ mod tests {
         expected.sort_by_key(|r| format!("{:?}", r.key));
 
         assert_eq!(routes, expected);
+    }
+
+    #[test]
+    fn test_exceeds_limit() {
+        let ipv4 = |octet: u8| {
+            prefix_key(IpNetwork::V4(Ipv4Net {
+                address: Ipv4Addr::new(10, octet, 0, 0),
+                prefix_length: 24,
+            }))
+        };
+        let ipv6 = prefix_key(IpNetwork::V6(Ipv6Net {
+            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            prefix_length: 32,
+        }));
+        let mut rib_in = AdjRibIn::new();
+        for octet in 0..2 {
+            rib_in.add_route(ipv4(octet), create_test_path(test_peer_ip(), test_bgp_id()));
+        }
+
+        // (name, key, limit, expected)
+        let test_cases = vec![
+            ("new prefix at limit", ipv4(2), 2, true),
+            ("new prefix under limit", ipv4(2), 3, false),
+            ("stored prefix at limit", ipv4(0), 2, false),
+            ("other family at limit", ipv6, 2, false),
+            ("new prefix with zero limit", ipv4(2), 0, true),
+        ];
+        for (name, key, limit, expected) in test_cases {
+            assert_eq!(rib_in.exceeds_limit(&key, limit), expected, "{}", name);
+        }
     }
 
     #[test]
