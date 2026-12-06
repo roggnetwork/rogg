@@ -17,7 +17,7 @@
 mod utils;
 pub use utils::*;
 
-use rogg::bgp::wire::msg::Message;
+use rogg::bgp::wire::msg::{Message, BGP_MARKER};
 use rogg::bgp::wire::msg_notification::{BgpError, OpenMessageError};
 use rogg::bgp::wire::msg_open::OpenMessage;
 use std::net::Ipv4Addr;
@@ -111,4 +111,30 @@ async fn test_open_bgp_identifier_validation() {
             peer.read_keepalive().await;
         }
     }
+}
+
+/// RFC 4271 Section 6.2: an unrecognized Optional Parameter must be answered
+/// with Unsupported Optional Parameters.
+#[tokio::test]
+async fn test_open_unrecognized_optional_parameter_type() {
+    let (_server, mut peer) = setup_server_and_fake_peer().await;
+
+    // Capabilities param (MP IPv4 unicast) plus unassigned param type 200.
+    let mut params = vec![2u8, 6];
+    params.extend_from_slice(&build_multiprotocol_capability_ipv4_unicast());
+    params.extend_from_slice(&[200, 2, 0xAA, 0xBB]);
+    let mut body = vec![4u8];
+    body.extend_from_slice(&65002u16.to_be_bytes());
+    body.extend_from_slice(&300u16.to_be_bytes());
+    body.extend_from_slice(&u32::from(Ipv4Addr::new(2, 2, 2, 2)).to_be_bytes());
+    body.push(params.len() as u8);
+    body.extend_from_slice(&params);
+    peer.send_raw(&build_raw_message(BGP_MARKER, None, 1, &body))
+        .await;
+
+    let notif = peer.read_notification().await;
+    assert_eq!(
+        notif.error(),
+        &BgpError::OpenMessageError(OpenMessageError::UnsupportedOptionalParameter)
+    );
 }
