@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use bgpgg::grpc::proto::RpkiValidation;
-use bgpgg::grpc::BgpClient;
+use rogg::bgp::grpc::proto::RpkiValidation;
+use rogg::bgp::grpc::BgpClient;
 
 pub async fn show_caches(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
     let resp = client.list_rpki_caches().await?;

@@ -6,10 +6,10 @@ How to write tests for rogg. For the commands that run them, see
 | Where | What | Runs |
 |---|---|---|
 | `#[cfg(test)]` modules in `src/` | unit tests | `cargo test -p <crate> --lib` |
-| `bgpgg/tests/` | bgpgg integration tests: in-process servers over real TCP | `cargo test -p bgpgg --test <file>` |
-| `ggsh/tests/` | ggsh end to end: real `bgpggd` and `ggsh` subprocesses | `cargo test -p ggsh --test bgp` |
-| `systests/` | shell tests against release binaries | `make systest` |
-| `bgpgg/loadtests/` | load tests | `make loadtest` |
+| `rogg/tests/` | integration tests: in-process servers over real TCP | `cargo test -p rogg --test <file>` |
+| `ggsh/tests/` | ggsh end to end: real `rogg-bgpd` and `ggsh` subprocesses | `cargo test -p ggsh --test bgp` |
+| `systests/` | shell tests against release binaries in `${CARGO_TARGET_DIR:-target}/release`, or `BGPD` / `GGSH` | `make systest` |
+| `loadtests/` | load tests | `make loadtest` |
 
 ## Rules
 
@@ -21,9 +21,9 @@ How to write tests for rogg. For the commands that run them, see
 - Use `FakePeer` when you need exact control over the FSM or want to send
   malformed bytes.
 
-## bgpgg integration tests
+## BGP integration tests
 
-Helpers are in `bgpgg/tests/utils/common.rs`. Each test file starts with
+Helpers are in `rogg/tests/utils/common.rs`. Each test file starts with
 `mod utils; pub use utils::*;`.
 
 ### Server setup
@@ -85,7 +85,7 @@ poll_until(
 
 ### Example
 
-From `bgpgg/tests/basic.rs`:
+From `rogg/tests/bgp_basic.rs`:
 
 ```rust
 #[tokio::test]
@@ -141,7 +141,7 @@ To build malformed messages:
 - `build_attr_bytes(flags, type_code, len, value)` and ready-made attributes
   such as `attr_origin_igp()`, `attr_as_path_empty()`, `attr_next_hop(ip)`.
 
-From `bgpgg/tests/errors_header.rs`:
+From `rogg/tests/bgp_errors_header.rs`:
 
 ```rust
 #[tokio::test]
@@ -173,10 +173,10 @@ async fn test_invalid_marker() {
 ## ggsh tests
 
 `ggsh/tests/common` has the `Rogg` harness. `Rogg::new(seed_conf)` writes
-`rogg.conf` into a temp dir, starts a real `bgpggd` on it, and runs the real
+`rogg.conf` into a temp dir, starts a real `rogg-bgpd` on it, and runs the real
 `ggsh` binary against it. Check results with `rogg.client` (gRPC) or by
 reading `rogg.conf` back.
 
-The binaries come from `BGPGGD_BIN` / `GGSH_BIN`, or from
+The binaries come from `ROGG_BGPD_BIN` / `GGSH_BIN`, or from
 `{debug,release}` in the test's own target dir (`CARGO_TARGET_DIR` works). Rebuild them before you run these tests
-(`cargo build --bin bgpggd --bin ggsh`), or you test stale binaries.
+(`cargo build --bin rogg-bgpd --bin ggsh`), or you test stale binaries.

@@ -5,8 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BGPGGD="${BGPGGD:-$PROJECT_DIR/target/release/bgpggd}"
-GGSH="${GGSH:-$PROJECT_DIR/target/release/ggsh}"
+# Same dir cargo builds into, so a CARGO_TARGET_DIR outside the repo works.
+RELEASE_DIR="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/release"
+BGPD="${BGPD:-$RELEASE_DIR/rogg-bgpd}"
+GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 
 ggsh_configure() {
     local grpc=$1 conf=$2
@@ -18,7 +20,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | "$GGSH" --bgpgg-addr "$grpc" --config "$conf" >/dev/null
+    } | "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
 }
 
 PEER1_PID=
@@ -74,16 +76,16 @@ service bgp {
 EOF
 
 echo "Starting peer1 (ASN 65001, 127.0.0.1:14179, router-id 1.1.1.1)..."
-"$BGPGGD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+"$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
 PEER1_PID=$!
 
 echo "Starting peer2 (ASN 65001, 127.0.0.2:14179, router-id 2.2.2.2)..."
-"$BGPGGD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+"$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
 PEER2_PID=$!
 
 echo "Waiting for gRPC..."
-poll_until "peer1 gRPC not ready" 10 "$GGSH --bgpgg-addr $P1_GRPC show bgp summary"
-poll_until "peer2 gRPC not ready" 10 "$GGSH --bgpgg-addr $P2_GRPC show bgp summary"
+poll_until "peer1 gRPC not ready" 10 "$GGSH --bgp-addr $P1_GRPC show bgp summary"
+poll_until "peer2 gRPC not ready" 10 "$GGSH --bgp-addr $P2_GRPC show bgp summary"
 
 echo "Adding peers..."
 ggsh_configure "$P1_GRPC" "$TMPDIR/peer1.conf" \
@@ -95,7 +97,7 @@ ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
 
 echo "Waiting for session to establish..."
 poll_until "Peering failed to establish" 30 \
-    "$GGSH --bgpgg-addr $P1_GRPC show bgp summary | grep -q Established"
+    "$GGSH --bgp-addr $P1_GRPC show bgp summary | grep -q Established"
 
 echo "Announcing 10.99.0.0/24 from peer2..."
 ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
@@ -103,33 +105,33 @@ ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
 
 echo "Waiting for route to propagate..."
 poll_until "Route did not propagate" 10 \
-    "$GGSH --bgpgg-addr $P1_GRPC show bgp routes | grep -q 10.99.0.0/24"
+    "$GGSH --bgp-addr $P1_GRPC show bgp routes | grep -q 10.99.0.0/24"
 
 # --- ggsh tests ---
 
 echo ""
 echo "=== ggsh one-shot: show bgp summary ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" show bgp summary)
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp summary)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "Established" || { echo "FAIL: expected Established in summary"; exit 1; }
 echo "$OUTPUT" | grep -q "127.0.0.2" || { echo "FAIL: expected peer address in summary"; exit 1; }
 echo "  ok"
 
 echo "=== ggsh one-shot: show bgp routes ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" show bgp routes)
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp routes)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "10.99.0.0/24" || { echo "FAIL: expected route in routes"; exit 1; }
 echo "  ok"
 
 echo "=== ggsh one-shot: show bgp peers ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" show bgp peers)
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp peers)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "127.0.0.2" || { echo "FAIL: expected peer in peers list"; exit 1; }
 echo "$OUTPUT" | grep -q "Established" || { echo "FAIL: expected Established in peers list"; exit 1; }
 echo "  ok"
 
 echo "=== ggsh one-shot: show bgp peers <addr> ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" show bgp peers 127.0.0.2)
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp peers 127.0.0.2)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "127.0.0.2" || { echo "FAIL: expected peer address in detail"; exit 1; }
 echo "$OUTPUT" | grep -q "65001" || { echo "FAIL: expected ASN in peer detail"; exit 1; }
@@ -142,13 +144,13 @@ echo "$OUTPUT" | grep -q "ggsh" || { echo "FAIL: expected ggsh in version"; exit
 echo "  ok"
 
 echo "=== ggsh piped mode ==="
-OUTPUT=$(echo "show bgp summary" | "$GGSH" --bgpgg-addr "$P1_GRPC")
+OUTPUT=$(echo "show bgp summary" | "$GGSH" --bgp-addr "$P1_GRPC")
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "Established" || { echo "FAIL: expected Established in piped output"; exit 1; }
 echo "  ok"
 
 echo "=== ggsh stdin with multiple commands ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" <<'EOF'
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" <<'EOF'
 show bgp summary
 show bgp routes
 exit
@@ -160,7 +162,7 @@ echo "$OUTPUT" | grep -q "10.99.0.0/24" || { echo "FAIL: expected route in stdin
 echo "  ok"
 
 echo "=== ggsh incomplete command: show bgp ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" show bgp 2>&1 || true)
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp 2>&1 || true)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "summary" || { echo "FAIL: expected summary in subcommands"; exit 1; }
 echo "$OUTPUT" | grep -q "peers" || { echo "FAIL: expected peers in subcommands"; exit 1; }
@@ -168,7 +170,7 @@ echo "$OUTPUT" | grep -q "routes" || { echo "FAIL: expected routes in subcommand
 echo "  ok"
 
 echo "=== ggsh interactive: error does not exit ==="
-OUTPUT=$("$GGSH" --bgpgg-addr "$P1_GRPC" <<'EOF'
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" <<'EOF'
 show bogus
 show bgp summary
 exit
@@ -179,28 +181,28 @@ echo "$OUTPUT" | grep -q "Established" || { echo "FAIL: expected Established aft
 echo "  ok"
 
 echo "=== ggsh error: unknown command ==="
-if "$GGSH" --bgpgg-addr "$P1_GRPC" show bogus 2>/dev/null; then
+if "$GGSH" --bgp-addr "$P1_GRPC" show bogus 2>/dev/null; then
     echo "FAIL: expected non-zero exit for unknown command"
     exit 1
 fi
 echo "  ok"
 
 echo "=== ggsh error: trailing tokens after prefix ==="
-if "$GGSH" --bgpgg-addr "$P1_GRPC" show bgp routes 10.99.0.0/24 random string 2>/dev/null; then
+if "$GGSH" --bgp-addr "$P1_GRPC" show bgp routes 10.99.0.0/24 random string 2>/dev/null; then
     echo "FAIL: expected non-zero exit for trailing tokens"
     exit 1
 fi
 echo "  ok"
 
 echo "=== ggsh error: trailing tokens after version ==="
-if "$GGSH" --bgpgg-addr "$P1_GRPC" show version extra 2>/dev/null; then
+if "$GGSH" --bgp-addr "$P1_GRPC" show version extra 2>/dev/null; then
     echo "FAIL: expected non-zero exit for trailing tokens"
     exit 1
 fi
 echo "  ok"
 
 echo "=== ggsh error: trailing tokens after safi ==="
-if "$GGSH" --bgpgg-addr "$P1_GRPC" show bgp routes ipv4 unicast extra 2>/dev/null; then
+if "$GGSH" --bgp-addr "$P1_GRPC" show bgp routes ipv4 unicast extra 2>/dev/null; then
     echo "FAIL: expected non-zero exit for trailing tokens"
     exit 1
 fi

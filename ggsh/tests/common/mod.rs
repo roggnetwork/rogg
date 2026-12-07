@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Subprocess harness for end-to-end ggsh tests. Spawns a real `bgpggd`
+//! Subprocess harness for end-to-end ggsh tests. Spawns a real `rogg-bgpd`
 //! and shells out to a real `ggsh`, both pointed at an isolated tempdir.
-//! State is verified via `bgpgg::grpc::BgpClient` and by re-parsing
+//! State is verified via `rogg::bgp::grpc::BgpClient` and by re-parsing
 //! `rogg.conf` from disk.
 
 #![allow(dead_code)]
@@ -28,13 +28,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use bgpgg::grpc::BgpClient;
-use conf::bgp::BgpConfig;
-use conf::fs::{DaemonKind, StatusFile};
-use conf::testutil::TempDir;
+use rogg::bgp::grpc::BgpClient;
+use rogg::conf::bgp::BgpConfig;
+use rogg::conf::fs::{DaemonKind, StatusFile};
+use rogg::conf::testutil::TempDir;
 use uuid::Uuid;
 
-/// Subprocess-based ggsh harness. Each `Rogg` owns one `bgpggd` child
+/// Subprocess-based ggsh harness. Each `Rogg` owns one `rogg-bgpd` child
 /// plus a tempdir scoped to it: rogg.conf, runtime status file, history --
 /// all live under the tempdir so parallel tests cannot trample each other.
 pub struct Rogg {
@@ -58,12 +58,12 @@ pub struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(conf::fs::lock_path_for(&self.config_path));
+        let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&self.config_path));
     }
 }
 
 impl Rogg {
-    /// Spawn `bgpggd` against a freshly seeded `rogg.conf`. The seed
+    /// Spawn `rogg-bgpd` against a freshly seeded `rogg.conf`. The seed
     /// must contain `grpc-listen-addr 127.0.0.1:0` so the kernel picks
     /// a free port -- the harness reads the bound port from the
     /// daemon's runtime status file.
@@ -78,8 +78,8 @@ impl Rogg {
             std::fs::create_dir_all(dir).expect("create harness scratch dir");
         }
 
-        let bgpggd_bin = bgpggd_bin_path();
-        let mut daemon = Command::new(&bgpggd_bin)
+        let bgpd_bin = bgpd_bin_path();
+        let mut daemon = Command::new(&bgpd_bin)
             .arg("--config")
             .arg(&config_path)
             .arg("--runtime-dir")
@@ -87,7 +87,7 @@ impl Rogg {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap_or_else(|e| panic!("spawn {}: {}", bgpggd_bin.display(), e));
+            .unwrap_or_else(|e| panic!("spawn {}: {}", bgpd_bin.display(), e));
 
         let url = match wait_for_status(&runtime_dir, &mut daemon, Duration::from_secs(10)) {
             Ok(s) => format!("http://{}", s.grpc_addr),
@@ -130,9 +130,9 @@ impl Rogg {
     /// Acquire the EX session lock for an imperative gRPC mutation. The
     /// returned guard cleans up on drop.
     pub fn session(&self) -> Session {
-        let uuid = conf::fs::make_session_uuid();
-        let lock =
-            conf::fs::acquire_exclusive_lock(&self.config_path, uuid).expect("acquire EX lock");
+        let uuid = rogg::conf::fs::make_session_uuid();
+        let lock = rogg::conf::fs::acquire_exclusive_lock(&self.config_path, uuid)
+            .expect("acquire EX lock");
         Session {
             uuid,
             _lock: lock,
@@ -141,7 +141,7 @@ impl Rogg {
     }
 
     /// Pre-built `Command` with `--config` and `--runtime-dir` set.
-    /// `--bgpgg-addr` is intentionally omitted so the run exercises the
+    /// `--bgp-addr` is intentionally omitted so the run exercises the
     /// runtime-status autodiscovery path. `XDG_STATE_HOME` is scoped to
     /// the tempdir so each test gets its own ggsh history file.
     fn ggsh_command(&self) -> Command {
@@ -342,8 +342,8 @@ impl Drop for Rogg {
     }
 }
 
-fn bgpggd_bin_path() -> PathBuf {
-    bin_path("BGPGGD_BIN", "bgpggd")
+fn bgpd_bin_path() -> PathBuf {
+    bin_path("ROGG_BGPD_BIN", "rogg-bgpd")
 }
 
 fn ggsh_bin_path() -> PathBuf {
@@ -377,7 +377,7 @@ fn bin_path(env_var: &str, name: &str) -> PathBuf {
 /// Poll for the daemon's runtime status file. Aborts early if the
 /// process exited (so test failures point at the daemon's stderr
 /// rather than a 10-second hang).
-/// Poll the daemon's runtime dir for the bgpggd status file.
+/// Poll the daemon's runtime dir for the rogg-bgpd status file.
 fn wait_for_status(
     dir: &Path,
     daemon: &mut Child,
@@ -388,7 +388,7 @@ fn wait_for_status(
         if let Some(status) = daemon.try_wait().ok().flatten() {
             return Err(format!("daemon exited early: {}", status));
         }
-        if let Ok(parsed) = conf::fs::read_status(dir, DaemonKind::Bgp) {
+        if let Ok(parsed) = rogg::conf::fs::read_status(dir, DaemonKind::Bgp) {
             return Ok(parsed);
         }
         std::thread::sleep(Duration::from_millis(50));

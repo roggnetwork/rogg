@@ -15,9 +15,9 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use conf::bgp::{Afi, Safi, TransportType};
-use conf::language::{Root, Service};
-use conf::language_bgp::{
+use rogg::conf::bgp::{Afi, Safi, TransportType};
+use rogg::conf::language::{Root, Service};
+use rogg::conf::language_bgp::{
     BgpLsBlock, BgpLsKey, BgpServiceBody, BmpServerBlock, BmpServerKey, CloudwatchEmfBlock,
     FamilyBlock, FamilyDirective, FamilyDirectiveKey, OriginateRoute, PeerBlock, PeerKey,
     PolicyBlock, PolicyRule, PrefixListBlock, PrometheusBlock, RpkiCacheBlock, RpkiCacheKey,
@@ -31,7 +31,8 @@ pub fn enter_configure(shell: &mut Shell) -> Result<(), String> {
         return Err("already in configure mode".into());
     }
 
-    let session_lock = conf::fs::acquire_exclusive_lock(&shell.config_path, shell.session_uuid)?;
+    let session_lock =
+        rogg::conf::fs::acquire_exclusive_lock(&shell.config_path, shell.session_uuid)?;
 
     let text = match std::fs::read_to_string(&shell.config_path) {
         Ok(t) => t,
@@ -45,11 +46,11 @@ pub fn enter_configure(shell: &mut Shell) -> Result<(), String> {
         }
     };
 
-    let root = match conf::language::parse(&text) {
+    let root = match rogg::conf::language::parse(&text) {
         Ok(r) => r,
         Err(e) => {
             drop(session_lock);
-            let _ = std::fs::remove_file(conf::fs::lock_path_for(&shell.config_path));
+            let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&shell.config_path));
             return Err(format!(
                 "failed to parse {}: {}",
                 shell.config_path.display(),
@@ -89,7 +90,7 @@ pub async fn commit_configure(shell: &mut Shell) -> Result<(), String> {
             while !matches!(shell.levels.last(), Some(ShellLevel::Root) | None) {
                 shell.levels.pop();
             }
-            let _ = std::fs::remove_file(conf::fs::lock_path_for(&shell.config_path));
+            let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&shell.config_path));
             shell.session_lock = None;
             shell.candidate = None;
             Ok(())
@@ -132,7 +133,7 @@ pub async fn show_diff(shell: &mut Shell) -> Result<(), String> {
     let running = if running_text.trim().is_empty() {
         Root::default()
     } else {
-        conf::language::parse(&running_text)
+        rogg::conf::language::parse(&running_text)
             .map_err(|e| format!("failed to parse running config: {}", e))?
     };
 
@@ -248,10 +249,12 @@ pub fn apply_set_prefix_list_entry(
     let body = bgp_body_mut(shell)?;
     let plist = prefix_list_mut(body, name);
     if !plist.prefixes.iter().any(|e| e.prefix == prefix) {
-        plist.prefixes.push(conf::language_bgp::PrefixListEntry {
-            prefix: prefix.to_string(),
-            range: None,
-        });
+        plist
+            .prefixes
+            .push(rogg::conf::language_bgp::PrefixListEntry {
+                prefix: prefix.to_string(),
+                range: None,
+            });
     }
     Ok(())
 }
@@ -960,8 +963,8 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
 
-    use conf::fs::lock_path_for;
-    use conf::testutil::TempDir;
+    use rogg::conf::fs::lock_path_for;
+    use rogg::conf::testutil::TempDir;
 
     fn test_shell(config_path: PathBuf) -> Shell {
         Shell::new(HashMap::new(), None, config_path)
@@ -1018,7 +1021,8 @@ mod tests {
     fn test_enter_fails_when_locked() {
         let dir = TempDir::new().unwrap();
         let config_path = dir.path().join("rogg.conf");
-        let _holder = conf::fs::acquire_exclusive_lock(&config_path, uuid::Uuid::new_v4()).unwrap();
+        let _holder =
+            rogg::conf::fs::acquire_exclusive_lock(&config_path, uuid::Uuid::new_v4()).unwrap();
 
         let mut shell = test_shell(config_path);
         let err = enter_configure(&mut shell).expect_err("should fail when locked");
@@ -1044,7 +1048,7 @@ mod tests {
         let config_path = dir.path().join("rogg.conf");
         let lock_path = lock_path_for(&config_path);
         let holder_uuid = uuid::Uuid::new_v4();
-        let _holder = conf::fs::acquire_exclusive_lock(&config_path, holder_uuid).unwrap();
+        let _holder = rogg::conf::fs::acquire_exclusive_lock(&config_path, holder_uuid).unwrap();
 
         let mut shell_b = test_shell(config_path);
         enter_configure(&mut shell_b).expect_err("ggsh-B enter rejected");

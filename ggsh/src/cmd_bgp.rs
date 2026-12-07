@@ -13,12 +13,12 @@
 // limitations under the License.
 
 use crate::util::{parse_afi, parse_safi};
-use bgpgg::grpc::proto::{
+use rogg::bgp::grpc::proto::{
     extended_community, route, AddPathSendMode, AdminState, AsPathSegment, AsPathSegmentType,
     BgpState, ExtendedCommunity, LargeCommunity, ListRoutesRequest, LsNlri, LsNlriType,
     LsProtocolId, Path, RibType, Route,
 };
-use bgpgg::grpc::BgpClient;
+use rogg::bgp::grpc::BgpClient;
 
 pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
     let info = client.get_server_info().await?;

@@ -15,8 +15,10 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BGPGGD="${BGPGGD:-$PROJECT_DIR/target/release/bgpggd}"
-GGSH="${GGSH:-$PROJECT_DIR/target/release/ggsh}"
+# Same dir cargo builds into, so a CARGO_TARGET_DIR outside the repo works.
+RELEASE_DIR="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/release"
+BGPD="${BGPD:-$RELEASE_DIR/rogg-bgpd}"
+GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 
 # Drive ggsh through configure mode inside a netns. Each `cmd` arg is one
 # line inside `service bgp`. NS is the netns to exec the ggsh in.
@@ -30,7 +32,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | ip netns exec "$ns" "$GGSH" --bgpgg-addr "$grpc" --config "$conf" >/dev/null
+    } | ip netns exec "$ns" "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
 }
 
 PEER1_PID=
@@ -110,20 +112,20 @@ service bgp {
 }
 CONF
 
-    # Start bgpggd in each namespace
+    # Start rogg-bgpd in each namespace
     echo "Starting peer1 in $NS1..."
-    ip netns exec "$NS1" "$BGPGGD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
     PEER1_PID=$!
 
     echo "Starting peer2 in $NS2..."
-    ip netns exec "$NS2" "$BGPGGD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
     PEER2_PID=$!
 
     echo "Waiting for gRPC..."
     poll_until "peer1 gRPC not ready" 10 \
-        "ip netns exec $NS1 $GGSH --bgpgg-addr $p1_grpc show bgp summary"
+        "ip netns exec $NS1 $GGSH --bgp-addr $p1_grpc show bgp summary"
     poll_until "peer2 gRPC not ready" 10 \
-        "ip netns exec $NS2 $GGSH --bgpgg-addr $p2_grpc show bgp summary"
+        "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp summary"
 
     echo "Adding peers with link-local addresses..."
     ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
@@ -137,14 +139,14 @@ CONF
 
     echo "Waiting for BGP session to establish..."
     poll_until "Link-local peering failed to establish" 30 \
-        "ip netns exec $NS1 $GGSH --bgpgg-addr $p1_grpc show bgp summary | grep -q Established"
+        "ip netns exec $NS1 $GGSH --bgp-addr $p1_grpc show bgp summary | grep -q Established"
     echo "  established"
 
     echo "Announcing route over link-local session..."
     ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
         "originate 10.99.0.0/24 nexthop 192.168.1.1"
     poll_until "Route did not propagate over link-local" 10 \
-        "ip netns exec $NS2 $GGSH --bgpgg-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
+        "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
     echo "  propagated"
 
     cleanup

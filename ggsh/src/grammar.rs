@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use conf::language_bgp::{
+use rogg::conf::language_bgp::{
     BgpLsKey, BmpServerKey, FamilyDirectiveKey, PeerKey, PolicyRuleKey, RpkiCacheKey, TopKey,
     ValueKind,
 };

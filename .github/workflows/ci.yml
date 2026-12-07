@@ -80,8 +80,8 @@ jobs:
           # More test threads starve each other and time out.
           export NEXTEST_TEST_THREADS=2
           # Lint runs on Linux.
-          cargo build --bin bgpggd --bin ggsh
+          cargo build --bin rogg-bgpd --bin ggsh
           cargo nextest run --workspace --exclude loadtests --no-fail-fast
-          cargo build --release --bin bgpggd --bin ggsh
+          cargo build --release --bin rogg-bgpd --bin ggsh
           ./systests/basic.sh
           ./systests/ggsh.sh

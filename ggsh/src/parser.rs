@@ -21,13 +21,13 @@ use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::Helper;
 
-use conf::language_bgp::{
+use rogg::conf::language_bgp::{
     BgpLsKey, BmpServerKey, FamilyDirectiveKey, PeerKey, RpkiCacheKey, TopKey,
 };
 
 use crate::grammar::Node;
 
-/// Commands dispatched to the bgpggd daemon.
+/// Commands dispatched to rogg-bgpd.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BgpggCommand {
     BgpSummary,

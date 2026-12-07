@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use bgpgg::grpc::BgpClient;
+use rogg::bgp::grpc::BgpClient;
 use rustyline::error::ReadlineError;
 use rustyline::Editor;
 
@@ -60,7 +60,7 @@ pub struct Shell {
     /// Always non-empty during the shell's lifetime: starts as `[Root]`.
     /// `enter_configure` / `enter_service_bgp` push; `exit_level` pops.
     pub levels: Vec<ShellLevel>,
-    pub candidate: Option<conf::language::Root>,
+    pub candidate: Option<rogg::conf::language::Root>,
     pub session_uuid: uuid::Uuid,
     /// EX flock on `<config>.lock` held for the configure session.
     pub session_lock: Option<std::fs::File>,
@@ -82,7 +82,7 @@ impl Shell {
             clients: HashMap::new(),
             levels: vec![ShellLevel::Root],
             candidate: None,
-            session_uuid: conf::fs::make_session_uuid(),
+            session_uuid: rogg::conf::fs::make_session_uuid(),
             session_lock: None,
             config_path,
         }
@@ -125,7 +125,7 @@ impl Shell {
     }
 
     fn exit_configure_mode(&mut self) {
-        let _ = std::fs::remove_file(conf::fs::lock_path_for(&self.config_path));
+        let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&self.config_path));
         self.session_lock = None;
         self.candidate = None;
     }
@@ -407,7 +407,7 @@ impl Shell {
 }
 
 fn history_path() -> Option<PathBuf> {
-    let dir = conf::fs::user_state_dir();
+    let dir = rogg::conf::fs::user_state_dir();
     let _ = std::fs::create_dir_all(&dir);
     Some(dir.join(HISTORY_FILENAME))
 }

@@ -18,11 +18,11 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bgpgg::grpc::proto::{
+use common::{poll_until_ok, Rogg};
+use rogg::bgp::grpc::proto::{
     add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
 };
-use common::{poll_until_ok, Rogg};
-use conf::fs::{read_status, DaemonKind};
+use rogg::conf::fs::{read_status, DaemonKind};
 
 /// Seed for read-only/show tests: includes a configured peer so
 /// `show bgp peers` etc. have something to report.
@@ -160,7 +160,7 @@ async fn running_config_round_trips() {
     assert_eq!(cfg.asn, 65042);
 }
 
-/// bgpggd publishes a status file under the runtime dir that ggsh uses
+/// rogg-bgpd publishes a status file under the runtime dir that ggsh uses
 /// for autodiscovery. The grpc_addr field must be a real socket address
 /// with a bound (non-zero) port.
 #[tokio::test]
@@ -275,7 +275,7 @@ exit
     assert_eq!(before, after, "exit must not touch rogg.conf");
     assert!(rogg.client.get_peers().await.unwrap().is_empty());
     assert!(
-        !conf::fs::lock_path_for(rogg.config_path()).exists(),
+        !rogg::conf::fs::lock_path_for(rogg.config_path()).exists(),
         "lock file should be cleaned"
     );
 }
@@ -399,7 +399,7 @@ async fn test_multiple_configure_sessions() {
     let rogg = Rogg::new(SEED_EMPTY).await;
 
     let mut first = rogg.ggsh_spawn("configure\n");
-    let lock_path = conf::fs::lock_path_for(rogg.config_path());
+    let lock_path = rogg::conf::fs::lock_path_for(rogg.config_path());
     poll_until_ok::<_, _, _, ()>(Duration::from_secs(5), || async {
         if lock_path.exists() {
             Ok(())
@@ -436,7 +436,7 @@ async fn test_add_peer_during_configure() {
     let rogg = Rogg::new(SEED_EMPTY).await;
 
     let mut holder = rogg.ggsh_spawn("configure\n");
-    let lock_path = conf::fs::lock_path_for(rogg.config_path());
+    let lock_path = rogg::conf::fs::lock_path_for(rogg.config_path());
     poll_until_ok::<_, _, _, ()>(Duration::from_secs(5), || async {
         if lock_path.exists() {
             Ok(())
@@ -478,7 +478,7 @@ async fn configure_recovers_after_holder_sigkilled() {
 
     let mut holder = rogg.ggsh_spawn("configure\n");
     poll_until_ok::<_, _, _, ()>(Duration::from_secs(5), || async {
-        match conf::fs::read_session_uuid(rogg.config_path()) {
+        match rogg::conf::fs::read_session_uuid(rogg.config_path()) {
             Ok(Some(_)) => Ok(()),
             _ => Err(()),
         }

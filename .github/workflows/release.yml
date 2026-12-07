@@ -137,7 +137,7 @@ jobs:
       - name: Prepare Docker build context
         run: |
           mkdir -p /tmp/docker-build
-          cp bgpgg/docker/Dockerfile /tmp/docker-build/
+          cp docker/Dockerfile /tmp/docker-build/
           cp release/$VERSION/rogg-$VERSION-x86_64-linux.tar.gz /tmp/docker-build/
           cp release/$VERSION/rogg-$VERSION-aarch64-linux.tar.gz /tmp/docker-build/
           cp release/$VERSION/rogg-$VERSION-armv7-linux.tar.gz /tmp/docker-build/
@@ -149,7 +149,9 @@ jobs:
           context: /tmp/docker-build
           push: true
           platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386
-          tags: ${{ env.IS_NIGHTLY == 'true' && format('roggnetwork/bgpgg:{0}', env.VERSION) || format('roggnetwork/bgpgg:{0},roggnetwork/bgpgg:latest', env.VERSION) }}
+          # roggnetwork/bgpgg is the old image name. Stop pushing it in the
+          # release after roggnetwork/rogg ships.
+          tags: ${{ env.IS_NIGHTLY == 'true' && format('roggnetwork/rogg:{0},roggnetwork/bgpgg:{0}', env.VERSION) || format('roggnetwork/rogg:{0},roggnetwork/rogg:latest,roggnetwork/bgpgg:{0},roggnetwork/bgpgg:latest', env.VERSION) }}
           build-args: VERSION=${{ env.VERSION }}
 
       - name: Delete previous nightly release
