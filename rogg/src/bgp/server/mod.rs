@@ -363,11 +363,9 @@ pub struct BmpPeerIdentity {
 /// session state the task reports.
 pub struct PeerInfo {
     pub admin_state: AdminState,
-    /// Resolved import policies. Populated from `BgpConfig.peers[ip].afi_safis`
-    /// at handshake.
+    /// Resolved import policies.
     pub import_policies: AfiSafiPolicies,
-    /// Resolved export policies. Populated from `BgpConfig.peers[ip].afi_safis`
-    /// at handshake.
+    /// Resolved export policies.
     pub export_policies: AfiSafiPolicies,
     /// Channel to this peer's task.
     pub peer_tx: mpsc::UnboundedSender<PeerOp>,

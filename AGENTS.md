@@ -124,6 +124,9 @@ the socket tests need Linux.
 - Keep comments short and to the point. No divider comments
   (`// -------`), no long explanations. Don't quote RFC paragraphs. Cite them,
   e.g. `RFC 4271 Section 9.1.2`.
+- Say what a thing is, don't overexplain or justify it. Leave out where it
+  comes from, which fn sets it, when to call it, and what the code already
+  shows. Write `/// Resolved import policies.`
 - Use plain ASCII in comments and docs: write `Section`, not `§`, and `->`,
   not unicode arrows.
 
@@ -152,6 +155,8 @@ the socket tests need Linux.
 
 - Always write tests. Keep them simple and table-driven. Don't split a test
   into many functions unless you need to.
+- Fold a new case into an existing test when it fits cleanly, e.g. a table
+  row or a few lines. If it doesn't, add a new test.
 - Don't use `sleep()` to wait for something. Use `poll_until()` to wait for a
   condition, or `poll_while()` to check that one stays true.
 - Use `FakePeer` when you need exact control over the FSM or want to send
