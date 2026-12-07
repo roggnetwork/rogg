@@ -35,7 +35,7 @@ anything that should last into `docs/content/architecture.md`.
 - One `/etc/rogg/rogg.conf` for all daemons (`--config` overrides). Each
   daemon replaces only its own `service` block, found by brace matching.
   The rest of the file stays byte for byte.
-- The config version is a hash of the daemon's own block, so another
+- The config hash covers only the daemon's own block, so another
   daemon's write doesn't conflict.
 - Each daemon serves gRPC on a fixed Unix socket,
   `/run/rogg/rogg-<protocol>d.sock` (`--socket` overrides). ggsh connects
@@ -73,9 +73,9 @@ There are two ways to change config:
 
 - Single calls: `add_peer`, `remove_peer`, `add_policy`, ... Each one is
   saved.
-- `ApplyConfig(text, base_version)` replaces the whole block. It's rejected
-  (gRPC ABORTED) if the config changed since `base_version`.
-  `GetConfig` returns the text and its version. Both stream 64 KiB chunks,
+- `ApplyConfig(text, expected_hash)` replaces the whole block. It's rejected
+  (gRPC ABORTED) unless the running config still has `expected_hash`.
+  `GetConfig` returns the text and its hash. Both stream 64 KiB chunks,
   with no size cap.
 
 A peer change resets the session only for fields that need it.

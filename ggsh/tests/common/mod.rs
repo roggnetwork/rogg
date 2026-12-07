@@ -32,7 +32,6 @@ use rogg::bgp::grpc::BgpClient;
 use rogg::conf::bgp::BgpConfig;
 use rogg::conf::fs::{DaemonKind, StatusFile};
 use rogg::conf::testutil::TempDir;
-use uuid::Uuid;
 
 /// Subprocess-based ggsh harness. Each `Rogg` owns one `rogg-bgpd` child
 /// plus a tempdir scoped to it: rogg.conf, runtime status file, history --
@@ -44,22 +43,6 @@ pub struct Rogg {
     runtime_dir: PathBuf,
     state_dir: PathBuf,
     pub client: BgpClient,
-}
-
-/// EX-lock guard for imperative gRPC writes (commit/rollback).
-/// The daemon verifies caller-supplied `uuid` against the lock file's
-/// content; the guard's `Drop` releases the flock and removes the file
-/// so the next test or session starts clean.
-pub struct Session {
-    pub uuid: Uuid,
-    _lock: File,
-    config_path: PathBuf,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&self.config_path));
-    }
 }
 
 impl Rogg {
@@ -127,28 +110,13 @@ impl Rogg {
         &self.runtime_dir
     }
 
-    /// Acquire the EX session lock for an imperative gRPC mutation. The
-    /// returned guard cleans up on drop.
-    pub fn session(&self) -> Session {
-        let uuid = rogg::conf::fs::make_session_uuid();
-        let lock = rogg::conf::fs::acquire_exclusive_lock(&self.config_path, uuid)
-            .expect("acquire EX lock");
-        Session {
-            uuid,
-            _lock: lock,
-            config_path: self.config_path.clone(),
-        }
-    }
-
-    /// Pre-built `Command` with `--config` and `--runtime-dir` set.
+    /// Pre-built `Command` with `--runtime-dir` set.
     /// `--bgp-addr` is intentionally omitted so the run exercises the
     /// runtime-status autodiscovery path. `XDG_STATE_HOME` is scoped to
     /// the tempdir so each test gets its own ggsh history file.
     fn ggsh_command(&self) -> Command {
         let mut cmd = Command::new(ggsh_bin_path());
-        cmd.arg("--config")
-            .arg(&self.config_path)
-            .arg("--runtime-dir")
+        cmd.arg("--runtime-dir")
             .arg(&self.runtime_dir)
             .env("XDG_STATE_HOME", &self.state_dir);
         cmd
@@ -318,20 +286,15 @@ impl Rogg {
         child
     }
 
-    /// Daemon's view via `GetRunningConfig`, parsed back into `BgpConfig`.
+    /// Daemon's view via `GetConfig`, parsed back into `BgpConfig`.
     pub async fn running_config(&self) -> BgpConfig {
-        let text = self
-            .client
-            .get_running_config()
-            .await
-            .expect("get_running_config");
-        BgpConfig::from_conf_str(&text).expect("parse running config")
+        let config = self.client.get_config().await.expect("get_config");
+        BgpConfig::from_conf_str(&config.text).expect("parse running config")
     }
 
     /// On-disk `rogg.conf`, parsed.
     pub fn read_rogg_conf(&self) -> BgpConfig {
-        let text = std::fs::read_to_string(&self.config_path).expect("read rogg.conf");
-        BgpConfig::from_conf_str(&text).expect("parse rogg.conf")
+        BgpConfig::from_conf_file(&self.config_path).expect("parse rogg.conf")
     }
 }
 

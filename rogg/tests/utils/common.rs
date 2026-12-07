@@ -53,6 +53,7 @@ use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use rogg::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use rogg::bgp::Server;
 use rogg::conf::bgp::BgpConfig;
+use rogg::conf::fs::prev_path_for;
 use rogg::conf::testutil::TempDir;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use rogg::net::apply_gtsm;
@@ -120,7 +121,7 @@ pub struct TestServer {
 
 impl TestServer {
     /// Parse the on-disk rogg.conf this server commits to. Panics if missing
-    /// or unparseable -- both are bugs in commit_config.
+    /// or unparseable.
     pub fn read_conf(&self) -> BgpConfig {
         let path = self.config_dir.path().join("rogg.conf");
         let text =
@@ -139,19 +140,9 @@ impl TestServer {
         self.config_path().exists()
     }
 
-    /// Path to snapshot file at `index` (e.g. `rogg.1.conf`).
-    pub fn snapshot_path(&self, index: u32) -> PathBuf {
-        self.config_dir.path().join(format!("rogg.{}.conf", index))
-    }
-
-    /// True if snapshot `index` exists on disk.
-    pub fn snapshot_exists(&self, index: u32) -> bool {
-        self.snapshot_path(index).exists()
-    }
-
-    /// Parse the snapshot at `index`. Panics if missing or unparseable.
-    pub fn read_snapshot(&self, index: u32) -> BgpConfig {
-        let path = self.snapshot_path(index);
+    /// Parse `rogg.conf.prev`, the file as it was before the last write.
+    pub fn read_prev_conf(&self) -> BgpConfig {
+        let path = prev_path_for(&self.config_path());
         let text =
             fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
         BgpConfig::from_conf_str(&text)
@@ -166,47 +157,10 @@ impl TestServer {
         }
     }
 
-    /// Path to the sibling `<config>.lock` file.
-    pub fn lock_path(&self) -> PathBuf {
-        rogg::conf::fs::lock_path_for(&self.config_dir.path().join("rogg.conf"))
-    }
-
-    /// Take EX flock, write UUID, run closure, release. Mimics
-    /// `ggsh configure` for tests calling `commit_config`.
-    pub async fn with_session_lock<F, Fut, T>(&self, f: F) -> T
-    where
-        F: FnOnce(uuid::Uuid) -> Fut,
-        Fut: std::future::Future<Output = T>,
-    {
-        use std::io::Write;
-        let lock_path = self.lock_path();
-        let session_uuid = rogg::conf::fs::make_session_uuid();
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(true)
-            .open(&lock_path)
-            .expect("open lock file");
-        file.lock().expect("acquire EX flock");
-        write!(file, "{}", session_uuid).expect("write UUID to lock file");
-        file.flush().expect("flush lock file");
-        let result = f(session_uuid).await;
-        drop(file);
-        let _ = std::fs::remove_file(&lock_path);
-        result
-    }
-
+    /// Replace the whole config with `text` through ApplyConfig.
     #[allow(clippy::result_large_err)]
-    pub async fn commit_config(&self, text: String) -> Result<(), tonic::Status> {
-        self.with_session_lock(|uuid| async move { self.client.commit_config(text, uuid).await })
-            .await
-    }
-
-    #[allow(clippy::result_large_err)]
-    pub async fn rollback_config(&self, index: u32) -> Result<(), tonic::Status> {
-        self.with_session_lock(|uuid| async move { self.client.rollback_config(index, uuid).await })
-            .await
+    pub async fn apply_config(&self, text: String) -> Result<(), tonic::Status> {
+        self.client.apply_config(text, None).await.map(|_| ())
     }
 }
 

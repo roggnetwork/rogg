@@ -40,7 +40,6 @@ pub enum BgpggCommand {
     RpkiCaches,
     RpkiRoa,
     RpkiValidate,
-    ConfigHistory,
 }
 
 /// Top-level service kind (for `(config)> service <kind>`).
@@ -624,11 +623,10 @@ mod tests {
             ("", vec!["show", "configure", "exit", "quit"]),
             ("sh", vec!["show"]),
             ("co", vec!["configure"]),
-            ("show ", vec!["bgp", "config", "rpki", "version"]),
+            ("show ", vec!["bgp", "rpki", "version"]),
             ("show bgp ", vec!["summary", "info", "peers", "routes"]),
             ("show bgp s", vec!["summary"]),
             ("show rpki ", vec!["caches", "roa", "validate"]),
-            ("show config ", vec!["history"]),
         ];
 
         for (input, expected) in cases {
