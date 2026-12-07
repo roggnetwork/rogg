@@ -245,7 +245,7 @@ pub fn user_state_dir() -> PathBuf {
     xdg_dir("XDG_STATE_HOME", ".local/state").join("rogg")
 }
 
-/// Runtime directory for the daemon's discovery file (`bgpggd.json`).
+/// Runtime directory for the daemon's discovery file (`rogg-bgpd.json`).
 /// Returns `override_path` if set (the `--runtime-dir` CLI flag), else
 /// `/run/rogg/` (provisioned by systemd `RuntimeDirectory=rogg` in
 /// production).
@@ -266,7 +266,7 @@ pub enum DaemonKind {
 impl DaemonKind {
     pub fn filename(self) -> &'static str {
         match self {
-            DaemonKind::Bgp => "bgpggd.json",
+            DaemonKind::Bgp => "rogg-bgpd.json",
         }
     }
 }

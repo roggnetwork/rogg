@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Docker image for bgpgg
+# Build Docker image for rogg
 #
 # Usage:
 # # builds for host platform (auto-detected)
@@ -93,8 +93,8 @@ if [[ "$PLATFORM" == *","* ]]; then
 
   docker buildx build \
     --platform "$PLATFORM" \
-    -t roggnetwork/bgpgg:"$VERSION" \
-    -t roggnetwork/bgpgg:latest \
+    -t roggnetwork/rogg:"$VERSION" \
+    -t roggnetwork/rogg:latest \
     --build-arg VERSION="$VERSION" \
     "$BUILD_CONTEXT"
 
@@ -106,8 +106,8 @@ else
 
   docker buildx build \
     --platform "$PLATFORM" \
-    -t roggnetwork/bgpgg:"$VERSION" \
-    -t roggnetwork/bgpgg:latest \
+    -t roggnetwork/rogg:"$VERSION" \
+    -t roggnetwork/rogg:latest \
     --build-arg VERSION="$VERSION" \
     --load \
     "$BUILD_CONTEXT"
@@ -116,5 +116,5 @@ fi
 echo ""
 echo "Build complete!"
 if [[ "$PLATFORM" != *","* ]]; then
-  echo "Test with: docker run --rm roggnetwork/bgpgg:$VERSION ./bgpggd --version"
+  echo "Test with: docker run --rm roggnetwork/rogg:$VERSION rogg-bgpd --version"
 fi

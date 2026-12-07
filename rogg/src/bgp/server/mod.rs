@@ -668,7 +668,7 @@ impl BgpServer {
         }
     }
 
-    /// Run the server until the future is dropped. `bgpggd` and tests use
+    /// Run the server until the future is dropped. `rogg-bgpd` and tests use
     /// this; library code should use `start`.
     pub async fn run(mut self) -> Result<(), Error> {
         let (listener, bind_addr) = self.bind().await?;

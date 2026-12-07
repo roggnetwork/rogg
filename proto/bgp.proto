@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package bgpgg;
+package rogg.bgp;
 
 // ============================================================================
 // BGP Service

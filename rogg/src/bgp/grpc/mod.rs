@@ -23,7 +23,7 @@ pub mod service;
 // Include generated protobuf code
 #[allow(clippy::result_large_err)]
 pub mod proto {
-    tonic::include_proto!("bgpgg");
+    tonic::include_proto!("rogg.bgp");
 }
 
 pub use client::{BgpClient, ServerInfo};

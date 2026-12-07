@@ -20,9 +20,14 @@ bgp = [
 ]
 
 [[bin]]
+name = "rogg-bgpd"
+path = "src/bin/rogg-bgpd.rs"
+required-features = ["bgp"]
+
+# Old name of rogg-bgpd. Remove in the release after it ships.
+[[bin]]
 name = "bgpggd"
 path = "src/bin/bgpggd.rs"
-required-features = ["bgp"]
 
 [dependencies]
 conf = { path = "../conf" }

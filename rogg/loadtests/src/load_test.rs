@@ -1,4 +1,4 @@
-// Copyright 2026 bgpgg Authors
+// Copyright 2026 bgpd Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -25,8 +25,10 @@ use rogg::bgp::grpc::proto::route;
 use rogg::bgp::rib::Path;
 use rogg::net::IpNetwork;
 use std::collections::HashMap;
+use std::env;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
@@ -34,8 +36,8 @@ use tonic::transport::Channel;
 
 type BgpClient = BgpServiceClient<Channel>;
 
-// Memory cap for bgpggd in load tests.
-const BGPGGD_AS_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+// Memory cap for rogg-bgpd in load tests.
+const BGPD_AS_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
 // === Load Test Configuration ===
 // Ingestion test: just tests route ingestion and loc-rib best path selection
@@ -431,8 +433,22 @@ async fn verify_loc_rib(client: &mut BgpClient, expected_best_paths: &HashMap<Ip
     }
 }
 
-/// Helper to spawn bgpggd binary with a config file
-struct BgpggProcess {
+/// rogg-bgpd from ROGG_BGPD_BIN, else from the target dir this test was
+/// built into (`<target>/release/deps/<test>` -> `<target>/release`).
+fn bgpd_bin() -> std::io::Result<PathBuf> {
+    if let Some(path) = env::var_os("ROGG_BGPD_BIN") {
+        return Ok(PathBuf::from(path));
+    }
+    let exe = env::current_exe()?;
+    let release_dir = exe
+        .parent()
+        .and_then(|deps| deps.parent())
+        .ok_or_else(|| std::io::Error::other(format!("no target dir above {}", exe.display())))?;
+    Ok(release_dir.join("rogg-bgpd"))
+}
+
+/// Helper to spawn rogg-bgpd binary with a config file
+struct BgpdProcess {
     process: Child,
     _config_file: tempfile::NamedTempFile,
     _runtime_dir: tempfile::TempDir,
@@ -440,7 +456,7 @@ struct BgpggProcess {
     grpc_addr: String,
 }
 
-impl BgpggProcess {
+impl BgpdProcess {
     async fn spawn(asn: u16, router_id: Ipv4Addr) -> std::io::Result<Self> {
         // Create temporary config file
         use std::io::Write;
@@ -477,7 +493,7 @@ impl BgpggProcess {
         config_file.write_all(config.to_conf_str().as_bytes())?;
         config_file.flush()?;
 
-        let mut command = Command::new("../../target/release/bgpggd");
+        let mut command = Command::new(bgpd_bin()?);
         command
             .arg("--config")
             .arg(config_file.path())
@@ -486,8 +502,8 @@ impl BgpggProcess {
         unsafe {
             command.pre_exec(|| {
                 let limit = libc::rlimit {
-                    rlim_cur: BGPGGD_AS_LIMIT_BYTES as libc::rlim_t,
-                    rlim_max: BGPGGD_AS_LIMIT_BYTES as libc::rlim_t,
+                    rlim_cur: BGPD_AS_LIMIT_BYTES as libc::rlim_t,
+                    rlim_max: BGPD_AS_LIMIT_BYTES as libc::rlim_t,
                 };
                 if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
                     return Err(std::io::Error::last_os_error());
@@ -536,7 +552,7 @@ impl BgpggProcess {
     }
 }
 
-impl Drop for BgpggProcess {
+impl Drop for BgpdProcess {
     fn drop(&mut self) {
         self.kill();
     }
@@ -555,16 +571,16 @@ async fn test_route_ingestion_load() {
         INGESTION_TOTAL_ROUTES
     );
 
-    // Setup: Spawn bgpggd and connect
-    let mut bgpgg = BgpggProcess::spawn(65000, Ipv4Addr::new(1, 1, 1, 1))
+    // Setup: Spawn rogg-bgpd and connect
+    let mut bgpd = BgpdProcess::spawn(65000, Ipv4Addr::new(1, 1, 1, 1))
         .await
-        .expect("Failed to spawn bgpggd");
-    let mut client = bgpgg
+        .expect("Failed to spawn rogg-bgpd");
+    let mut client = bgpd
         .connect_grpc()
         .await
         .expect("Failed to connect to gRPC");
-    let bgp_addr = format!("127.0.0.1:{}", bgpgg.bgp_port);
-    tracing::info!("bgpggd listening on BGP port {}", bgpgg.bgp_port);
+    let bgp_addr = format!("127.0.0.1:{}", bgpd.bgp_port);
+    tracing::info!("rogg-bgpd listening on BGP port {}", bgpd.bgp_port);
 
     // Create reject-all export policy
     create_load_test_policies(&mut client).await;
@@ -600,7 +616,7 @@ async fn test_route_ingestion_load() {
     tracing::info!("All peers completed sending in {:?}", ingestion_time);
 
     // PHASE 3: Wait for loc-rib to converge and verify best paths
-    tracing::info!("Phase 3: Waiting for bgpgg to process routes...");
+    tracing::info!("Phase 3: Waiting for bgpd to process routes...");
     let processing_start = Instant::now();
     wait_and_verify_loc_rib(
         &mut client,
@@ -644,7 +660,7 @@ async fn test_route_ingestion_load() {
     tracing::info!("Route processing time: {:?}", processing_time);
     tracing::info!("Total test time: {:?}", ingestion_time + processing_time);
 
-    bgpgg.kill();
+    bgpd.kill();
 }
 
 #[tokio::test]
@@ -661,16 +677,16 @@ async fn test_route_convergence() {
         CONVERGENCE_DOWNSTREAM_PEERS
     );
 
-    // Setup: Spawn bgpggd and connect
-    let mut bgpgg = BgpggProcess::spawn(65000, Ipv4Addr::new(1, 1, 1, 1))
+    // Setup: Spawn rogg-bgpd and connect
+    let mut bgpd = BgpdProcess::spawn(65000, Ipv4Addr::new(1, 1, 1, 1))
         .await
-        .expect("Failed to spawn bgpggd");
-    let mut client = bgpgg
+        .expect("Failed to spawn rogg-bgpd");
+    let mut client = bgpd
         .connect_grpc()
         .await
         .expect("Failed to connect to gRPC");
-    let bgp_addr = format!("127.0.0.1:{}", bgpgg.bgp_port);
-    tracing::info!("bgpggd listening on BGP port {}", bgpgg.bgp_port);
+    let bgp_addr = format!("127.0.0.1:{}", bgpd.bgp_port);
+    tracing::info!("rogg-bgpd listening on BGP port {}", bgpd.bgp_port);
 
     // Create reject-all export policy
     create_load_test_policies(&mut client).await;
@@ -813,7 +829,7 @@ async fn test_route_convergence() {
 
     if !all_converged {
         tracing::error!("Phase 6 timeout: not all peers converged");
-        bgpgg.kill();
+        bgpd.kill();
         panic!("Phase 6 timeout after {} seconds", CONVERGENCE_TIMEOUT_SECS);
     }
 
@@ -884,7 +900,7 @@ async fn test_route_convergence() {
                 tracing::error!("  {}", mismatch);
             }
 
-            bgpgg.kill();
+            bgpd.kill();
             panic!("Verification failed for peer {}", i);
         }
 
@@ -906,5 +922,5 @@ async fn test_route_convergence() {
         CONVERGENCE_DOWNSTREAM_PEERS
     );
 
-    bgpgg.kill();
+    bgpd.kill();
 }

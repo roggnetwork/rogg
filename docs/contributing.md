@@ -19,13 +19,13 @@ make                       # release build
 
 ```bash
 make lint    # clippy, warnings are errors
-make test    # lint, build bgpggd + ggsh, then all tests with cargo-nextest (same as CI)
+make test    # lint, build rogg-bgpd + ggsh, then all tests with cargo-nextest (same as CI)
 cargo test -p rogg --test bgp_collision   # one integration test file
 ```
 
-ggsh tests run the real `bgpggd` and `ggsh` binaries. `make test` builds them
+ggsh tests run the real `rogg-bgpd` and `ggsh` binaries. `make test` builds them
 first. If you run `cargo test -p ggsh` directly, build them first with
-`cargo build --bin bgpggd --bin ggsh`.
+`cargo build --bin rogg-bgpd --bin ggsh`.
 
 See [testing.md](testing.md) for how to write tests.
 

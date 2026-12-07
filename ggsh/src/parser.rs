@@ -27,7 +27,7 @@ use conf::language_bgp::{
 
 use crate::grammar::Node;
 
-/// Commands dispatched to the bgpggd daemon.
+/// Commands dispatched to rogg-bgpd.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BgpggCommand {
     BgpSummary,

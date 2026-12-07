@@ -23,10 +23,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build_server(true)
         .build_client(true)
         // Box large oneof variants: LsNlri vs String.
-        .boxed(".bgpgg.Route.key.ls_nlri")
-        .boxed(".bgpgg.RemoveRouteRequest.key.ls_nlri")
-        .boxed(".bgpgg.AddRouteRequest.route.ls")
-        .boxed(".bgpgg.AddRouteRequest.route.ip")
-        .compile_protos(&["../proto/bgpgg.proto"], &["../proto"])?;
+        .boxed(".rogg.bgp.Route.key.ls_nlri")
+        .boxed(".rogg.bgp.RemoveRouteRequest.key.ls_nlri")
+        .boxed(".rogg.bgp.AddRouteRequest.route.ls")
+        .boxed(".rogg.bgp.AddRouteRequest.route.ip")
+        .compile_protos(&["../proto/bgp.proto"], &["../proto"])?;
     Ok(())
 }

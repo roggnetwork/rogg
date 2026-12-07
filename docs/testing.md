@@ -7,8 +7,8 @@ How to write tests for rogg. For the commands that run them, see
 |---|---|---|
 | `#[cfg(test)]` modules in `src/` | unit tests | `cargo test -p <crate> --lib` |
 | `rogg/tests/` | integration tests: in-process servers over real TCP | `cargo test -p rogg --test <file>` |
-| `ggsh/tests/` | ggsh end to end: real `bgpggd` and `ggsh` subprocesses | `cargo test -p ggsh --test bgp` |
-| `systests/` | shell tests against release binaries | `make systest` |
+| `ggsh/tests/` | ggsh end to end: real `rogg-bgpd` and `ggsh` subprocesses | `cargo test -p ggsh --test bgp` |
+| `systests/` | shell tests against release binaries in `${CARGO_TARGET_DIR:-target}/release`, or `BGPD` / `GGSH` | `make systest` |
 | `rogg/loadtests/` | load tests | `make loadtest` |
 
 ## Rules
@@ -173,10 +173,10 @@ async fn test_invalid_marker() {
 ## ggsh tests
 
 `ggsh/tests/common` has the `Rogg` harness. `Rogg::new(seed_conf)` writes
-`rogg.conf` into a temp dir, starts a real `bgpggd` on it, and runs the real
+`rogg.conf` into a temp dir, starts a real `rogg-bgpd` on it, and runs the real
 `ggsh` binary against it. Check results with `rogg.client` (gRPC) or by
 reading `rogg.conf` back.
 
-The binaries come from `BGPGGD_BIN` / `GGSH_BIN`, or from
+The binaries come from `ROGG_BGPD_BIN` / `GGSH_BIN`, or from
 `{debug,release}` in the test's own target dir (`CARGO_TARGET_DIR` works). Rebuild them before you run these tests
-(`cargo build --bin bgpggd --bin ggsh`), or you test stale binaries.
+(`cargo build --bin rogg-bgpd --bin ggsh`), or you test stale binaries.

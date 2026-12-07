@@ -29,25 +29,25 @@ lint: setup
 
 test: lint
 	command -v cargo-nextest >/dev/null || cargo install cargo-nextest --locked
-	cargo build --bin bgpggd --bin ggsh
+	cargo build --bin rogg-bgpd --bin ggsh
 	cargo nextest run --workspace --exclude loadtests --no-fail-fast
 
 fmt:
 	cargo fmt
 
 loadtest: setup
-	@echo "Building bgpggd and running load tests..."
-	cargo build --bin bgpggd --release
+	@echo "Building rogg-bgpd and running load tests..."
+	cargo build --bin rogg-bgpd --release
 	cargo test -p loadtests --release -- --nocapture --test-threads=1
 
 systest: setup
-	cargo build --release --bin bgpggd --bin ggsh
+	cargo build --release --bin rogg-bgpd --bin ggsh
 	./systests/basic.sh
 
 systest-ggsh: setup
-	cargo build --release --bin bgpggd --bin ggsh
+	cargo build --release --bin rogg-bgpd --bin ggsh
 	./systests/ggsh.sh
 
 systest-linux: setup
-	cargo build --release --bin bgpggd --bin ggsh
-	sudo ./systests/linux.sh
+	cargo build --release --bin rogg-bgpd --bin ggsh
+	sudo CARGO_TARGET_DIR="$$CARGO_TARGET_DIR" ./systests/linux.sh

@@ -25,6 +25,6 @@ RUN case "$TARGETPLATFORM" in \
 
 WORKDIR /root
 
-CMD ["bgpggd"]
+CMD ["rogg-bgpd"]
 
 EXPOSE 179

@@ -160,7 +160,7 @@ async fn running_config_round_trips() {
     assert_eq!(cfg.asn, 65042);
 }
 
-/// bgpggd publishes a status file under the runtime dir that ggsh uses
+/// rogg-bgpd publishes a status file under the runtime dir that ggsh uses
 /// for autodiscovery. The grpc_addr field must be a real socket address
 /// with a bound (non-zero) port.
 #[tokio::test]

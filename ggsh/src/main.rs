@@ -43,16 +43,18 @@ async fn main() {
 
 fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
     let mut args = std::env::args().skip(1);
-    let mut bgpgg_addr: Option<String> = None;
+    let mut bgp_addr: Option<String> = None;
     let mut config_path = conf::fs::default_config_path();
     let mut runtime_dir_override: Option<PathBuf> = None;
     let mut command = Vec::new();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--bgpgg-addr" => {
-                bgpgg_addr = Some(args.next().unwrap_or_else(|| {
-                    eprintln!("--bgpgg-addr requires a value");
+            // --bgpgg-addr is the old name. Remove in the release after
+            // --bgp-addr ships.
+            "--bgp-addr" | "--bgpgg-addr" => {
+                bgp_addr = Some(args.next().unwrap_or_else(|| {
+                    eprintln!("{arg} requires a value");
                     process::exit(1);
                 }));
             }
@@ -76,15 +78,15 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
         }
     }
 
-    let bgpgg_addr = bgpgg_addr.unwrap_or_else(|| {
-        read_bgpggd_grpc_endpoint(runtime_dir_override.as_deref()).unwrap_or_else(|err| {
+    let bgp_addr = bgp_addr.unwrap_or_else(|| {
+        read_bgpd_grpc_endpoint(runtime_dir_override.as_deref()).unwrap_or_else(|err| {
             eprintln!("{}", err);
             process::exit(1);
         })
     });
 
     let mut grpc_addrs = HashMap::new();
-    grpc_addrs.insert(Service::Bgpgg, bgpgg_addr);
+    grpc_addrs.insert(Service::Bgpgg, bgp_addr);
 
     let command = if command.is_empty() {
         None
@@ -95,20 +97,20 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
     (grpc_addrs, command, config_path)
 }
 
-/// Read the bgpggd runtime status file and turn its `grpc_addr` into a
-/// tonic-friendly URL. Lets operators skip `--bgpgg-addr` when the
+/// Read the rogg-bgpd runtime status file and turn its `grpc_addr` into a
+/// tonic-friendly URL. Lets operators skip `--bgp-addr` when the
 /// daemon is running on the same host.
-fn read_bgpggd_grpc_endpoint(runtime_dir_override: Option<&Path>) -> Result<String, String> {
+fn read_bgpd_grpc_endpoint(runtime_dir_override: Option<&Path>) -> Result<String, String> {
     let runtime_dir = conf::fs::rogg_runtime_dir(runtime_dir_override);
     let path = runtime_dir.join(DaemonKind::Bgp.filename());
     match conf::fs::read_status(&runtime_dir, DaemonKind::Bgp) {
         Ok(status) => Ok(format!("http://{}", status.grpc_addr)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!(
-            "no running daemon found at {}; pass --bgpgg-addr <addr>",
+            "no running rogg-bgpd found at {}; is it running? Or pass --bgp-addr <addr>",
             path.display()
         )),
         Err(e) => Err(format!(
-            "failed to read {}: {}; pass --bgpgg-addr <addr>",
+            "failed to read {}: {}; pass --bgp-addr <addr>",
             path.display(),
             e
         )),

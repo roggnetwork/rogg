@@ -172,7 +172,7 @@ treat-as-withdraw.
 
 ## BMP (RFC 7854)
 
-bgpgg is a BMP client: it connects to external collectors (default port
+rogg-bgpd is a BMP client: it connects to external collectors (default port
 11019).
 
 ```
@@ -282,7 +282,7 @@ Use cases this has to serve, most need only one part:
 
 ### Today
 
-`bgpggd` is already a thin wrapper: it builds a `BgpServer`, runs
+`rogg-bgpd` is already a thin wrapper: it builds a `BgpServer`, runs
 `server.run()` and serves `BgpGrpcService` on `server.mgmt_tx`. Tests run
 servers in-process the same way. The engine embeds. What's missing is an API:
 
@@ -292,7 +292,7 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 - `rogg::bgp::Server::start(config)` (or `BgpServer::start`) binds, spawns the
   server on the caller's runtime and returns a handle. `Server::shutdown`,
   or dropping the last handle, sends Cease to peers and stops the tasks.
-  `bgpggd` does this on SIGTERM/SIGINT. `run()` still exists for callers
+  `rogg-bgpd` does this on SIGTERM/SIGINT. `run()` still exists for callers
   that drive the future.
 - `rogg::bgp::Server` (`server/handle.rs`, from `BgpServer::handle`) has one
   async method per management op. `BgpGrpcService` wraps it and only
@@ -312,7 +312,7 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 ### Parts
 
 ```
-             Rust program                  bgpggd / ospfd / ribd
+             Rust program                  rogg-bgpd / rogg-ospfd / rogg-ribd
          (wires parts itself)            (each wraps one part, gRPC)
           |        |        |                      |
           v        v        v                      v
@@ -346,8 +346,8 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   back) is a RIB subscription plus policy. The program can inject routes with
   its own source and watch the RIB too.
 - **Same boundary in one process or many.** `RibClient` is a trait with two
-  implementations: in-process channels (library) and gRPC (`bgpggd` talks to
-  `ribd`). Protocol code doesn't know which one it has. BFD works the same
+  implementations: in-process channels (library) and gRPC (`rogg-bgpd` talks to
+  `rogg-ribd`). Protocol code doesn't know which one it has. BFD works the same
   way: protocols register sessions through a client and get up/down events.
 - **Config.** Each part starts from its typed config (`BgpConfig`, ...)
   built in code. The config path is optional. Without one,
@@ -421,7 +421,7 @@ needs it, not before.
    `with_hold_time`). The fields stay strings, as `rogg.conf` parses them.
    An `add_peer` example, built by `make lint`. Done.
 4. Metrics work in library use: telemetry is set per server, not bound to
-   `bgpggd`'s runtime threads, so `metric()` records on the caller's runtime.
+   `rogg-bgpd`'s runtime threads, so `metric()` records on the caller's runtime.
    Done.
 5. Shared types (next hop, route source, AFI) move from `rogg::bgp` to
    shared modules. `Protocol` trait, implemented by BGP. When the second

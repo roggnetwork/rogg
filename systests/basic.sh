@@ -5,8 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BGPGGD="${BGPGGD:-$PROJECT_DIR/target/release/bgpggd}"
-GGSH="${GGSH:-$PROJECT_DIR/target/release/ggsh}"
+# Same dir cargo builds into, so a CARGO_TARGET_DIR outside the repo works.
+RELEASE_DIR="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/release"
+BGPD="${BGPD:-$RELEASE_DIR/rogg-bgpd}"
+GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 
 PEER1_PID=
 PEER2_PID=
@@ -46,7 +48,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | "$GGSH" --bgpgg-addr "$grpc" --config "$conf" >/dev/null
+    } | "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
 }
 
 start_peers() {
@@ -72,16 +74,16 @@ service bgp {
 CONF
 
     echo "Starting peer1 (ASN 65001, $p1_ip:$p1_port, router-id 1.1.1.1)..."
-    "$BGPGGD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
     PEER1_PID=$!
 
     echo "Starting peer2 (ASN 65001, $p2_ip:$p2_port, router-id 2.2.2.2)..."
-    "$BGPGGD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
     PEER2_PID=$!
 
     echo "Waiting for gRPC..."
-    poll_until "peer1 gRPC not ready" 10 "$GGSH --bgpgg-addr $p1_grpc show bgp summary"
-    poll_until "peer2 gRPC not ready" 10 "$GGSH --bgpgg-addr $p2_grpc show bgp summary"
+    poll_until "peer1 gRPC not ready" 10 "$GGSH --bgp-addr $p1_grpc show bgp summary"
+    poll_until "peer2 gRPC not ready" 10 "$GGSH --bgp-addr $p2_grpc show bgp summary"
 }
 
 test_basic_peering() {
@@ -100,7 +102,7 @@ test_basic_peering() {
 
     echo "Waiting for BGP session to establish..."
     poll_until "Peering failed to establish" 30 \
-        "$GGSH --bgpgg-addr $p1_grpc show bgp summary | grep -q Established"
+        "$GGSH --bgp-addr $p1_grpc show bgp summary | grep -q Established"
     echo "  established"
 
     echo "Announcing 10.99.0.0/24 from peer1..."
@@ -109,7 +111,7 @@ test_basic_peering() {
 
     echo "Waiting for route to propagate to peer2..."
     poll_until "Route did not propagate" 10 \
-        "$GGSH --bgpgg-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
+        "$GGSH --bgp-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
     echo "  propagated"
 
     echo "Withdrawing 10.99.0.0/24 from peer1..."
@@ -118,7 +120,7 @@ test_basic_peering() {
 
     echo "Waiting for route withdrawal on peer2..."
     poll_until "Route withdrawal failed" 10 \
-        "! $GGSH --bgpgg-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
+        "! $GGSH --bgp-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
     echo "  withdrawn"
 
     cleanup
@@ -147,7 +149,7 @@ test_tcp_md5() {
 
     echo "Waiting for BGP session to establish..."
     poll_until "MD5 peering failed to establish" 30 \
-        "$GGSH --bgpgg-addr $p1_grpc show bgp summary | grep -q Established"
+        "$GGSH --bgp-addr $p1_grpc show bgp summary | grep -q Established"
     echo "  established"
 
     rm -f "$key_file"

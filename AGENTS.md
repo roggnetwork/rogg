@@ -22,23 +22,24 @@ crates:
     - `policy`, `rpki` (RTR), `bmp`, `table` (prefix trie), `grpc`.
   - `src/net` - shared by all protocols: `IpNetwork` and per-OS socket code
     (`linux.rs` / `bsd.rs`).
-  - `src/bin/bgpggd.rs` - the BGP daemon.
+  - `src/bin/rogg-bgpd.rs` - the BGP daemon. `src/bin/bgpggd.rs` runs it
+    under its old name for one release.
   - `tests/` - integration tests, one file per area, prefixed by protocol
     (`bgp_*.rs`). They run in-process servers and talk BGP to them. Shared
     helpers are in `tests/utils`.
   - `examples/`, `loadtests/` (excluded from `make test`).
-- `ggsh` - the "gg shell" CLI that talks to `bgpggd` over gRPC. `tests/`
-  spawn a real `bgpggd` subprocess.
+- `ggsh` - the "gg shell" CLI that talks to `rogg-bgpd` over gRPC. `tests/`
+  spawn a real `rogg-bgpd` subprocess.
 - `conf` - the `rogg.conf` config language: parser and BGP config model.
 - `telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
-- `proto/bgpgg.proto` - the gRPC API, compiled by `rogg/build.rs`.
+- `proto/bgp.proto` - the gRPC API, compiled by `rogg/build.rs`.
 - `docker/` - Dockerfile and compose file.
 - `systests/` - shell system tests against release binaries (`linux.sh`
   needs root).
 - `script/` - protoc setup, cross builds, license headers, FreeBSD sync.
 
-`bgpggd` takes `--config rogg.conf` (brace-delimited). Routing config has no
-CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
+`rogg-bgpd` takes `--config rogg.conf` (brace-delimited). Routing config has
+no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 
 ## Direction
 
@@ -47,7 +48,11 @@ CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 - More daemons will follow, e.g. a RIB manager, OSPF and BFD.
 - `conf`, `ggsh`, `telemetry` and `proto/` are shared by all daemons.
 - Each protocol is a module of the `rogg` crate (`rogg::bgp`, later
-  `rogg::ospf`) and a daemon binary. There is no crate per protocol.
+  `rogg::ospf`) and a daemon binary named `rogg-<protocol>d` (`rogg-bgpd`,
+  later `rogg-ospfd`). There is no crate per protocol.
+- One release tarball and one Docker image (`roggnetwork/rogg`) carry all
+  daemons. Once there is a second protocol, the image's entrypoint starts
+  the daemons for the `service` blocks in `rogg.conf`.
 
 ## Docs
 
@@ -69,7 +74,7 @@ runs tests with `cargo-nextest` and installs it if it's missing.
 ```bash
 make                # setup + cargo build --release
 make lint           # clippy, warnings are errors
-make test           # lint, build bgpggd + ggsh, then all workspace tests with nextest (same as CI)
+make test           # lint, build rogg-bgpd + ggsh, then all workspace tests with nextest (same as CI)
 make fmt            # cargo fmt
 make systest        # system tests (also systest-ggsh, and systest-linux which needs sudo)
 make loadtest       # load tests, release build, single-threaded
@@ -81,10 +86,10 @@ To run a subset of tests, run `cargo test` directly:
 ```bash
 cargo test -p rogg --test bgp_collision
 cargo test -p rogg --lib bgp::rib::
-cargo test -p ggsh --test bgp      # needs target/debug/bgpggd: cargo build --bin bgpggd --bin ggsh
+cargo test -p ggsh --test bgp      # needs target/debug/rogg-bgpd: cargo build --bin rogg-bgpd --bin ggsh
 ```
 
-ggsh tests find the binaries via `BGPGGD_BIN` / `GGSH_BIN`, or fall back to
+ggsh tests find the binaries via `ROGG_BGPD_BIN` / `GGSH_BIN`, or fall back to
 `{debug,release}` in the target dir the test was built into (so
 `CARGO_TARGET_DIR` works). If you change the daemon, rebuild it before you run
 ggsh tests, or they test a stale binary.
@@ -156,7 +161,7 @@ See [docs/testing.md](docs/testing.md) for the helpers.
   session with a NOTIFICATION on malformed bytes. Cover both encode and decode
   with tests, and check RFC limits (e.g. use the extended-length flag when an
   attribute is over 255 bytes).
-- **Proto changes**: edit `proto/bgpgg.proto`. The Rust code is generated at
+- **Proto changes**: edit `proto/bgp.proto`. The Rust code is generated at
   build time. Large `oneof` variants are boxed in `rogg/build.rs`. Add new
   ones there if clippy complains about large enum variants.
 - **Release binaries** are built with `cross` (musl, static) for Linux

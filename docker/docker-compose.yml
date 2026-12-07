@@ -1,6 +1,6 @@
 services:
   speaker1:
-    image: roggnetwork/bgpgg:latest
+    image: roggnetwork/rogg:latest
     container_name: rogg1
     configs:
       - source: speaker1_config
@@ -10,7 +10,7 @@ services:
         ipv4_address: 172.20.0.10
 
   speaker2:
-    image: roggnetwork/bgpgg:latest
+    image: roggnetwork/rogg:latest
     container_name: rogg2
     configs:
       - source: speaker2_config

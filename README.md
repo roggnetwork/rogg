@@ -2,7 +2,7 @@
 
 A memory-safe, fast, observable routing stack written in Rust. It runs [AS4242423930](https://dn42.roggnetwork.com/) on dn42.
 
-* **bgpgg** - BGP (Border Gateway Protocol) daemon
+* **rogg-bgpd** - BGP (Border Gateway Protocol) daemon
 * **ggsh** - "gg shell" for managing rogg
 * **rogg** - Rust library to run the protocols in your own program
 
@@ -51,7 +51,7 @@ service bgp {
 Start the daemon:
 
 ```bash
-./bgpggd --config rogg.conf
+./rogg-bgpd --config rogg.conf
 ```
 
 Use **ggsh** to manage it:
@@ -81,11 +81,17 @@ Build from source:
 
 ```bash
 make
-./target/release/bgpggd --config rogg.conf
+./target/release/rogg-bgpd --config rogg.conf
 ./target/release/ggsh
 ```
 
-Or use Docker:
+Or use Docker. The image runs `rogg-bgpd` with `/etc/rogg/rogg.conf`:
+
+```bash
+docker run -v ./rogg.conf:/etc/rogg/rogg.conf roggnetwork/rogg
+```
+
+Or two peered routers with Docker Compose:
 
 ```bash
 curl -LO https://raw.githubusercontent.com/roggnetwork/rogg/master/docker/docker-compose.yml

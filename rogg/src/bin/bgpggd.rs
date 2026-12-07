@@ -1,4 +1,4 @@
-// Copyright 2025 bgpgg Authors
+// Copyright 2026 rogg Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,117 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use clap::Parser;
-use conf::fs::{self as conf_fs, DaemonKind, StatusFile};
-use rogg::bgp::grpc::proto::bgp_service_server::BgpServiceServer;
-use rogg::bgp::grpc::BgpGrpcService;
-use rogg::bgp::server::BgpServer;
-use std::path::PathBuf;
-use std::process;
-use tokio::net::TcpListener;
-use tokio::runtime::Builder;
-use tokio::signal::unix::{signal, SignalKind};
-use tokio_stream::wrappers::TcpListenerStream;
-use tracing::{error, info};
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::fmt::format::FmtSpan;
+//! Old name of rogg-bgpd, kept for one release so existing scripts and
+//! units keep working. Runs rogg-bgpd from the same directory with the same
+//! arguments.
 
-#[derive(Parser)]
-#[command(name = "bgpggd")]
-#[command(about = "BGP daemon server", version)]
-struct Args {
-    /// Path to rogg.conf. Defaults to `/etc/rogg/rogg.conf`.
-    #[arg(short, long, default_value_os_t = conf::fs::default_config_path())]
-    config: PathBuf,
+use std::env;
+use std::os::unix::process::CommandExt;
+use std::process::{self, Command};
 
-    /// Directory where the daemon publishes its discovery file
-    /// (`bgpggd.json`). Defaults to `/run/rogg/`, provisioned in
-    /// production by `RuntimeDirectory=rogg` in the systemd unit.
-    #[arg(long)]
-    runtime_dir: Option<PathBuf>,
-}
+const NEW_NAME: &str = "rogg-bgpd";
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
-
-    let server = BgpServer::new(args.config.clone()).unwrap_or_else(|err| {
-        eprintln!(
-            "Error: failed to start BGP server from {}: {}",
-            args.config.display(),
-            err
-        );
-        process::exit(1);
-    });
-
-    let level = match server.config.log_level.to_lowercase().as_str() {
-        "error" => LevelFilter::ERROR,
-        "warn" => LevelFilter::WARN,
-        "info" => LevelFilter::INFO,
-        "debug" => LevelFilter::DEBUG,
-        "trace" => LevelFilter::TRACE,
-        _ => LevelFilter::INFO,
+fn main() {
+    eprintln!("bgpggd is now {NEW_NAME}. The bgpggd name will be removed in the next release.");
+    let bin = match env::current_exe() {
+        Ok(exe) => exe.with_file_name(NEW_NAME),
+        Err(err) => {
+            eprintln!("Error: can't find {NEW_NAME}: {err}");
+            process::exit(1);
+        }
     };
-
-    tracing_subscriber::fmt()
-        .with_max_level(level)
-        .json()
-        .with_current_span(false)
-        .with_span_events(FmtSpan::NONE)
-        .init();
-
-    let runtime = Builder::new_multi_thread().enable_all().build()?;
-    runtime.block_on(run(args, server))
-}
-
-async fn run(args: Args, server: BgpServer) -> Result<(), Box<dyn std::error::Error>> {
-    let grpc_listener = TcpListener::bind(&server.config.grpc_listen_addr).await?;
-    let grpc_bound = grpc_listener.local_addr()?;
-
-    let runtime_dir = conf_fs::rogg_runtime_dir(args.runtime_dir.as_deref());
-
-    info!(
-        bgp_addr = %server.config.listen_addr,
-        grpc_addr = %grpc_bound,
-        asn = server.config.asn,
-        router_id = %server.config.router_id,
-        status_file = %runtime_dir.join(DaemonKind::Bgp.filename()).display(),
-        "BGP daemon starting"
-    );
-
-    let bgp = server.start().await?;
-    conf_fs::write_status(
-        &runtime_dir,
-        DaemonKind::Bgp,
-        &StatusFile {
-            grpc_addr: grpc_bound.to_string(),
-        },
-    )?;
-    let grpc_service = BgpGrpcService::new(bgp.clone());
-
-    let mut sigterm = signal(SignalKind::terminate())?;
-    let mut sigint = signal(SignalKind::interrupt())?;
-
-    tokio::select! {
-        result = tonic::transport::Server::builder()
-            .add_service(BgpServiceServer::new(grpc_service))
-            .serve_with_incoming(TcpListenerStream::new(grpc_listener)) => {
-            if let Err(e) = result {
-                error!(error = %e, "gRPC server error");
-            }
-        },
-
-        _ = sigterm.recv() => {
-            info!("received SIGTERM; shutting down");
-        },
-
-        _ = sigint.recv() => {
-            info!("received SIGINT; shutting down");
-        },
-    }
-
-    if let Err(e) = bgp.shutdown().await {
-        error!(error = %e, "BGP server shutdown failed");
-    }
-    conf_fs::remove_status(&runtime_dir, DaemonKind::Bgp);
-    Ok(())
+    // exec only returns on failure.
+    let err = Command::new(&bin).args(env::args_os().skip(1)).exec();
+    eprintln!("Error: failed to run {}: {err}", bin.display());
+    process::exit(1);
 }

@@ -1628,7 +1628,7 @@ async fn commit_once(server: &TestServer, port: u16) {
 
 #[tokio::test]
 async fn test_first_commit_rotates_startup_state() {
-    // bgpggd reads rogg.conf at startup, so the file already exists when the
+    // rogg-bgpd reads rogg.conf at startup, so the file already exists when the
     // first commit lands. The first commit therefore rotates the startup
     // state into rogg.1.conf.
     let server = start_test_server(test_config(65001, 1)).await;
