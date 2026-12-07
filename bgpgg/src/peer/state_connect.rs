@@ -27,9 +27,10 @@ const INITIAL_HOLD_TIME: Duration = Duration::from_secs(240);
 
 impl Peer {
     /// Handle Connect state - attempt TCP connection or wait for DelayOpen timer.
-    pub(super) async fn handle_connect_state(&mut self) {
+    /// Returns true if shutdown requested.
+    pub(super) async fn handle_connect_state(&mut self) -> bool {
         if self.fsm.timers.delay_open_timer_running() {
-            self.handle_connect_delay_open_wait().await;
+            return self.handle_connect_delay_open_wait().await;
         } else if self.conn.is_some() {
             // Have connection (attached at spawn for incoming peers), start
             // DelayOpen or transition to OpenSent
@@ -41,12 +42,13 @@ impl Peer {
                     PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx } => {
                         // Accept incoming connection when no outgoing attempt yet
                         self.on_conn_accepted(tcp_tx, tcp_rx).await;
-                        return;
+                        return false;
                     }
                     PeerOp::ManualStop => {
                         self.try_process_event(&FsmEvent::ManualStop).await;
-                        return;
+                        return false;
                     }
+                    PeerOp::Shutdown(_) => return true,
                     _ => {}
                 }
             }
@@ -67,7 +69,7 @@ impl Peer {
                     error!(peer_ip = %self.addr, error = %err,
                         "failed to resolve interface index");
                     self.try_process_event(&FsmEvent::TcpConnectionFails).await;
-                    return;
+                    return false;
                 }
                 None => None,
             };
@@ -101,16 +103,19 @@ impl Peer {
                             // is cancelled when its future drops.
                             self.on_conn_accepted(tcp_tx, tcp_rx).await;
                         }
+                        Some(PeerOp::Shutdown(_)) | None => return true,
                         _ => {}
                     }
                 }
             }
         }
+        false
     }
 
     /// Wait for DelayOpen timer in Connect state (RFC 4271 8.2.2).
     /// Monitors both ConnectRetryTimer and DelayOpenTimer.
-    async fn handle_connect_delay_open_wait(&mut self) {
+    /// Returns true if shutdown requested.
+    async fn handle_connect_delay_open_wait(&mut self) -> bool {
         let conn = self.conn.as_mut().expect("connection should exist");
         let pending_rx = self.conn_pending.as_mut().map(|p| &mut p.msg_rx);
         let mut timer_interval = tokio::time::interval(Duration::from_millis(100));
@@ -143,10 +148,12 @@ impl Peer {
                     Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx }) => {
                         self.on_conn_accepted(tcp_tx, tcp_rx).await;
                     }
+                    Some(PeerOp::Shutdown(_)) | None => return true,
                     _ => {}
                 }
             }
         }
+        false
     }
 
     /// Handle Connect state transitions.

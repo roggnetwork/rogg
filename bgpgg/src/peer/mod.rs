@@ -614,10 +614,14 @@ impl Peer {
                     }
                 }
                 BgpState::Connect => {
-                    self.handle_connect_state().await;
+                    if self.handle_connect_state().await {
+                        return; // Shutdown requested
+                    }
                 }
                 BgpState::Active => {
-                    self.handle_active_state().await;
+                    if self.handle_active_state().await {
+                        return; // Shutdown requested
+                    }
                 }
                 BgpState::OpenSent | BgpState::OpenConfirm => {
                     if self.handle_open_states().await {
@@ -1134,6 +1138,42 @@ pub mod test_helpers {
 mod tests {
     use super::test_helpers::*;
     use super::*;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn test_run_stops_in_connect_and_active() {
+        // Nothing listens on this port, so a dial in Connect fails.
+        let closed_port = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        // (state, close the channel instead of sending Shutdown)
+        for (state, close) in [
+            (BgpState::Connect, false),
+            (BgpState::Connect, true),
+            (BgpState::Active, false),
+            (BgpState::Active, true),
+        ] {
+            let mut peer = create_test_peer_with_state(state).await;
+            let (peer_tx, peer_rx) = mpsc::unbounded_channel();
+            peer.peer_rx = peer_rx;
+            peer.conn = None;
+            peer.port = closed_port;
+            if close {
+                drop(peer_tx);
+            } else {
+                peer_tx
+                    .send(PeerOp::Shutdown(CeaseSubcode::AdministrativeShutdown))
+                    .unwrap();
+            }
+            let task = tokio::spawn(peer.run());
+            assert!(
+                timeout(Duration::from_secs(10), task).await.is_ok(),
+                "peer task still running in {state:?} (close={close})"
+            );
+        }
+    }
 
     #[test]
     fn test_negotiate_capabilities() {
