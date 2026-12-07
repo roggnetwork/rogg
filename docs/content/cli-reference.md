@@ -57,7 +57,7 @@ AFIs accepted in show commands: `ipv4`, `ipv6`, `ls`. SAFIs: `unicast`, `multica
 
 ## Configure Mode
 
-`configure` fetches the daemon's running config, and editing happens against an in-memory candidate copy of it. `commit` sends the whole candidate to the daemon, which checks it, writes `rogg.conf`, then applies it. If the check or the write fails, nothing changes. `exit` discards the candidate.
+`configure` fetches the daemon's running config, and editing happens against an in-memory candidate copy of it. `commit` sends the whole candidate to the daemon, which validates it, writes `rogg.conf`, then applies it. If validation or the write fails, nothing changes. `exit` discards the candidate.
 
 There is no lock: several ggsh sessions and gRPC clients can change config at once. If the config changed since `configure`, `commit` fails, ggsh fetches the new config, replays the commands you typed on it and shows the diff. Review it and `commit` again.
 
@@ -176,7 +176,7 @@ show candidate          # The in-memory candidate (config-bgp only)
 
 ### Commit Constraints
 
-A commit that changes `asn` or `router-id` resets all sessions. A commit that changes a peer's settings resets that peer's session. Changes to `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
+A commit that changes `asn`, `router-id`, `listen-addr` or `grpc-listen-addr` is rejected. Edit `rogg.conf` and restart the daemon instead. A commit that changes a peer's settings resets that peer's session. Changes to `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
 
 ## Scripting
 

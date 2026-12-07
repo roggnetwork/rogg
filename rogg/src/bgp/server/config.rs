@@ -12,32 +12,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! BGP-side commit orchestration. `commit_config` validates, runs each
-//! per-subsystem reconfigure, and persists via `crate::conf::fs::persist_config`.
-//! Disk primitives (lock, snapshot rotation, atomic write, multi-service
-//! merge) live in `crate::conf::fs`.
+//! BGP-side commit orchestration. `commit_config` validates the new config,
+//! writes `rogg.conf`, then applies it in memory.
+//! Disk primitives live in `crate::conf::fs`.
 
 use super::Error;
-use super::{parse_prefix_and_nexthop, BgpServer};
-use crate::bgp::log::error;
+use super::{parse_prefix_and_nexthop, rpki_cache_to_transport, BgpServer};
+use crate::bgp::log::{error, info};
 use crate::bgp::metrics;
+use crate::bgp::policy::PolicyContext;
 use crate::conf::bgp::{BgpConfig, TelemetrySink};
 use crate::conf::fs::persist_service_config;
 use crate::conf::language::Service;
 use crate::telemetry::{EmfSink, JsonSink, Sink, Unit};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Validate, apply, persist. On apply failure, returns `Err` without
-/// reverting — operator uses `RollbackConfig` to recover.
+/// A validated config and the policies built from it.
+pub(crate) struct ValidatedConfig {
+    config: BgpConfig,
+    policy_ctx: PolicyContext,
+}
+
+/// Validate, write, apply. A failed validation or write changes nothing.
 pub(crate) async fn commit_config(
     server: &mut BgpServer,
     new_config: BgpConfig,
     bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let start = Instant::now();
-    let result = apply_config(server, new_config, bind_addr).await;
+    let result = match validate_and_write(server, new_config) {
+        Ok(validated) => {
+            apply_config(server, validated, bind_addr).await;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
     let name = if result.is_ok() {
         metrics::CONFIG_RELOAD_SUCCESS_COUNT
     } else {
@@ -54,49 +65,122 @@ pub(crate) async fn commit_config(
     result
 }
 
-async fn apply_config(
-    server: &mut BgpServer,
-    new_config: BgpConfig,
-    bind_addr: SocketAddr,
-) -> Result<(), Error> {
-    for peer in &new_config.peers {
+fn validate_and_write(server: &BgpServer, new_config: BgpConfig) -> Result<ValidatedConfig, Error> {
+    let validated = validate_config(&server.config, new_config)?;
+    write_config(server, &validated.config)?;
+    Ok(validated)
+}
+
+/// Validate everything in a new config that can fail to apply.
+pub(crate) fn validate_config(old: &BgpConfig, new: BgpConfig) -> Result<ValidatedConfig, Error> {
+    for peer in &new.peers {
         peer.validate().map_err(Error::InvalidArgument)?;
     }
-    for entry in &new_config.originate {
+    for entry in &new.originate {
         parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop).map_err(Error::InvalidArgument)?;
     }
-    reject_unsupported_changes(&server.config, &new_config).map_err(Error::InvalidArgument)?;
+    validate_changes(old, &new).map_err(Error::InvalidArgument)?;
+    validate_addresses(&new).map_err(Error::InvalidArgument)?;
+    let policy_ctx = PolicyContext::from_config(&new).map_err(Error::InvalidArgument)?;
+    Ok(ValidatedConfig {
+        config: new,
+        policy_ctx,
+    })
+}
 
+/// Validate the BMP, RPKI and Prometheus addresses.
+fn validate_addresses(config: &BgpConfig) -> Result<(), String> {
+    for bmp in &config.bmp_servers {
+        bmp.address
+            .parse::<SocketAddr>()
+            .map_err(|e| format!("invalid BMP server address '{}': {}", bmp.address, e))?;
+    }
+    for cache in &config.rpki_caches {
+        cache
+            .address
+            .parse::<SocketAddr>()
+            .map_err(|e| format!("invalid RPKI cache address '{}': {}", cache.address, e))?;
+        rpki_cache_to_transport(cache)?;
+    }
+    if let Some(prometheus) = config
+        .telemetry
+        .as_ref()
+        .and_then(|telemetry| telemetry.prometheus.as_ref())
+    {
+        prometheus.listen.parse::<SocketAddr>().map_err(|e| {
+            format!(
+                "invalid prometheus listen address '{}': {}",
+                prometheus.listen, e
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Write `config` to `rogg.conf`. No-op without a config file.
+fn write_config(server: &BgpServer, config: &BgpConfig) -> Result<(), Error> {
+    let Some(path) = &server.config_path else {
+        return Ok(());
+    };
+    let service = Service::Bgp(config.to_bgp_service_body());
+    persist_service_config(path, service).map_err(|e| {
+        error!(error = %e, "failed to write rogg.conf");
+        Error::Internal(format!("failed to write rogg.conf: {}", e))
+    })
+}
+
+/// Apply a validated config in memory.
+async fn apply_config(server: &mut BgpServer, validated: ValidatedConfig, bind_addr: SocketAddr) {
+    let ValidatedConfig { config, policy_ctx } = validated;
     let old_config = server.config.clone();
-    reconfigure_all(server, &old_config, &new_config, bind_addr)
-        .await
-        .map_err(Error::Internal)?;
+    server.policy_ctx = policy_ctx;
+    if let Err(e) = reconfigure_all(server, &old_config, &config, bind_addr).await {
+        error!(error = %e, "reconfigure failed after validation passed");
+    }
 
     let old_sink = old_config
         .telemetry
         .as_ref()
         .and_then(|telemetry| telemetry.sink.as_ref());
-    let new_sink = new_config
+    let new_sink = config
         .telemetry
         .as_ref()
         .and_then(|telemetry| telemetry.sink.as_ref());
     if old_sink != new_sink {
-        server.telemetry.set_sink(build_telemetry_sink(&new_config));
+        server.telemetry.set_sink(build_telemetry_sink(&config));
     }
 
-    if let Some(path) = &server.config_path {
-        let service = Service::Bgp(new_config.to_bgp_service_body());
-        if let Err(e) = persist_service_config(path, service) {
-            error!(error = %e, "failed to persist rogg.conf after in-memory commit");
-            return Err(Error::Internal(format!(
-                "applied but failed to persist: {}",
-                e
-            )));
+    let policies_changed = old_config.policy_definitions != config.policy_definitions
+        || old_config.defined_sets != config.defined_sets;
+    server.config = config;
+    if policies_changed {
+        reapply_policies(server).await;
+    }
+}
+
+/// Rebuild every peer's policies, re-run import and resend exports.
+async fn reapply_policies(server: &mut BgpServer) {
+    let peer_ips: Vec<IpAddr> = server.peers.keys().copied().collect();
+    for peer_ip in &peer_ips {
+        server.refresh_peer_policies(*peer_ip);
+    }
+    let delta = server.reevaluate_routes(None);
+    if delta.has_changes() {
+        server.propagate_routes(delta).await;
+    }
+    for peer_ip in &peer_ips {
+        let families = server
+            .peers
+            .get(peer_ip)
+            .and_then(|peer| peer.established_conn())
+            .and_then(|conn| conn.capabilities.as_ref())
+            .map(|caps| caps.afi_safis())
+            .unwrap_or_default();
+        for family in families {
+            server.resend_routes_to_peer(*peer_ip, family.afi, family.safi);
         }
     }
-
-    server.config = new_config;
-    Ok(())
+    info!("policies reapplied after config change");
 }
 
 /// Persist `server.config` to `server.config_path`. Used by the
@@ -144,7 +228,7 @@ pub fn build_telemetry_sink(config: &BgpConfig) -> Option<Arc<dyn Sink>> {
 
 /// Reject changes to fields that require a daemon restart: identity (asn,
 /// router-id) and the bound listener addresses.
-fn reject_unsupported_changes(old: &BgpConfig, new: &BgpConfig) -> Result<(), String> {
+fn validate_changes(old: &BgpConfig, new: &BgpConfig) -> Result<(), String> {
     if old.asn != new.asn {
         return Err("changing 'asn' requires daemon restart".into());
     }
