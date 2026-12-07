@@ -36,20 +36,14 @@ pub(crate) struct ValidatedConfig {
     policy_ctx: PolicyContext,
 }
 
-/// Validate, write, apply. A failed validation or write changes nothing.
+/// Commit a whole config: `change_config` plus reload metrics.
 pub(crate) async fn commit_config(
     server: &mut BgpServer,
     new_config: BgpConfig,
     bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let start = Instant::now();
-    let result = match validate_and_write(server, new_config) {
-        Ok(validated) => {
-            apply_config(server, validated, bind_addr).await;
-            Ok(())
-        }
-        Err(e) => Err(e),
-    };
+    let result = change_config(server, new_config, bind_addr).await;
     let name = if result.is_ok() {
         metrics::CONFIG_RELOAD_SUCCESS_COUNT
     } else {
@@ -66,6 +60,17 @@ pub(crate) async fn commit_config(
     result
 }
 
+/// Validate, write, apply. A failed validation or write changes nothing.
+pub(crate) async fn change_config(
+    server: &mut BgpServer,
+    new_config: BgpConfig,
+    bind_addr: SocketAddr,
+) -> Result<(), Error> {
+    let validated = validate_and_write(server, new_config)?;
+    apply_config(server, validated, bind_addr).await;
+    Ok(())
+}
+
 fn validate_and_write(server: &BgpServer, new_config: BgpConfig) -> Result<ValidatedConfig, Error> {
     let validated = validate_config(&server.config, new_config)?;
     write_config(server, &validated.config)?;
@@ -74,19 +79,25 @@ fn validate_and_write(server: &BgpServer, new_config: BgpConfig) -> Result<Valid
 
 /// Validate everything in a new config that can fail to apply.
 pub(crate) fn validate_config(old: &BgpConfig, new: BgpConfig) -> Result<ValidatedConfig, Error> {
-    for peer in &new.peers {
-        peer.validate().map_err(Error::InvalidArgument)?;
-    }
-    for entry in &new.originate {
-        parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop).map_err(Error::InvalidArgument)?;
-    }
     validate_changes(old, &new).map_err(Error::InvalidArgument)?;
-    validate_addresses(&new).map_err(Error::InvalidArgument)?;
-    let policy_ctx = PolicyContext::from_config(&new).map_err(Error::InvalidArgument)?;
+    let policy_ctx = validate_values(&new).map_err(Error::InvalidArgument)?;
     Ok(ValidatedConfig {
         config: new,
         policy_ctx,
     })
+}
+
+/// Validate every value in `config` and build its policy context.
+pub(crate) fn validate_values(config: &BgpConfig) -> Result<PolicyContext, String> {
+    for peer in &config.peers {
+        peer.validate()
+            .map_err(|e| format!("peer {}: {}", peer.address, e))?;
+    }
+    for entry in &config.originate {
+        parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop)?;
+    }
+    validate_addresses(config)?;
+    PolicyContext::from_config(config)
 }
 
 /// Validate the BMP, RPKI and Prometheus addresses.
@@ -196,16 +207,6 @@ async fn refresh_peers(server: &mut BgpServer, peer_ips: &[IpAddr]) {
         peers = peer_ips.len(),
         "policies refreshed after config change"
     );
-}
-
-/// Persist `server.config` to `server.config_path`. Used by the
-/// gRPC-imperative path which mutates `self.config` in place and asks the
-/// operator (or `auto-save`) to flush on demand.
-pub(crate) fn save_config(server: &BgpServer) -> Result<(), Error> {
-    let path = server.config_path.as_ref().ok_or(Error::NoConfigFile)?;
-    let service = Service::Bgp(server.config.to_bgp_service_body());
-    persist_service_config(path, service)
-        .map_err(|e| Error::Internal(format!("failed to persist rogg.conf: {}", e)))
 }
 
 /// Map telemetry config to a metric sink. Shared by daemon startup and

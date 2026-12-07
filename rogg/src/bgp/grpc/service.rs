@@ -104,8 +104,6 @@ use super::proto::{
     Route as ProtoRoute,
     RpkiCacheInfo,
     RpkiVrp,
-    SaveConfigRequest,
-    SaveConfigResponse,
     SessionConfig as ProtoSessionConfig,
     SetPeerGracefulShutdownRequest,
     SetPeerGracefulShutdownResponse,
@@ -1006,18 +1004,6 @@ impl BgpService for BgpGrpcService {
             String::new,
         );
         Ok(Response::new(CommitConfigResponse { ok, error }))
-    }
-
-    async fn save_config(
-        &self,
-        request: Request<SaveConfigRequest>,
-    ) -> Result<Response<SaveConfigResponse>, Status> {
-        let inner = request.into_inner();
-        let (ok, error) = reply(
-            self.server.save_config(inner.session_uuid).await,
-            String::new,
-        );
-        Ok(Response::new(SaveConfigResponse { ok, error }))
     }
 
     async fn rollback_config(

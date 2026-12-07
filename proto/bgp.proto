@@ -43,7 +43,6 @@ service BgpService {
     // Config-mode management (ggsh configure/commit flow)
     rpc GetRunningConfig(GetRunningConfigRequest) returns (GetRunningConfigResponse);
     rpc CommitConfig(CommitConfigRequest) returns (CommitConfigResponse);
-    rpc SaveConfig(SaveConfigRequest) returns (SaveConfigResponse);
     rpc RollbackConfig(RollbackConfigRequest) returns (RollbackConfigResponse);
     rpc ListConfigSnapshots(ListConfigSnapshotsRequest) returns (ListConfigSnapshotsResponse);
 }
@@ -77,20 +76,6 @@ message CommitConfigRequest {
 }
 
 message CommitConfigResponse {
-    bool ok = 1;
-    string error = 2;
-}
-
-// SaveConfig persists the daemon's current self.config to rogg.conf.
-// AddPeer/RemovePeer/... mutate self.config without writing the file;
-// this writes whatever's in self.config to disk on demand.
-//
-// Same session_uuid verification as CommitConfig.
-message SaveConfigRequest {
-    string session_uuid = 1;
-}
-
-message SaveConfigResponse {
     bool ok = 1;
     string error = 2;
 }

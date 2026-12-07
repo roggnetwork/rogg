@@ -506,8 +506,8 @@ pub struct PeerConfig {
     #[serde(default)]
     pub afi_safis: Vec<AfiSafiConfig>,
     /// Administratively shut down. When true the peer task does not auto-start
-    /// and active sessions are stopped. Persisted so DisablePeer survives a
-    /// SaveConfig + restart cycle.
+    /// and active sessions are stopped. DisablePeer saves it, so it survives
+    /// a restart.
     #[serde(default)]
     pub admin_down: bool,
 }
@@ -635,6 +635,17 @@ impl PeerConfig {
     /// Extract plain AfiSafi list for protocol-level use (capability negotiation, etc.).
     pub fn afi_safi_list(&self) -> Vec<AfiSafi> {
         self.afi_safis.iter().map(|c| c.afi_safi()).collect()
+    }
+
+    /// AFI/SAFIs to advertise in our OPEN. Configured families if any are
+    /// listed, otherwise IPv4 Unicast as the implicit default.
+    pub fn advertised_afi_safis(&self) -> Vec<AfiSafi> {
+        let configured = self.afi_safi_list();
+        if configured.is_empty() {
+            vec![AfiSafi::new(Afi::Ipv4, Safi::Unicast)]
+        } else {
+            configured
+        }
     }
 
     /// Get the effective max_prefix setting for a given address family.

@@ -599,7 +599,15 @@ async fn test_remove_policy() {
 
 #[tokio::test]
 async fn test_set_policy_assignment() {
-    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+    let (server1, server2) = setup_two_peered_servers(PeerConfig {
+        afi_safis: vec![
+            afi_safi_ipv4_unicast(),
+            afi_safi_ipv6_unicast(),
+            afi_safi_link_state(),
+        ],
+        ..PeerConfig::default()
+    })
+    .await;
 
     // Create policies on server1
     server1
@@ -716,8 +724,7 @@ async fn test_set_policy_assignment() {
     assert_eq!(peers[0].import_policies, vec!["new-import-policy"]);
     assert_eq!(peers[0].export_policies, vec!["export-policy"]);
 
-    // Persist to rogg.conf and verify the per-family assignment shows up on disk.
-    server1.save_config().await.unwrap();
+    // The per-family assignment is saved to rogg.conf.
     let conf = server1.read_conf();
     let saved = conf
         .peers
@@ -757,4 +764,40 @@ async fn test_reject_policy_name_starting_with_underscore() {
         .unwrap_err()
         .to_string()
         .contains("cannot start with underscore"));
+}
+
+/// A policy call doesn't add a family, since a family is a capability in
+/// OPEN. IPv4 unicast is the implicit family of a peer with none.
+#[tokio::test]
+async fn test_set_policy_assignment_unconfigured_family() {
+    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+    server1
+        .client
+        .add_policy(
+            "import-policy".to_string(),
+            vec![simple_statement_config(Some("10.0.0.0/8"), true, Some(200))],
+        )
+        .await
+        .unwrap();
+
+    let assign = |afi: Afi, safi: Safi| {
+        server1.client.set_policy_assignment(
+            server2.address.to_string(),
+            afi as u32,
+            safi as u32,
+            "import".to_string(),
+            vec!["import-policy".to_string()],
+            None,
+        )
+    };
+    let err = assign(Afi::Ipv6, Safi::Unicast).await.unwrap_err();
+    assert!(
+        err.message().contains("not configured for peer"),
+        "got: {}",
+        err.message()
+    );
+    assign(Afi::Ipv4, Safi::Unicast).await.unwrap();
+    let saved = server1.read_conf();
+    let peer = &saved.peers[0];
+    assert_eq!(peer.afi_safis.len(), 1, "only IPv4 unicast is added");
 }
