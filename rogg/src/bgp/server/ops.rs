@@ -31,13 +31,13 @@ use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::msg_update::NextHopAddr;
 use crate::bgp::wire::msg_update_types::AS_TRANS;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
+use crate::conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
 use crate::net::{get_interface_link_local, IpNetwork};
-use conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
+use crate::telemetry::{MetricRecord, Unit};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Instant;
-use telemetry::{MetricRecord, Unit};
 use tokio::sync::oneshot;
 
 // Server operations sent from peer tasks to the main server loop

@@ -9,7 +9,7 @@ How to write tests for rogg. For the commands that run them, see
 | `rogg/tests/` | integration tests: in-process servers over real TCP | `cargo test -p rogg --test <file>` |
 | `ggsh/tests/` | ggsh end to end: real `rogg-bgpd` and `ggsh` subprocesses | `cargo test -p ggsh --test bgp` |
 | `systests/` | shell tests against release binaries in `${CARGO_TARGET_DIR:-target}/release`, or `BGPD` / `GGSH` | `make systest` |
-| `rogg/loadtests/` | load tests | `make loadtest` |
+| `loadtests/` | load tests | `make loadtest` |
 
 ## Rules
 

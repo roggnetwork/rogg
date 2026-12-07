@@ -19,7 +19,6 @@ mod utils;
 pub use utils::bmp::*;
 pub use utils::*;
 
-use conf::bgp::BmpConfig;
 use rogg::bgp::bmp::msg::MessageType as BmpMessageType;
 use rogg::bgp::bmp::msg_termination::TerminationReason;
 use rogg::bgp::bmp::utils::PEER_HEADER_SIZE;
@@ -29,6 +28,7 @@ use rogg::bgp::grpc::proto::{
 use rogg::bgp::wire::msg::{AfiSafiMask, MessageFormat, BGP_HEADER_SIZE_BYTES, MAX_MESSAGE_SIZE};
 use rogg::bgp::wire::msg_update::UpdateMessage;
 use rogg::bgp::wire::msg_update_types::{attr_flags, attr_type_code};
+use rogg::conf::bgp::BmpConfig;
 use rogg::net::{IpNetwork, Ipv4Net};
 use std::net::Ipv4Addr;
 

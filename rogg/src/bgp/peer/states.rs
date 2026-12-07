@@ -23,8 +23,8 @@ use crate::bgp::wire::msg::{BgpMessage, Message, PRE_OPEN_FORMAT};
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::bgp::wire::msg_open::OpenMessage;
 use crate::bgp::wire::utils::ParserError;
+use crate::telemetry::Unit;
 use std::time::Duration;
-use telemetry::Unit;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -625,7 +625,7 @@ pub(super) mod tests {
         BgpState, Fsm, LocalConfig, PeerCapabilities, PeerStatistics, SessionType,
     };
     use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, UpdateMessageError};
-    use conf::bgp::PeerConfig;
+    use crate::conf::bgp::PeerConfig;
     use std::collections::HashSet;
     use std::net::SocketAddr;
     use std::time::Duration;

@@ -21,7 +21,7 @@ use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::Helper;
 
-use conf::language_bgp::{
+use rogg::conf::language_bgp::{
     BgpLsKey, BmpServerKey, FamilyDirectiveKey, PeerKey, RpkiCacheKey, TopKey,
 };
 

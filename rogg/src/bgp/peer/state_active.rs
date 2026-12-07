@@ -18,8 +18,8 @@ use crate::bgp::log::{debug, error};
 use crate::bgp::metrics;
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
+use crate::telemetry::Unit;
 use std::time::Duration;
-use telemetry::Unit;
 
 const INITIAL_HOLD_TIME: Duration = Duration::from_secs(240);
 

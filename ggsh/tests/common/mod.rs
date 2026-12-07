@@ -28,10 +28,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use conf::bgp::BgpConfig;
-use conf::fs::{DaemonKind, StatusFile};
-use conf::testutil::TempDir;
 use rogg::bgp::grpc::BgpClient;
+use rogg::conf::bgp::BgpConfig;
+use rogg::conf::fs::{DaemonKind, StatusFile};
+use rogg::conf::testutil::TempDir;
 use uuid::Uuid;
 
 /// Subprocess-based ggsh harness. Each `Rogg` owns one `rogg-bgpd` child
@@ -58,7 +58,7 @@ pub struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(conf::fs::lock_path_for(&self.config_path));
+        let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&self.config_path));
     }
 }
 
@@ -130,9 +130,9 @@ impl Rogg {
     /// Acquire the EX session lock for an imperative gRPC mutation. The
     /// returned guard cleans up on drop.
     pub fn session(&self) -> Session {
-        let uuid = conf::fs::make_session_uuid();
-        let lock =
-            conf::fs::acquire_exclusive_lock(&self.config_path, uuid).expect("acquire EX lock");
+        let uuid = rogg::conf::fs::make_session_uuid();
+        let lock = rogg::conf::fs::acquire_exclusive_lock(&self.config_path, uuid)
+            .expect("acquire EX lock");
         Session {
             uuid,
             _lock: lock,
@@ -388,7 +388,7 @@ fn wait_for_status(
         if let Some(status) = daemon.try_wait().ok().flatten() {
             return Err(format!("daemon exited early: {}", status));
         }
-        if let Ok(parsed) = conf::fs::read_status(dir, DaemonKind::Bgp) {
+        if let Ok(parsed) = rogg::conf::fs::read_status(dir, DaemonKind::Bgp) {
             return Ok(parsed);
         }
         std::thread::sleep(Duration::from_millis(50));

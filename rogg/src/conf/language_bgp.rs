@@ -37,8 +37,8 @@
 use std::fmt;
 use std::net::Ipv4Addr;
 
-use crate::bgp::{Afi, Safi, TransportType};
-use crate::language::{
+use crate::conf::bgp::{Afi, Safi, TransportType};
+use crate::conf::language::{
     expect_close_brace, expect_open_brace, expect_word, finish_statement, parse_err, peek_kind,
     skip_newlines, take_word, ParseError, Token, TokenKind,
 };
@@ -1109,7 +1109,7 @@ fn parse_originate_setting(
 
 fn unexpected_eof(tokens: &[Token], pos: usize) -> ParseError {
     parse_err(
-        crate::language::current_line(tokens, pos),
+        crate::conf::language::current_line(tokens, pos),
         "unexpected end of input, expected '}'",
     )
 }
@@ -2487,7 +2487,7 @@ impl BgpLsKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language::{parse, Service};
+    use crate::conf::language::{parse, Service};
 
     #[test]
     fn test_parse_bgp_basic() {

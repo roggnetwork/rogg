@@ -24,7 +24,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Map, Value as JsonValue};
 
-use crate::{write_line, Clock, MetricRecord, Sink, SystemClock};
+use crate::telemetry::{write_line, Clock, MetricRecord, Sink, SystemClock};
 
 pub struct EmfSink {
     namespace: String,
@@ -130,8 +130,8 @@ mod tests {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
-    use crate::test_util::{with_sink, FixedClock, SharedBuffer};
-    use crate::{Clock, Unit};
+    use crate::telemetry::test_util::{with_sink, FixedClock, SharedBuffer};
+    use crate::telemetry::{Clock, Unit};
 
     use super::EmfSink;
 

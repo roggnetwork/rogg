@@ -33,7 +33,7 @@
 
 use std::fmt;
 
-use crate::language_bgp::{self, BgpServiceBody};
+use crate::conf::language_bgp::{self, BgpServiceBody};
 
 /// Root of the parsed config file.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -397,7 +397,7 @@ mod tests {
         let Service::Bgp(body) = &root.services[0];
         assert!(body
             .settings
-            .contains(&crate::language_bgp::Setting::Asn(65001)));
+            .contains(&crate::conf::language_bgp::Setting::Asn(65001)));
     }
 
     #[test]
@@ -439,10 +439,10 @@ service bgp {
         let Service::Bgp(body) = &root.services[0];
         assert!(body
             .settings
-            .contains(&crate::language_bgp::Setting::Asn(65001)));
+            .contains(&crate::conf::language_bgp::Setting::Asn(65001)));
         assert!(body
             .settings
-            .contains(&crate::language_bgp::Setting::RouterId(
+            .contains(&crate::conf::language_bgp::Setting::RouterId(
                 "1.1.1.1".parse().unwrap()
             )));
     }

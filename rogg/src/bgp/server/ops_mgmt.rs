@@ -28,14 +28,14 @@ use crate::bgp::policy::{DefinedSetType, Policy};
 use crate::bgp::rib::{PathAttrs, Route, RouteKey};
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use crate::net::IpNetwork;
-use conf::bgp::{
+use crate::conf::bgp::{
     afi_safi_entry_mut, AsPathSetConfig, BgpConfig, BmpConfig, CommunitySetConfig,
     DefinedSetConfig, NeighborSetConfig, PeerConfig, PolicyDefinitionConfig, PrefixMatchConfig,
     PrefixSetConfig, RpkiCacheConfig, StatementConfig,
 };
+use crate::net::IpNetwork;
 
-use conf::fs::{list_snapshots, load_snapshot, SnapshotInfo, SNAPSHOT_COUNT};
+use crate::conf::fs::{list_snapshots, load_snapshot, SnapshotInfo, SNAPSHOT_COUNT};
 use regex::Regex;
 use std::fs::File;
 use std::net::{IpAddr, SocketAddr};
@@ -434,7 +434,7 @@ impl BgpServer {
     /// underneath an imperative change. No-op without a config file.
     fn shared_config_lock(&self) -> Result<Option<File>, Error> {
         match &self.config_path {
-            Some(path) => conf::fs::acquire_shared_lock(path)
+            Some(path) => crate::conf::fs::acquire_shared_lock(path)
                 .map(Some)
                 .map_err(Error::FailedPrecondition),
             None => Ok(None),
@@ -445,7 +445,7 @@ impl BgpServer {
         let path = self.config_path.as_ref().ok_or(Error::NoConfigFile)?;
         let parsed = uuid::Uuid::parse_str(session_uuid)
             .map_err(|_| Error::InvalidArgument("session_uuid is not a valid UUID".into()))?;
-        match conf::fs::read_session_uuid(path) {
+        match crate::conf::fs::read_session_uuid(path) {
             Ok(Some(file_uuid)) => {
                 if file_uuid == parsed {
                     Ok(())

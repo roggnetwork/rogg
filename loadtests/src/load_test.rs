@@ -19,10 +19,10 @@ use crate::route_generator::{
 use crate::{
     calculate_expected_best_paths, proto_path_to_rib_path, transform_path_for_ebgp_export,
 };
-use conf::bgp::BgpConfig;
 use rogg::bgp::grpc::proto::bgp_service_client::BgpServiceClient;
 use rogg::bgp::grpc::proto::route;
 use rogg::bgp::rib::Path;
+use rogg::conf::bgp::BgpConfig;
 use rogg::net::IpNetwork;
 use std::collections::HashMap;
 use std::env;

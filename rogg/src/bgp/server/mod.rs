@@ -39,6 +39,10 @@ use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMes
 use crate::bgp::wire::msg_open::OpenMessage;
 use crate::bgp::wire::msg_update::{NextHopAddr, Origin, UpdateMessage};
 use crate::bgp::wire::multiprotocol::AfiSafi;
+use crate::conf::bgp::{
+    get_peer_llgr, BgpConfig, BmpConfig, PeerConfig, RpkiCacheConfig, TransportType,
+};
+use crate::conf::language_bgp::OriginateRoute;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::apply_gtsm;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -48,8 +52,7 @@ use crate::net::remove_tcp_md5;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::set_ttl_max;
 use crate::net::{bind_addr_from_ip, peer_ip, IpNetwork};
-use conf::bgp::{get_peer_llgr, BgpConfig, BmpConfig, PeerConfig, RpkiCacheConfig, TransportType};
-use conf::language_bgp::OriginateRoute;
+use crate::telemetry::Telemetry;
 use ops::ServerOp;
 use ops_mgmt::MgmtOp;
 use std::collections::{HashMap, HashSet};
@@ -62,7 +65,6 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use telemetry::Telemetry;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -1362,7 +1364,7 @@ impl BgpServer {
 mod tests {
     use super::*;
     use crate::bgp::policy::{Policy, DEFAULT_DENY_ALL, DEFAULT_PERMIT_ALL};
-    use conf::testutil::TempDir;
+    use crate::conf::testutil::TempDir;
     use std::net::Ipv4Addr;
 
     fn peer_info() -> PeerInfo {

@@ -1,10 +1,8 @@
 [workspace]
 members = [
-    "conf",
     "ggsh",
     "rogg",
-    "rogg/loadtests",
-    "telemetry",
+    "loadtests",
 ]
 resolver = "2"
 

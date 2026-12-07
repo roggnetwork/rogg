@@ -25,10 +25,10 @@ use crate::bgp::log::info;
 use crate::bgp::metrics;
 use crate::bgp::server::ops::ServerOp;
 use crate::bgp::server::BmpOp;
+use crate::telemetry::{MetricRecord, Unit};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use telemetry::{MetricRecord, Unit};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 

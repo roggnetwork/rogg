@@ -17,8 +17,6 @@
 mod utils;
 pub use utils::*;
 
-use conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
-use conf::language_bgp::OriginateRoute;
 use rogg::bgp::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddLsRouteRequest,
     AddRouteRequest, AddRpkiCacheRequest, AdminState, AfiSafi as ProtoAfiSafi, BgpState,
@@ -31,9 +29,11 @@ use rogg::bgp::peer::BgpState as FsmState;
 use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use rogg::bgp::{Error as ApiError, Rib};
+use rogg::conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
+use rogg::conf::language_bgp::OriginateRoute;
+use rogg::telemetry::CaptureSink;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use telemetry::CaptureSink;
 use tokio::net::TcpSocket;
 
 #[tokio::test]
@@ -1842,8 +1842,8 @@ async fn test_add_peer_blocked_by_session_lock_then_resumes() {
 #[tokio::test]
 async fn test_save_and_commit_uuid_check() {
     let server = start_test_server(test_config(65001, 1)).await;
-    let real = conf::fs::make_session_uuid();
-    let other = conf::fs::make_session_uuid();
+    let real = rogg::conf::fs::make_session_uuid();
+    let other = rogg::conf::fs::make_session_uuid();
     let text = || server.read_conf().to_conf_str();
 
     // No session: any UUID rejected.
@@ -1887,12 +1887,12 @@ async fn test_save_and_commit_uuid_check() {
 /// Validates that the brace-format text produced by ggsh's per-block AST
 /// (via `Display`) round-trips through the daemon's `commit_config` and lands
 /// in both `self.config` and on-disk `rogg.conf`. The candidate is built
-/// directly from `conf::language_bgp` types to mirror what the
+/// directly from `rogg::conf::language_bgp` types to mirror what the
 /// `apply_set_*` functions in `ggsh/src/cmd_configure.rs` produce.
 #[tokio::test]
 async fn test_ggsh_set_then_commit_persists() {
-    use conf::language::{Root, Service};
-    use conf::language_bgp::{
+    use rogg::conf::language::{Root, Service};
+    use rogg::conf::language_bgp::{
         BgpServiceBody, FamilyBlock, FamilyDirective, PeerBlock, PolicyBlock, PolicyRule,
         PrefixListBlock, Setting,
     };
@@ -1919,8 +1919,8 @@ async fn test_ggsh_set_then_commit_persists() {
                 Setting::NextHopSelf(true),
             ],
             families: vec![FamilyBlock {
-                afi: conf::bgp::Afi::Ipv4,
-                safi: conf::bgp::Safi::Unicast,
+                afi: rogg::conf::bgp::Afi::Ipv4,
+                safi: rogg::conf::bgp::Safi::Unicast,
                 directives: vec![FamilyDirective::ExportPolicy("mine-only".to_string())],
             }],
         }],
@@ -1938,7 +1938,7 @@ async fn test_ggsh_set_then_commit_persists() {
         }],
         prefix_lists: vec![PrefixListBlock {
             name: "my-prefixes".to_string(),
-            prefixes: vec![conf::language_bgp::PrefixListEntry {
+            prefixes: vec![rogg::conf::language_bgp::PrefixListEntry {
                 prefix: "172.23.211.0/27".to_string(),
                 range: None,
             }],
@@ -1986,7 +1986,7 @@ async fn test_ggsh_set_then_commit_persists() {
     );
 
     assert_eq!(
-        added.export_policy_for(conf::bgp::Afi::Ipv4, conf::bgp::Safi::Unicast),
+        added.export_policy_for(rogg::conf::bgp::Afi::Ipv4, rogg::conf::bgp::Safi::Unicast),
         ["mine-only".to_string()]
     );
 }

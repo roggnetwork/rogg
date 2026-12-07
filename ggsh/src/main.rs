@@ -27,7 +27,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use conf::fs::DaemonKind;
+use rogg::conf::fs::DaemonKind;
 use shell::{Service, Shell};
 
 #[tokio::main]
@@ -44,7 +44,7 @@ async fn main() {
 fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
     let mut args = std::env::args().skip(1);
     let mut bgp_addr: Option<String> = None;
-    let mut config_path = conf::fs::default_config_path();
+    let mut config_path = rogg::conf::fs::default_config_path();
     let mut runtime_dir_override: Option<PathBuf> = None;
     let mut command = Vec::new();
 
@@ -101,9 +101,9 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
 /// tonic-friendly URL. Lets operators skip `--bgp-addr` when the
 /// daemon is running on the same host.
 fn read_bgpd_grpc_endpoint(runtime_dir_override: Option<&Path>) -> Result<String, String> {
-    let runtime_dir = conf::fs::rogg_runtime_dir(runtime_dir_override);
+    let runtime_dir = rogg::conf::fs::rogg_runtime_dir(runtime_dir_override);
     let path = runtime_dir.join(DaemonKind::Bgp.filename());
-    match conf::fs::read_status(&runtime_dir, DaemonKind::Bgp) {
+    match rogg::conf::fs::read_status(&runtime_dir, DaemonKind::Bgp) {
         Ok(status) => Ok(format!("http://{}", status.grpc_addr)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!(
             "no running rogg-bgpd found at {}; is it running? Or pass --bgp-addr <addr>",

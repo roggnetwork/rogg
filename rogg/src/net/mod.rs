@@ -84,8 +84,8 @@ impl IpNetwork {
     }
 
     /// Get the AFI/SAFI for this network (assumes Unicast)
-    pub fn afi_safi(&self) -> conf::bgp::AfiSafi {
-        use conf::bgp::{Afi, AfiSafi, Safi};
+    pub fn afi_safi(&self) -> crate::conf::bgp::AfiSafi {
+        use crate::conf::bgp::{Afi, AfiSafi, Safi};
         match self {
             IpNetwork::V4(_) => AfiSafi::new(Afi::Ipv4, Safi::Unicast),
             IpNetwork::V6(_) => AfiSafi::new(Afi::Ipv6, Safi::Unicast),

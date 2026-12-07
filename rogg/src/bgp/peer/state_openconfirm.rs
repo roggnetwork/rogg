@@ -17,8 +17,8 @@ use super::{Peer, PeerError};
 use crate::bgp::metrics;
 use crate::bgp::server::ops::ServerOp;
 use crate::bgp::types::PeerDownReason;
+use crate::telemetry::Unit;
 use std::time::Instant;
-use telemetry::Unit;
 
 impl Peer {
     /// Handle OpenConfirm state transitions (RFC 4271 Section 8.2.2).

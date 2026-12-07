@@ -17,8 +17,8 @@
 mod utils;
 pub use utils::*;
 
-use conf::bgp::{PrometheusConfig, TelemetryConfig};
 use rogg::bgp::grpc::proto::{BgpState, SessionConfig};
+use rogg::conf::bgp::{PrometheusConfig, TelemetryConfig};
 use std::net::Ipv4Addr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;

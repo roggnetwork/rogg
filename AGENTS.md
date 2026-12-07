@@ -20,22 +20,26 @@ crates:
     - `server` - the server loop, config application, route propagation,
       management ops. `server/handle.rs` is the `Server` handle.
     - `policy`, `rpki` (RTR), `bmp`, `table` (prefix trie), `grpc`.
-  - `src/net` - shared by all protocols: `IpNetwork` and per-OS socket code
-    (`linux.rs` / `bsd.rs`).
+  - Shared by all protocols:
+    - `src/conf` - the `rogg.conf` config language: parser and BGP config
+      model.
+    - `src/net` - `IpNetwork` and per-OS socket code (`linux.rs` /
+      `bsd.rs`).
+    - `src/telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
   - `src/bin/rogg-bgpd.rs` - the BGP daemon. `src/bin/bgpggd.rs` runs it
     under its old name for one release.
   - `tests/` - integration tests, one file per area, prefixed by protocol
     (`bgp_*.rs`). They run in-process servers and talk BGP to them. Shared
     helpers are in `tests/utils`.
-  - `examples/`, `loadtests/` (excluded from `make test`).
+  - `examples/` - library examples, built by `make lint`.
 - `ggsh` - the "gg shell" CLI that talks to `rogg-bgpd` over gRPC. `tests/`
   spawn a real `rogg-bgpd` subprocess.
-- `conf` - the `rogg.conf` config language: parser and BGP config model.
-- `telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
 - `proto/bgp.proto` - the gRPC API, compiled by `rogg/build.rs`.
 - `docker/` - Dockerfile and compose file.
 - `systests/` - shell system tests against release binaries (`linux.sh`
   needs root).
+- `loadtests/` - load tests against a release `rogg-bgpd` (excluded from
+  `make test`).
 - `script/` - protoc setup, cross builds, license headers, FreeBSD sync.
 
 `rogg-bgpd` takes `--config rogg.conf` (brace-delimited). Routing config has
@@ -46,7 +50,8 @@ no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 - rogg is a routing stack made of several protocol daemons in one repo.
 - BGP is the first daemon and the current focus.
 - More daemons will follow, e.g. a RIB manager, OSPF and BFD.
-- `conf`, `ggsh`, `telemetry` and `proto/` are shared by all daemons.
+- `rogg::conf`, `rogg::net`, `rogg::telemetry`, `ggsh` and `proto/` are
+  shared by all daemons.
 - Each protocol is a module of the `rogg` crate (`rogg::bgp`, later
   `rogg::ospf`) and a daemon binary named `rogg-<protocol>d` (`rogg-bgpd`,
   later `rogg-ospfd`). There is no crate per protocol.

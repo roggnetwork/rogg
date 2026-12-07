@@ -21,12 +21,12 @@ use crate::bgp::rpki::vrp::rpki_validation_to_config;
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::wire::bgpls_nlri::LsProtocolId;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use crate::net::IpNetwork;
-use conf::bgp::{
+use crate::conf::bgp::{
     ActionsConfig, CommunityActionConfig, ConditionsConfig, ExtCommunityActionConfig,
     LargeCommunityActionConfig, MatchOptionConfig, MatchSetRefConfig, MedActionConfig,
     StatementConfig,
 };
+use crate::net::IpNetwork;
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1033,8 +1033,8 @@ mod tests {
     use crate::bgp::wire::bgpls_nlri::{
         LsDescriptors, LsNlri, LsNlriBody, LsNlriType, NodeDescriptor,
     };
+    use crate::conf::bgp::PolicyDefinitionConfig;
     use crate::net::Ipv4Net;
-    use conf::bgp::PolicyDefinitionConfig;
     use std::net::{IpAddr, Ipv4Addr};
 
     fn test_ip(last: u8) -> IpAddr {
@@ -1232,7 +1232,7 @@ mod tests {
 
     #[test]
     fn test_policy_from_config() {
-        use conf::bgp::ConditionsConfig;
+        use crate::conf::bgp::ConditionsConfig;
 
         let defined_sets = DefinedSets::default();
 

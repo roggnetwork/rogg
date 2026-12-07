@@ -15,8 +15,6 @@
 mod utils;
 pub use utils::*;
 
-use conf::bgp::PeerConfig as ConfPeerConfig;
-use conf::language_bgp::OriginateRoute;
 use rogg::bgp::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddRouteRequest, BgpState,
     ListRoutesRequest, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
@@ -26,6 +24,8 @@ use rogg::bgp::wire::msg_notification::BgpError;
 use rogg::bgp::wire::msg_update::{PathAttrValue, UpdateMessage};
 use rogg::bgp::wire::msg_update_types::{attr_flags, attr_type_code, NextHopAddr, Nlri};
 use rogg::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
+use rogg::conf::bgp::PeerConfig as ConfPeerConfig;
+use rogg::conf::language_bgp::OriginateRoute;
 use rogg::net::IpNetwork;
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};

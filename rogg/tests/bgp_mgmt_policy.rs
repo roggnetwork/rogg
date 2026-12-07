@@ -17,12 +17,12 @@
 mod utils;
 pub use utils::*;
 
-use conf::bgp::{Afi, Safi};
 use rogg::bgp::grpc::proto::{
     defined_set_config, defined_set_info, ActionsConfig, AsPathSetData, CommunitySetData,
     ConditionsConfig, DefinedSetConfig, DefinedSetInfo, MatchSetRef, NeighborSetData, PolicyInfo,
     PrefixMatch, PrefixSetData, StatementConfig, StatementInfo,
 };
+use rogg::conf::bgp::{Afi, Safi};
 use std::net::Ipv4Addr;
 
 // Test fixtures

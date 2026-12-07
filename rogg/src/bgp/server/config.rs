@@ -13,21 +13,21 @@
 // limitations under the License.
 
 //! BGP-side commit orchestration. `commit_config` validates, runs each
-//! per-subsystem reconfigure, and persists via `conf::fs::persist_config`.
+//! per-subsystem reconfigure, and persists via `crate::conf::fs::persist_config`.
 //! Disk primitives (lock, snapshot rotation, atomic write, multi-service
-//! merge) live in `conf::fs`.
+//! merge) live in `crate::conf::fs`.
 
 use super::Error;
 use super::{parse_prefix_and_nexthop, BgpServer};
 use crate::bgp::log::error;
 use crate::bgp::metrics;
-use conf::bgp::{BgpConfig, TelemetrySink};
-use conf::fs::persist_service_config;
-use conf::language::Service;
+use crate::conf::bgp::{BgpConfig, TelemetrySink};
+use crate::conf::fs::persist_service_config;
+use crate::conf::language::Service;
+use crate::telemetry::{EmfSink, JsonSink, Sink, Unit};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use telemetry::{EmfSink, JsonSink, Sink, Unit};
 
 /// Validate, apply, persist. On apply failure, returns `Err` without
 /// reverting — operator uses `RollbackConfig` to recover.
@@ -163,7 +163,7 @@ fn reject_unsupported_changes(old: &BgpConfig, new: &BgpConfig) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::{build_telemetry_sink, BgpConfig, TelemetrySink};
-    use conf::bgp::TelemetryConfig;
+    use crate::conf::bgp::TelemetryConfig;
 
     #[test]
     fn test_build_telemetry_sink() {

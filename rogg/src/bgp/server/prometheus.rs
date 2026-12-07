@@ -22,9 +22,9 @@ use super::{BgpServer, ServerOp};
 use crate::bgp::metrics::{self, prometheus_name};
 use crate::bgp::peer::PeerStatistics;
 use crate::bgp::wire::multiprotocol::AfiSafi;
-use conf::bgp::BgpConfig;
+use crate::conf::bgp::BgpConfig;
+use crate::telemetry::prometheus::{serve, MetricFamily, MetricType, Sample};
 use std::net::{IpAddr, SocketAddr};
-use telemetry::prometheus::{serve, MetricFamily, MetricType, Sample};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info};
@@ -298,7 +298,7 @@ mod tests {
     use super::*;
     use crate::bgp::peer::BgpState;
     use crate::bgp::wire::multiprotocol::{Afi, Safi};
-    use telemetry::prometheus::render;
+    use crate::telemetry::prometheus::render;
 
     #[test]
     fn test_build_families() {

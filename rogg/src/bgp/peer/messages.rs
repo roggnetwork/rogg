@@ -26,13 +26,13 @@ use crate::bgp::wire::msg_open_types::{AddPathMode, BgpCapabiltyCode, Capability
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::msg_update_types::MAX_2BYTE_ASN;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use conf::bgp::LlgrConfig;
+use crate::conf::bgp::LlgrConfig;
+use crate::telemetry::Unit;
 use std::io;
 use std::net::Ipv4Addr;
-use telemetry::Unit;
 use tokio::io::AsyncWriteExt;
 
-use conf::bgp::{AddPathSend, PeerConfig};
+use crate::conf::bgp::{AddPathSend, PeerConfig};
 
 use super::{Peer, RouteChanges, SessionType};
 
@@ -717,7 +717,7 @@ mod tests {
         AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, UpdateMessage,
     };
     use crate::bgp::wire::DEFAULT_FORMAT;
-    use conf::bgp::{AfiSafiConfig, LlgrConfig};
+    use crate::conf::bgp::{AfiSafiConfig, LlgrConfig};
     use std::net::Ipv4Addr;
     use std::sync::Arc;
 

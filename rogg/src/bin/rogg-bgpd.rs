@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use clap::Parser;
-use conf::fs::{self as conf_fs, DaemonKind, StatusFile};
 use rogg::bgp::grpc::proto::bgp_service_server::BgpServiceServer;
 use rogg::bgp::grpc::BgpGrpcService;
 use rogg::bgp::server::BgpServer;
+use rogg::conf::fs::{self as conf_fs, DaemonKind, StatusFile};
 use std::path::PathBuf;
 use std::process;
 use tokio::net::TcpListener;
@@ -32,7 +32,7 @@ use tracing_subscriber::fmt::format::FmtSpan;
 #[command(about = "BGP daemon server", version)]
 struct Args {
     /// Path to rogg.conf. Defaults to `/etc/rogg/rogg.conf`.
-    #[arg(short, long, default_value_os_t = conf::fs::default_config_path())]
+    #[arg(short, long, default_value_os_t = rogg::conf::fs::default_config_path())]
     config: PathBuf,
 
     /// Directory where the daemon publishes its discovery file

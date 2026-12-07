@@ -14,7 +14,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::{MetricRecord, Sink};
+use crate::telemetry::{MetricRecord, Sink};
 
 /// Records every emitted metric for test assertions.
 #[derive(Clone, Default)]

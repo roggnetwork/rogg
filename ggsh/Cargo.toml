@@ -9,7 +9,6 @@ path = "src/main.rs"
 
 [dependencies]
 rogg = { path = "../rogg" }
-conf = { path = "../conf" }
 tokio.workspace = true
 tonic.workspace = true
 prost.workspace = true

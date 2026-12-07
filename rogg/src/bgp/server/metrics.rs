@@ -20,9 +20,9 @@ use super::BgpServer;
 use crate::bgp::metrics;
 use crate::bgp::peer::{BgpState, PeerOp, PeerStatistics};
 use crate::bgp::wire::multiprotocol::AfiSafi;
+use crate::telemetry::{Telemetry, Unit};
 use std::net::IpAddr;
 use std::time::Duration;
-use telemetry::{Telemetry, Unit};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{timeout_at, Instant};
 
@@ -296,12 +296,12 @@ mod tests {
     use crate::bgp::metrics;
     use crate::bgp::peer::{BgpState, PeerOp, PeerStatistics};
     use crate::bgp::server::{BgpServer, PeerInfo};
-    use conf::bgp::BgpConfig;
-    use conf::testutil::TempDir;
+    use crate::conf::bgp::BgpConfig;
+    use crate::conf::testutil::TempDir;
+    use crate::telemetry::{CaptureSink, Telemetry, Value};
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
     use std::time::Instant;
-    use telemetry::{CaptureSink, Telemetry, Value};
     use tokio::sync::mpsc;
 
     #[test]

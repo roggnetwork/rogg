@@ -17,12 +17,12 @@
 mod utils;
 pub use utils::*;
 
-#[allow(hidden_glob_reexports)]
-use conf::bgp::PeerConfig;
 use rogg::bgp::grpc::proto::BgpState;
 use rogg::bgp::metrics;
 use rogg::bgp::wire::msg::{read_bgp_message, BgpMessage, Message, PRE_OPEN_FORMAT};
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
+#[allow(hidden_glob_reexports)]
+use rogg::conf::bgp::PeerConfig;
 use std::net::Ipv4Addr;
 
 /// Wait until the server emitted a collision metric for the fake peer.

@@ -24,7 +24,7 @@ use super::proto::{
     RpkiValidation as ProtoRpkiValidation, StatementInfo,
 };
 use crate::bgp::server::ops_mgmt::PolicyInfoResponse;
-use conf::bgp::{
+use crate::conf::bgp::{
     ActionsConfig, AsPathSetConfig, CommunityActionConfig, CommunitySetConfig, ConditionsConfig,
     DefinedSetConfig, MatchOptionConfig, MatchSetRefConfig, MedActionConfig, NeighborSetConfig,
     PrefixMatchConfig, PrefixSetConfig, RpkiValidationConfig, StatementConfig,
@@ -66,13 +66,13 @@ pub(super) fn proto_to_defined_set_config(
             })
         }
         Some(super::proto::defined_set_config::Config::ExtCommunitySet(ecs)) => {
-            DefinedSetConfig::ExtCommunitySet(conf::bgp::ExtCommunitySetConfig {
+            DefinedSetConfig::ExtCommunitySet(crate::conf::bgp::ExtCommunitySetConfig {
                 name,
                 ext_communities: ecs.ext_communities.clone(),
             })
         }
         Some(super::proto::defined_set_config::Config::LargeCommunitySet(lcs)) => {
-            DefinedSetConfig::LargeCommunitySet(conf::bgp::LargeCommunitySetConfig {
+            DefinedSetConfig::LargeCommunitySet(crate::conf::bgp::LargeCommunitySetConfig {
                 name,
                 large_communities: lcs.large_communities.clone(),
             })

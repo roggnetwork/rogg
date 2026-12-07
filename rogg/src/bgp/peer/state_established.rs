@@ -21,9 +21,9 @@ use crate::bgp::wire::msg::Message;
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::bgp::wire::msg_route_refresh::{RouteRefreshMessage, RouteRefreshSubtype};
 use crate::bgp::wire::multiprotocol::AfiSafi;
+use crate::telemetry::Unit;
 use std::mem;
 use std::time::{Duration, Instant};
-use telemetry::Unit;
 use tokio::io::AsyncWriteExt;
 
 /// Flush pending route buffer immediately when it reaches this size,

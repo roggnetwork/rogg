@@ -16,8 +16,9 @@
 //! calls. No daemon or gRPC needed.
 //!
 //! Each protocol is a module behind a cargo feature of the same name. Today
-//! there is `bgp` (on by default). `net` holds address types shared by all
-//! protocols.
+//! there is `bgp` (on by default). Shared by all protocols: `conf` (the
+//! `rogg.conf` language and config model), `net` (address types, sockets) and
+//! `telemetry` (metric sinks).
 //!
 //! ```no_run
 //! use rogg::bgp::{Config, NextHopAddr, PathAttrs, PeerConfig, RouteKey, Server};
@@ -38,4 +39,7 @@
 
 #[cfg(feature = "bgp")]
 pub mod bgp;
+pub mod conf;
 pub mod net;
+#[cfg(feature = "telemetry")]
+pub mod telemetry;

@@ -21,7 +21,7 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value as JsonValue};
 
-use crate::{write_line, Clock, MetricRecord, Sink, SystemClock};
+use crate::telemetry::{write_line, Clock, MetricRecord, Sink, SystemClock};
 
 pub struct JsonSink {
     clock: Box<dyn Clock>,
@@ -61,7 +61,7 @@ impl Sink for JsonSink {
         }
         root.insert(
             "ts".to_string(),
-            JsonValue::String(crate::rfc3339_millis(self.clock.now())),
+            JsonValue::String(crate::telemetry::rfc3339_millis(self.clock.now())),
         );
         root.insert(
             "router_id".to_string(),
@@ -82,8 +82,8 @@ mod tests {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
-    use crate::test_util::{with_sink, FixedClock, SharedBuffer};
-    use crate::{Clock, Unit};
+    use crate::telemetry::test_util::{with_sink, FixedClock, SharedBuffer};
+    use crate::telemetry::{Clock, Unit};
 
     use super::JsonSink;
 

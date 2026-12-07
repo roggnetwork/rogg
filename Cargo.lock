@@ -487,16 +487,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
-name = "conf"
-version = "0.6.3"
-dependencies = [
- "serde",
- "serde_json",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1051,7 +1041,6 @@ dependencies = [
 name = "ggsh"
 version = "0.6.3"
 dependencies = [
- "conf",
  "libc",
  "prost",
  "rogg",
@@ -1552,7 +1541,6 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "loadtests"
 version = "0.6.3"
 dependencies = [
- "conf",
  "libc",
  "prost",
  "rand 0.8.6",
@@ -2240,15 +2228,17 @@ dependencies = [
 name = "rogg"
 version = "0.6.3"
 dependencies = [
+ "chrono",
  "clap",
- "conf",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "prost",
  "regex",
  "russh",
  "serde",
  "serde_json",
- "telemetry",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -2733,18 +2723,6 @@ name = "sync_wrapper"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
-
-[[package]]
-name = "telemetry"
-version = "0.6.3"
-dependencies = [
- "chrono",
- "http-body-util",
- "hyper",
- "hyper-util",
- "serde_json",
- "tokio",
-]
 
 [[package]]
 name = "tempfile"

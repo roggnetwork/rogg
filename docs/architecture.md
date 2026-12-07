@@ -237,7 +237,7 @@ breaking change.
 endpoint. `prometheus {}` defaults to `127.0.0.1:9273`. It is
 unauthenticated, so keep it on loopback unless the network is trusted.
 
-- The renderer and HTTP listener live in `telemetry/src/prometheus.rs`.
+- The renderer and HTTP listener live in `rogg/src/telemetry/prometheus.rs`.
 - The BGP side (`rogg/src/bgp/server/prometheus.rs`) gets a snapshot with
   `ServerOp::GetMetricsSnapshot` and peer counters with
   `collect_peer_statistics`.
@@ -306,7 +306,7 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   configs and the types in its signatures. `rogg::net` (`IpNetwork`, socket
   code) is shared. Other BGP types (next hop, route source) still live in
   `rogg::bgp`. (Step 6.)
-- `conf` is already multi-protocol: `Root` holds a list of `Service` blocks,
+- `rogg::conf` is already multi-protocol: `Root` holds a list of `Service` blocks,
   and writeback keeps the blocks of other daemons.
 
 ### Parts
@@ -354,8 +354,8 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   commit/save/rollback return an error.
 - **Shared modules.** Types every protocol needs (`IpNetwork`, next hop,
   route source, admin distance, AFI) live in shared modules of `rogg`, such
-  as `rogg::net`, not in `rogg::bgp`. `conf`, `telemetry` and `proto/` are
-  already shared.
+  as `rogg::net`, not in `rogg::bgp`. `rogg::conf`, `rogg::telemetry` and
+  `proto/` are already shared.
 - **One `rogg` crate.** `rogg::bgp`, `rogg::rib`, later `rogg::ospf`. A cargo
   feature per part, so a BGP-only user doesn't compile OSPF.
 - **No globals.** Several instances of any part in one process must work

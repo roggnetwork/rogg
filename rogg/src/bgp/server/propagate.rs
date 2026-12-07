@@ -21,7 +21,7 @@ use crate::bgp::rib::rib_loc::RouteDelta;
 use crate::bgp::rib::{split_withdrawals, RouteKey, RoutePath, Withdrawal};
 use crate::bgp::wire::msg_update::UpdateMessage;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use conf::bgp::PeerConfig;
+use crate::conf::bgp::PeerConfig;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;

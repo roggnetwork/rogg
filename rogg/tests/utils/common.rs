@@ -29,8 +29,6 @@ pub fn init_test_logging() {
 
 use std::collections::{HashMap, HashSet};
 
-use conf::bgp::BgpConfig;
-use conf::testutil::TempDir;
 use rogg::bgp::grpc::proto::bgp_service_server::BgpServiceServer;
 use rogg::bgp::grpc::proto::{
     add_route_request, defined_set_config, route, ActionsConfig, AddIpRouteRequest,
@@ -54,15 +52,17 @@ use rogg::bgp::wire::msg_update::UpdateMessage;
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use rogg::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use rogg::bgp::Server;
+use rogg::conf::bgp::BgpConfig;
+use rogg::conf::testutil::TempDir;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use rogg::net::apply_gtsm;
+use rogg::telemetry::CaptureSink;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
-use telemetry::CaptureSink;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 pub use tokio::time::Duration;
@@ -163,7 +163,7 @@ impl TestServer {
 
     /// Path to the sibling `<config>.lock` file.
     pub fn lock_path(&self) -> PathBuf {
-        conf::fs::lock_path_for(&self.config_dir.path().join("rogg.conf"))
+        rogg::conf::fs::lock_path_for(&self.config_dir.path().join("rogg.conf"))
     }
 
     /// Take EX flock, write UUID, run closure, release. Mimics
@@ -175,7 +175,7 @@ impl TestServer {
     {
         use std::io::Write;
         let lock_path = self.lock_path();
-        let session_uuid = conf::fs::make_session_uuid();
+        let session_uuid = rogg::conf::fs::make_session_uuid();
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)
@@ -729,7 +729,7 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
 /// inline and call `config.insert_peer(...)` directly.
 pub fn add_passive_peer(config: &mut BgpConfig, address: &str) {
     config
-        .insert_peer(conf::bgp::PeerConfig {
+        .insert_peer(rogg::conf::bgp::PeerConfig {
             address: address.to_string(),
             passive_mode: true,
             ..Default::default()
@@ -3330,7 +3330,7 @@ pub async fn apply_policy_to_common_families(
     direction: &str,
     policy_name: &str,
 ) {
-    use conf::bgp::{Afi, Safi};
+    use rogg::conf::bgp::{Afi, Safi};
     for (afi, safi) in [
         (Afi::Ipv4 as u32, Safi::Unicast as u32),
         (Afi::Ipv6 as u32, Safi::Unicast as u32),

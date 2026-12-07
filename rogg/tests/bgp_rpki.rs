@@ -15,7 +15,6 @@
 mod utils;
 pub use utils::*;
 
-use conf::bgp::{BgpConfig, RpkiCacheConfig, TransportType};
 use rogg::bgp::grpc::proto::{
     extended_community::{Community, Opaque},
     ExtendedCommunity, Route, RpkiValidation, SessionConfig,
@@ -23,6 +22,7 @@ use rogg::bgp::grpc::proto::{
 use rogg::bgp::rpki::rtr::ErrorCode;
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::ext_community::from_rpki_state_community;
+use rogg::conf::bgp::{BgpConfig, RpkiCacheConfig, TransportType};
 use rogg::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncRead, AsyncWrite};

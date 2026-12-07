@@ -270,7 +270,7 @@ pub(crate) mod test_util {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use crate::{Clock, Sink, Telemetry};
+    use crate::telemetry::{Clock, Sink, Telemetry};
 
     /// Run `body` with a handle whose sink is `sink`.
     pub(crate) fn with_sink<R>(sink: Arc<dyn Sink>, body: impl FnOnce(&Telemetry) -> R) -> R {
@@ -325,8 +325,8 @@ pub(crate) mod test_util {
 mod tests {
     use std::sync::Arc;
 
-    use crate::test_util::with_sink;
-    use crate::{CaptureSink, Unit, Value};
+    use crate::telemetry::test_util::with_sink;
+    use crate::telemetry::{CaptureSink, Unit, Value};
 
     #[test]
     fn test_unit_strings() {

@@ -19,7 +19,6 @@ pub use utils::*;
 
 use std::net::Ipv4Addr;
 
-use conf::bgp::{Afi, BgpConfig, RpkiCacheConfig, Safi};
 use rogg::bgp::grpc::proto::{
     add_route_request, defined_set_config,
     extended_community::{Community, Opaque},
@@ -31,6 +30,7 @@ use rogg::bgp::grpc::proto::{
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::community;
 use rogg::bgp::wire::ext_community::from_rpki_state_community;
+use rogg::conf::bgp::{Afi, BgpConfig, RpkiCacheConfig, Safi};
 use rogg::net::{IpNetwork, Ipv4Net};
 use utils::rtr::FakeTcpCache;
 

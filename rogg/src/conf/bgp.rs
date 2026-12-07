@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::language::{self, Service};
-use crate::language_bgp::{
+use crate::conf::language::{self, Service};
+use crate::conf::language_bgp::{
     AddPathSendMode as LangAddPathSendMode, AsPathSetBlock, BgpLsBlock, BgpServiceBody,
     BmpServerBlock, CloudwatchEmfBlock, CommunityOp, CommunityOpKind, CommunitySetBlock,
     Disposition, ExtCommunitySetBlock, FamilyBlock, FamilyDirective, LargeCommunitySetBlock,
@@ -1391,8 +1391,8 @@ impl BgpConfig {
     /// because the language doesn't express them yet.
     pub fn to_conf_str(&self) -> String {
         let body = self.to_bgp_service_body();
-        let root = crate::language::Root {
-            services: vec![crate::language::Service::Bgp(body)],
+        let root = crate::conf::language::Root {
+            services: vec![crate::conf::language::Service::Bgp(body)],
         };
         root.to_string()
     }

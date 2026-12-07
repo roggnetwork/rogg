@@ -27,7 +27,7 @@ use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::msg_update::UpdateMessage;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::bgp::wire::utils::ParserError;
-use conf::bgp::{LlgrConfig, PeerConfig};
+use crate::conf::bgp::{LlgrConfig, PeerConfig};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Error};
@@ -36,7 +36,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use crate::bgp::metrics;
-use telemetry::{MetricRecord, Unit, Value};
+use crate::telemetry::{MetricRecord, Unit, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};

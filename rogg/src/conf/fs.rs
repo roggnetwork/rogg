@@ -22,7 +22,7 @@
 //! flock to refuse mutations during a session. Write RPCs verify the
 //! caller's session_uuid against the file content.
 
-use crate::language::{self, Root, Service};
+use crate::conf::language::{self, Root, Service};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -337,8 +337,8 @@ fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bgp::BgpConfig;
-    use crate::testutil::TempDir;
+    use crate::conf::bgp::BgpConfig;
+    use crate::conf::testutil::TempDir;
     use std::net::Ipv4Addr;
 
     #[test]

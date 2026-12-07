@@ -19,9 +19,9 @@ use crate::bgp::metrics;
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg_notification::{BgpError, NotificationMessage};
 use crate::net::create_and_bind_tcp_socket;
+use crate::telemetry::Unit;
 use std::net::SocketAddr;
 use std::time::Duration;
-use telemetry::Unit;
 
 const INITIAL_HOLD_TIME: Duration = Duration::from_secs(240);
 

@@ -29,11 +29,11 @@ pub mod table;
 pub mod types;
 pub mod wire;
 
-pub use conf::bgp::{
+pub use crate::conf::bgp::{
     ActionsConfig, AfiSafiConfig, BgpConfig as Config, ConditionsConfig, DefinedSetConfig,
     PeerConfig, RpkiCacheConfig, StatementConfig,
 };
-pub use conf::fs::SnapshotInfo;
+pub use crate::conf::fs::SnapshotInfo;
 pub use peer::{BgpState, PeerStatistics};
 pub use policy::sets::DefinedSetType;
 pub use policy::PolicyResult;

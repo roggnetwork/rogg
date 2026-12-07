@@ -24,11 +24,11 @@ use crate::bgp::wire::msg_update::{
     AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, PathAttrValue,
 };
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
-use conf::bgp::{
+use crate::conf::bgp::{
     AddPathSend, AfiSafiConfig, LlgrConfig, MaxPrefixAction, MaxPrefixSetting, PeerConfig,
     RpkiCacheConfig, TransportType,
 };
+use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status};
@@ -310,7 +310,7 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
     });
 
     let graceful_restart = if let Some(gr) = cfg.graceful_restart {
-        conf::bgp::GracefulRestartConfig {
+        crate::conf::bgp::GracefulRestartConfig {
             enabled: gr.enabled.unwrap_or(defaults.graceful_restart.enabled),
             restart_time: gr
                 .restart_time_secs

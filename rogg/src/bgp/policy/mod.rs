@@ -21,7 +21,7 @@ pub use statement::{CommunityOp, RouteType, Statement};
 
 use crate::bgp::rib::{Path, RouteKey};
 use crate::bgp::wire::multiprotocol::AfiSafi;
-use conf::bgp::{BgpConfig, PolicyDefinitionConfig};
+use crate::conf::bgp::{BgpConfig, PolicyDefinitionConfig};
 use std::collections::HashMap;
 use std::sync::Arc;
 

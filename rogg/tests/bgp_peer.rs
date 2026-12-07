@@ -1840,10 +1840,10 @@ async fn test_gr_reconnection_accepts_new_connection() {
     // Start server with GR enabled
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config
-        .insert_peer(conf::bgp::PeerConfig {
+        .insert_peer(rogg::conf::bgp::PeerConfig {
             address: "127.0.0.2".to_string(),
             port: peer_port,
-            graceful_restart: conf::bgp::GracefulRestartConfig {
+            graceful_restart: rogg::conf::bgp::GracefulRestartConfig {
                 enabled: true,
                 restart_time: 120,
             },
@@ -1936,10 +1936,10 @@ async fn test_reject_incoming_when_established_no_gr() {
     // Start server with GR disabled
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config
-        .insert_peer(conf::bgp::PeerConfig {
+        .insert_peer(rogg::conf::bgp::PeerConfig {
             address: "127.0.0.2".to_string(),
             port: peer_port,
-            graceful_restart: conf::bgp::GracefulRestartConfig {
+            graceful_restart: rogg::conf::bgp::GracefulRestartConfig {
                 enabled: false,
                 restart_time: 0,
             },

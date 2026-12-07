@@ -14,7 +14,7 @@
 
 use crate::bgp::wire::msg_notification::{BgpError, UpdateMessageError};
 use crate::bgp::wire::utils::ParserError;
-pub use conf::bgp::{default_afi_safis, Afi, AfiSafi, AfiSafiError, Safi};
+pub use crate::conf::bgp::{default_afi_safis, Afi, AfiSafi, AfiSafiError, Safi};
 
 impl From<AfiSafiError> for ParserError {
     fn from(_: AfiSafiError) -> Self {
