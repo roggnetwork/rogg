@@ -26,8 +26,7 @@ crates:
     - `src/net` - `IpNetwork` and per-OS socket code (`linux.rs` /
       `bsd.rs`).
     - `src/telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
-  - `src/bin/rogg-bgpd.rs` - the BGP daemon. `src/bin/bgpggd.rs` runs it
-    under its old name for one release.
+  - `src/bin/rogg-bgpd.rs` - the BGP daemon.
   - `tests/` - integration tests, one file per area, prefixed by protocol
     (`bgp_*.rs`). They run in-process servers and talk BGP to them. Shared
     helpers are in `tests/utils`.

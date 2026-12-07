@@ -15,17 +15,18 @@ A memory-safe, fast, observable routing stack written in Rust. It runs [AS424242
 
 ## Get Started
 
-Download the [latest release](https://github.com/roggnetwork/rogg/releases/latest) for your platform.
+Download the [latest release](https://github.com/roggnetwork/rogg/releases/latest) for your platform:
 
 ```bash
-curl -LO https://github.com/roggnetwork/rogg/releases/download/<version>/rogg-<version>-x86_64-linux.tar.gz
-tar xzf rogg-<version>-x86_64-linux.tar.gz
+VERSION=v0.7.0
+curl -LO https://github.com/roggnetwork/rogg/releases/download/$VERSION/rogg-$VERSION-x86_64-linux.tar.gz
+tar xzf rogg-$VERSION-x86_64-linux.tar.gz --strip-components=1
 ```
 
 Create a config file:
 
-```
-# rogg.conf
+```bash
+cat > rogg.conf <<'EOF'
 service bgp {
   asn 65000
   router-id 1.1.1.1
@@ -35,17 +36,8 @@ service bgp {
     remote-as 65001
     port 17900
   }
-
-  telemetry {
-    cloudwatch-emf {
-      namespace Rogg/Bgpgg
-    }
-    prometheus {
-      listen 0.0.0.0:9273
-    }
-    json {}
-  }
 }
+EOF
 ```
 
 Start the daemon:
@@ -54,10 +46,10 @@ Start the daemon:
 ./rogg-bgpd --config rogg.conf
 ```
 
-Use **ggsh** to manage it:
+In another terminal, use **ggsh** to manage it:
 
 ```
-$ ggsh
+$ ./ggsh
 ggsh> show bgp summary
 BGP router listening on 0.0.0.0:17900
 RIB entries 1200, 2400 paths
@@ -73,22 +65,30 @@ ggsh> show bgp routes
 ggsh> exit
 ```
 
-For scripting: `ggsh show bgp summary`
+For scripting: `./ggsh show bgp summary`
 
 ### Other Ways
 
-Build from source:
+Build from source, with the `rogg.conf` from above:
 
 ```bash
+git clone https://github.com/roggnetwork/rogg.git
+cd rogg
 make
-./target/release/rogg-bgpd --config rogg.conf
-./target/release/ggsh
+./target/release/rogg-bgpd --config ../rogg.conf
 ```
 
 Or use Docker. The image runs `rogg-bgpd` with `/etc/rogg/rogg.conf`:
 
 ```bash
-docker run -v ./rogg.conf:/etc/rogg/rogg.conf roggnetwork/rogg
+cat > rogg.conf <<'EOF'
+service bgp {
+  asn 65000
+  router-id 1.1.1.1
+  listen-addr 0.0.0.0:179
+}
+EOF
+docker run --mount type=bind,src="$PWD/rogg.conf",dst=/etc/rogg/rogg.conf roggnetwork/rogg
 ```
 
 Or two peered routers with Docker Compose:
