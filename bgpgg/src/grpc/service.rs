@@ -698,8 +698,9 @@ impl BgpService for BgpGrpcService {
         }
 
         let addr = parse_peer_addr(&inner.address).map_err(Status::invalid_argument)?;
-        let config = proto_to_peer_config(inner.config).map_err(Status::invalid_argument)?;
-        let (success, message) = reply(self.server.add_peer(addr, config).await, || {
+        let mut config = proto_to_peer_config(inner.config).map_err(Status::invalid_argument)?;
+        config.address = addr.to_string();
+        let (success, message) = reply(self.server.add_peer(config).await, || {
             format!("Peer {} added", addr)
         });
         Ok(Response::new(AddPeerResponse { success, message }))

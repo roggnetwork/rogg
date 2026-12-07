@@ -19,7 +19,6 @@ pub use utils::*;
 
 use bgpgg::bgp::msg::BGP_MARKER;
 use bgpgg::bgp::msg_notification::{BgpError, MessageHeaderError};
-use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
@@ -151,7 +150,7 @@ async fn test_invalid_message_type() {
 #[tokio::test]
 async fn test_send_notification_without_open() {
     for flag in [true, false] {
-        let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
         config
             .insert_peer(conf::bgp::PeerConfig {
                 address: "127.0.0.1".to_string(),

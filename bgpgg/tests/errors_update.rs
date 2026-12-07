@@ -22,7 +22,6 @@ use bgpgg::bgp::msg::BGP_MARKER;
 use bgpgg::bgp::msg_notification::{BgpError, MessageHeaderError, UpdateMessageError};
 use bgpgg::bgp::msg_update::{attr_flags, attr_type_code, Origin};
 use bgpgg::grpc::proto::{BgpState, ListRoutesRequest, SessionConfig};
-use conf::bgp::BgpConfig;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// RFC 7606: missing well-known mandatory attribute -> treat-as-withdraw (session stays up)
@@ -1880,7 +1879,7 @@ async fn test_update_truncated_length_fields() {
 
 /// Server with an ADD-PATH (IPv4 + IPv6 receive) session to a FakePeer.
 async fn setup_addpath_fake_peer() -> (TestServer, FakePeer) {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),

@@ -17,7 +17,6 @@
 mod utils;
 pub use utils::*;
 
-use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
 
 use bgpgg::grpc::proto::{
@@ -476,7 +475,7 @@ async fn test_ls_attribute_non_transitive_accepted() {
     ];
 
     for (name, flags, extended, value) in cases {
-        let server = start_test_server(BgpConfig::new(
+        let server = start_test_server(bgp_config(
             65001,
             "127.0.0.1:0",
             Ipv4Addr::new(1, 1, 1, 1),

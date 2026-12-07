@@ -21,7 +21,6 @@ use bgpgg::bgp::msg::{read_bgp_message, BgpMessage, Message, PRE_OPEN_FORMAT};
 use bgpgg::bgp::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use bgpgg::grpc::proto::BgpState;
 use bgpgg::metrics;
-use conf::bgp::BgpConfig;
 #[allow(hidden_glob_reexports)]
 use conf::bgp::PeerConfig;
 use std::net::Ipv4Addr;
@@ -41,7 +40,7 @@ async fn test_incoming_dropped_in_openconfirm() {
     // FakePeer listens, server will connect to it
     let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
 
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.3".to_string(),
@@ -78,7 +77,7 @@ async fn test_third_connection_dropped_during_collision() {
 
     // Server BGP ID (2.2.2.2) is higher than the peer's (1.1.1.1), so the
     // dialed connection wins the collision.
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(2, 2, 2, 2), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(2, 2, 2, 2), 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.3".to_string(),
@@ -117,7 +116,7 @@ async fn test_collision_connect_state() {
     // Peer listens, server connects with DelayOpen configured
     let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
 
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.3".to_string(),
@@ -180,7 +179,7 @@ async fn test_collision_resolution() {
         // Peer listens at 127.0.0.3, server will connect to it
         let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
 
-        let mut config = BgpConfig::new(65001, "127.0.0.1:0", server_bgp_id, 300);
+        let mut config = bgp_config(65001, "127.0.0.1:0", server_bgp_id, 300);
         config
             .insert_peer(PeerConfig {
                 address: "127.0.0.3".to_string(),
@@ -231,7 +230,7 @@ async fn test_collision_candidate_promotion_on_primary_disconnect() {
     // FakePeer listens, server will connect outgoing
     let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
 
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.3".to_string(),
@@ -269,7 +268,7 @@ async fn test_collision_candidate_promotion_on_primary_disconnect() {
 async fn test_reconnect_after_winner_drops() {
     let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
 
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.3".to_string(),
@@ -311,9 +310,9 @@ async fn test_reconnect_after_winner_drops() {
 /// original churn bug) fires well inside the 3s stability window.
 #[tokio::test]
 async fn test_active_active_stable_after_convergence() {
-    let mut config1 = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
+    let mut config1 = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config1.connect_retry_secs = 1;
-    let mut config2 = BgpConfig::new(65002, "127.0.0.2:0", Ipv4Addr::new(2, 2, 2, 2), 90);
+    let mut config2 = bgp_config(65002, "127.0.0.2:0", Ipv4Addr::new(2, 2, 2, 2), 90);
     config2.connect_retry_secs = 1;
     let [server1, server2] = chain_servers(
         [
@@ -364,7 +363,7 @@ async fn test_active_active_stable_after_convergence() {
 /// connections refused.
 #[tokio::test]
 async fn test_idle_peer_refuses_inbound() {
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.1".to_string(),
@@ -393,7 +392,7 @@ async fn setup_collision(
 ) -> (FakePeer, TestServer, FakePeer) {
     let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
 
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", server_bgp_id, 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", server_bgp_id, 300);
     config
         .insert_peer(PeerConfig {
             address: "127.0.0.3".to_string(),
@@ -596,7 +595,7 @@ async fn test_collision_delay_open() {
         } else {
             Ipv4Addr::new(1, 1, 1, 1)
         };
-        let mut config = BgpConfig::new(65001, "127.0.0.1:0", server_bgp_id, 300);
+        let mut config = bgp_config(65001, "127.0.0.1:0", server_bgp_id, 300);
         config
             .insert_peer(PeerConfig {
                 address: "127.0.0.3".to_string(),

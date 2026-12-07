@@ -34,7 +34,7 @@ use tokio::net::TcpSocket;
 
 #[tokio::test]
 async fn test_add_peer_failure() {
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     // Active state exits instantly.
     config.connect_retry_secs = 0;
     let server1 = start_test_server(config).await;
@@ -79,14 +79,14 @@ async fn test_add_peer_failure() {
 
 #[tokio::test]
 async fn test_add_peer_success() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
         90,
     ))
     .await;
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         65002,
         "127.0.0.1:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -158,10 +158,10 @@ async fn test_bgp_handle() {
     let peer_ip = server2.address;
     let peer_config = ConfPeerConfig {
         port: server2.bgp_port,
-        ..Default::default()
+        ..ConfPeerConfig::new(peer_ip, 65002)
     };
 
-    bgp.add_peer(peer_ip, peer_config.clone()).await.unwrap();
+    bgp.add_peer(peer_config.clone()).await.unwrap();
     server2.add_peer(&server1).await;
     poll_until(
         || async {
@@ -176,8 +176,12 @@ async fn test_bgp_handle() {
     let unknown: IpAddr = "192.0.2.1".parse().unwrap();
     let errors = [
         (
-            bgp.add_peer(peer_ip, peer_config).await.unwrap_err(),
+            bgp.add_peer(peer_config).await.unwrap_err(),
             ApiError::PeerExists(peer_ip),
+        ),
+        (
+            bgp.add_peer(ConfPeerConfig::default()).await.unwrap_err(),
+            ApiError::InvalidArgument("invalid peer address \"\"".into()),
         ),
         (
             bgp.peer(unknown).await.unwrap_err(),
@@ -214,13 +218,10 @@ async fn test_start_and_shutdown() {
         let bgp = Server::start(test_config(65001, 1)).await.unwrap();
         let mut fake = FakePeer::new("127.0.0.2:0", 65002).await;
         let fake_ip: IpAddr = "127.0.0.2".parse().unwrap();
-        bgp.add_peer(
-            fake_ip,
-            ConfPeerConfig {
-                port: fake.port(),
-                ..Default::default()
-            },
-        )
+        bgp.add_peer(ConfPeerConfig {
+            port: fake.port(),
+            ..ConfPeerConfig::new(fake_ip, 65002)
+        })
         .await
         .unwrap();
         fake.accept_and_handshake(65002, Ipv4Addr::new(2, 2, 2, 2), None)
@@ -255,7 +256,7 @@ async fn test_start_and_shutdown() {
 
 #[tokio::test]
 async fn test_remove_peer_not_found() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -308,7 +309,7 @@ async fn test_remove_peer_success() {
 
 #[tokio::test]
 async fn test_get_peers_empty() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -333,7 +334,7 @@ async fn test_get_peers_with_peers() {
 
 #[tokio::test]
 async fn test_get_peer_not_found() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -368,7 +369,7 @@ async fn test_get_peer_success() {
 
 #[tokio::test]
 async fn test_get_routes_empty() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -386,7 +387,7 @@ async fn test_get_routes_empty() {
 
 #[tokio::test]
 async fn test_announce_withdraw_route() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -433,7 +434,7 @@ async fn test_announce_withdraw_route() {
 
 #[tokio::test]
 async fn test_withdraw_nonexistent_route() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -907,7 +908,7 @@ async fn test_get_running_config() {
     // Verifies the GetRunningConfig RPC renders the daemon's current state
     // (server-level settings + live peers from self.peers) as parseable
     // rogg.conf text.
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         65042,
         "127.0.0.1:0",
         Ipv4Addr::new(10, 0, 0, 1),
@@ -1010,7 +1011,7 @@ async fn test_extended_community_roundtrip() {
     use bgpgg::grpc::proto::extended_community::Community;
     use bgpgg::grpc::proto_community::u64_to_proto_extcomm;
 
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         64512,
         "127.0.0.1:0",
         Ipv4Addr::new(127, 0, 0, 1),
@@ -1352,7 +1353,7 @@ fn make_ls_attr(name: &str) -> LsAttribute {
 
 #[tokio::test]
 async fn test_add_ls_route() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         64512,
         "127.0.0.1:0",
         Ipv4Addr::new(127, 0, 0, 1),
@@ -1406,7 +1407,7 @@ async fn test_add_ls_route() {
 
 #[tokio::test]
 async fn test_remove_ls_route() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         64512,
         "127.0.0.1:0",
         Ipv4Addr::new(127, 0, 0, 1),
@@ -1470,7 +1471,7 @@ async fn test_remove_ls_route() {
 /// RFC 9552 Section 8.2.3: configured Instance-ID is applied to locally originated LS routes.
 #[tokio::test]
 async fn test_ls_instance_id_config() {
-    let mut config = BgpConfig::new(64512, "127.0.0.1:0", Ipv4Addr::new(127, 0, 0, 1), 90);
+    let mut config = bgp_config(64512, "127.0.0.1:0", Ipv4Addr::new(127, 0, 0, 1), 90);
     config.bgp_ls.instance_id = 99;
     let server = start_test_server(config).await;
 
@@ -1513,7 +1514,7 @@ async fn test_ls_instance_id_config() {
 
 #[tokio::test]
 async fn test_list_routes_family_filter() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         64512,
         "127.0.0.1:0",
         Ipv4Addr::new(127, 0, 0, 1),

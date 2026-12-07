@@ -18,7 +18,7 @@ mod utils;
 pub use utils::*;
 
 use bgpgg::grpc::proto::{BgpState, SessionConfig};
-use conf::bgp::{BgpConfig, PrometheusConfig, TelemetryConfig};
+use conf::bgp::{PrometheusConfig, TelemetryConfig};
 use std::net::Ipv4Addr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -74,10 +74,10 @@ fn mask_dynamic_values(body: &str) -> String {
 #[tokio::test]
 async fn test_prometheus_scrape() {
     let scrape_port = free_port();
-    let config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90)
+    let config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90)
         .with_telemetry(prometheus_telemetry(scrape_port));
     let server1 = start_test_server(config).await;
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         65002,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -171,7 +171,7 @@ bgpgg_messages_sent_total{{peer=\"127.0.0.2\",message_type=\"route_refresh\"}} 0
 #[tokio::test]
 async fn test_prometheus_reconfigure() {
     let port_a = free_port();
-    let config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90)
+    let config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90)
         .with_telemetry(prometheus_telemetry(port_a));
     let server = start_test_server(config).await;
 

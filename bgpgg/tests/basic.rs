@@ -25,7 +25,7 @@ use bgpgg::grpc::proto::{
     ListRoutesRequest, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
 };
 use bgpgg::net::IpNetwork;
-use conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
+use conf::bgp::PeerConfig as ConfPeerConfig;
 use conf::language_bgp::OriginateRoute;
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -265,21 +265,21 @@ async fn test_ibgp_split_horizon() {
     // iBGP: all same ASN
     let [server1, server2, server3] = chain_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.1:0",
                 Ipv4Addr::new(1, 1, 1, 1),
                 90,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
                 90,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.3:0",
                 Ipv4Addr::new(3, 3, 3, 3),
@@ -348,21 +348,21 @@ async fn test_as_loop_prevention() {
     // but when AS2 tries to send it to AS1_B, AS1_B rejects it due to AS loop detection
     let [server1_a, server2, server1_b] = chain_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.1:0",
                 Ipv4Addr::new(1, 1, 1, 1),
                 90,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65002,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
                 90,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.3:0",
                 Ipv4Addr::new(3, 3, 3, 3),
@@ -506,7 +506,7 @@ async fn test_ipv6_route_exchange() {
 
 #[tokio::test]
 async fn test_ipv6_nexthop_rewrite() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "[::ffff:127.0.0.1]:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -514,7 +514,7 @@ async fn test_ipv6_nexthop_rewrite() {
     ))
     .await;
 
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         65002,
         "[::ffff:127.0.0.2]:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -561,7 +561,7 @@ async fn test_ipv6_nexthop_rewrite() {
 }
 #[tokio::test]
 async fn test_route_advertised_when_peer_becomes_established() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -889,14 +889,14 @@ async fn test_next_hop_self() {
 /// routes are not sent. IPv4 routes still get our address.
 #[tokio::test]
 async fn test_next_hop_self_cross_family() {
-    let server_a = start_test_server(BgpConfig::new(
+    let server_a = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
         90,
     ))
     .await;
-    let server_b = start_test_server(BgpConfig::new(
+    let server_b = start_test_server(bgp_config(
         65001,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -975,7 +975,7 @@ async fn test_extended_next_hop() {
 
     for (server_enhe, peer_enhe) in cases {
         let negotiated = server_enhe && peer_enhe;
-        let mut config = BgpConfig::new(65001, "[::1]:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        let mut config = bgp_config(65001, "[::1]:0", Ipv4Addr::new(1, 1, 1, 1), 300);
         config
             .insert_peer(ConfPeerConfig {
                 address: "::1".to_string(),
@@ -1322,7 +1322,7 @@ fn attr_mp_reach_ipv6_with_link_local(
 /// in RIB -> server propagates to FakePeer2 (iBGP) -> verify 32-byte encoding on wire.
 #[tokio::test]
 async fn test_ipv6_link_local_nexthop() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -1443,7 +1443,7 @@ async fn test_originate_propagates_at_startup() {
     // Server1 has a valid `originate` entry plus a bogus one. The bogus
     // entry must be skipped (warn-and-continue) and the valid one must
     // propagate to server2 over iBGP without any runtime add_route call.
-    let mut config1 = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
+    let mut config1 = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config1.originate.push(OriginateRoute {
         prefix: "not-a-prefix".to_string(),
         nexthop: "192.168.1.1".to_string(),
@@ -1452,7 +1452,7 @@ async fn test_originate_propagates_at_startup() {
         prefix: "10.99.0.0/24".to_string(),
         nexthop: "192.168.1.1".to_string(),
     });
-    let config2 = BgpConfig::new(65001, "127.0.0.2:0", Ipv4Addr::new(2, 2, 2, 2), 90);
+    let config2 = bgp_config(65001, "127.0.0.2:0", Ipv4Addr::new(2, 2, 2, 2), 90);
 
     let [server1, server2] = chain_servers(
         [

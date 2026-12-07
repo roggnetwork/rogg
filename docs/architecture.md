@@ -252,7 +252,7 @@ unauthenticated, so keep it on loopback unless the network is trusted.
 
 Goal: rogg is programmable. A Rust program imports rogg, runs the protocols
 it needs (BGP now, OSPF, BFD and others later) in its own process, and drives
-them with typed calls and events. It doesn't need the daemons or gRPC. This
+them with typed calls. It doesn't need the daemons or gRPC. This
 section is the design. Most of it is not built yet. It covers the whole
 workspace, not only bgpgg.
 
@@ -264,15 +264,6 @@ the program wires them together. There is no central object that owns them.
 let bgp = rogg::bgp::Server::start(bgp_config).await?;
 bgp.add_peer(peer_config).await?;
 bgp.announce(route).await?;
-
-let mut events = bgp.subscribe();
-while let Ok(event) = events.recv().await {
-    match event {
-        bgp::Event::PeerUp { .. } => {}
-        bgp::Event::BestPathChanged { .. } => {}
-        _ => {}
-    }
-}
 bgp.shutdown().await;
 
 // Protocols that share a RIB, wired by the program.
@@ -307,8 +298,6 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   async method per management op. `BgpGrpcService` wraps it and only
   converts proto types. `MgmtOp` is internal. Handlers return
   `bgpgg::Error`, and `From<Error> for Status` picks the gRPC code. (Step 2.)
-- There are no events (step 4). A program that reacts to peer or route
-  changes has to poll `peers()` / `routes()`.
 - Policy is config only. There is no Rust hook.
 - Telemetry is bound per thread (`telemetry::bound_runtime`). On a caller's
   own runtime, `metric()` is a no-op.
@@ -337,7 +326,7 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   - `start(config) -> Handle`: spawns the protocol on the caller's tokio
     runtime. Returns once sockets are bound.
   - a cloneable `Handle`: one async method per operation, typed errors,
-    `subscribe()` for that protocol's `Event`s, `shutdown()`.
+    `shutdown()`.
   - a gRPC service that wraps the `Handle` and only converts proto <-> Rust
     types. The Rust API can't fall behind gRPC.
   - its own internal op enum (`MgmtOp` for BGP), which is not public.
@@ -358,12 +347,6 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   implementations: in-process channels (library) and gRPC (`bgpggd` talks to
   `ribd`). Protocol code doesn't know which one it has. BFD works the same
   way: protocols register sessions through a client and get up/down events.
-- **Events.** Each part publishes its own `Event` enum on a
-  `tokio::sync::broadcast` channel: BGP peer state and Loc-RIB best-path
-  changes, OSPF neighbors and SPF results, RIB best-route changes. The
-  program subscribes to the parts it cares about. A slow subscriber gets
-  `Lagged` and resyncs with a get call. It never blocks a protocol. Events
-  are sent only when there are subscribers.
 - **Config.** Each part starts from its typed config (`BgpConfig`, ...)
   built in code. The config path is optional. Without one,
   commit/save/rollback return an error.
@@ -421,8 +404,6 @@ Conveniences on top of the parts. Not needed to use them.
 - **Start from `rogg.conf`.** Parse the file, start each `Service` block's
   part, attach them to a RIB if one is configured. This is what a
   single-process "all daemons in one" binary would use.
-- **Merged events.** One stream over several parts' events, for programs
-  that want a single loop.
 
 ### Steps
 
@@ -434,19 +415,16 @@ second protocol only has to fill them in.
 2. `Server` handle with `start` and `shutdown`. Move `BgpGrpcService` onto
    it. One error type, `bgpgg::Error`, for `start` and every call. Done.
 3. Easy to use from code: `add_peer(PeerConfig)` with the address only in the
-   config, typed addresses in `BgpConfig` (`SocketAddr`, `IpAddr`),
-   `BgpConfig::new(asn, router_id)` with defaults and builder setters. An
-   example in `bgpgg/examples/` that CI builds.
-4. BGP events: `Server::subscribe()` on a broadcast channel. Peer state
-   changes, peer up/down with reason, best-path changes. Nothing is sent
-   without subscribers. A lagged subscriber resyncs with a get call. The
-   example waits for peer up instead of polling.
-5. No per-thread globals: telemetry is set per instance, so metrics work on
-   the caller's runtime. The library never installs a `tracing` subscriber.
-6. Shared types crate. `Protocol` trait, implemented by BGP.
-7. `rogg` facade crate: `rogg::bgp::{Server, Config, PeerConfig, Error,
-   Event}`, so users import one crate. A cargo feature per part. Internal
+   config. `BgpConfig::new(asn, router_id)` and `PeerConfig::new(addr, asn)`
+   with defaults, and setters that take typed values (`with_listen_addr`,
+   `with_hold_time`). The fields stay strings, as `rogg.conf` parses them.
+   `bgpgg/examples/add_peer.rs`, built by `make lint`. Done.
+4. Metrics work in library use: telemetry is set per server, not bound to
+   `bgpggd`'s runtime threads, so `metric()` records on the caller's runtime.
+5. Shared types crate. `Protocol` trait, implemented by BGP.
+6. `rogg` facade crate: `rogg::bgp::{Server, Config, PeerConfig, Error}`,
+   so users import one crate. A cargo feature per part. Internal
    bgpgg modules become `pub(crate)`. The example moves here. User docs.
-8. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
+7. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
    paths to it when attached.
-9. Rust policy hooks.
+8. Rust policy hooks.

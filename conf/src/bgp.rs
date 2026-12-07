@@ -531,6 +531,15 @@ fn default_port() -> u16 {
 }
 
 impl PeerConfig {
+    /// A peer at `address` in `asn`, with defaults for everything else.
+    pub fn new(address: IpAddr, asn: u32) -> Self {
+        PeerConfig {
+            address: address.to_string(),
+            asn: Some(asn),
+            ..Default::default()
+        }
+    }
+
     /// Returns the parsed peer IP, or None if `address` is not a valid IP.
     pub fn ip(&self) -> Option<IpAddr> {
         self.address.parse().ok()
@@ -1146,30 +1155,24 @@ fn default_log_level() -> String {
 }
 
 impl BgpConfig {
-    /// Create a new configuration
-    pub fn new(asn: u32, listen_addr: &str, router_id: Ipv4Addr, hold_time_secs: u16) -> Self {
+    /// A config with defaults for everything but the local ASN and router ID:
+    /// listen on 0.0.0.0:179, hold time 180s, no peers.
+    pub fn new(asn: u32, router_id: Ipv4Addr) -> Self {
         BgpConfig {
             asn,
-            listen_addr: listen_addr.to_string(),
             router_id,
-            grpc_listen_addr: default_grpc_listen_addr(),
-            hold_time_secs,
-            connect_retry_secs: default_connect_retry_time(),
-            peers: Vec::new(),
-            bmp_servers: Vec::new(),
-            rpki_caches: Vec::new(),
-            sys_name: None,
-            sys_descr: None,
-            log_level: default_log_level(),
-            defined_sets: DefinedSetsConfig::default(),
-            policy_definitions: Vec::new(),
-            cluster_id: None,
-            llgr: None,
-            enhanced_rr_stale_ttl: default_enhanced_rr_stale_ttl(),
-            bgp_ls: BgpLsConfig::default(),
-            originate: Vec::new(),
-            telemetry: None,
+            ..Default::default()
         }
+    }
+
+    pub fn with_listen_addr(mut self, addr: SocketAddr) -> Self {
+        self.listen_addr = addr.to_string();
+        self
+    }
+
+    pub fn with_hold_time(mut self, secs: u16) -> Self {
+        self.hold_time_secs = secs;
+        self
     }
 
     /// Builder-style telemetry setter for single-expression construction.
@@ -2484,7 +2487,9 @@ service bgp {
         // Populate every optional scalar setting on BgpConfig and PeerConfig
         // (the ones the basic round-trip test doesn't exercise) and verify
         // they survive to_conf_str -> from_conf_str unchanged.
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         config.sys_name = Some("test-router".to_string());
         config.sys_descr = Some("test-build".to_string());
         config.enhanced_rr_stale_ttl = Some(120);
@@ -2687,7 +2692,9 @@ service bgp {
     #[test]
     fn test_defined_set_round_trip() {
         // All five non-prefix defined-set types round-trip end-to-end.
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         config.defined_sets.neighbor_sets.push(NeighborSetConfig {
             name: "peers".to_string(),
             neighbors: vec!["10.0.0.1".to_string(), "10.0.0.2".to_string()],
@@ -2741,7 +2748,9 @@ service bgp {
 
     #[test]
     fn test_per_family_max_prefix_round_trip() {
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         let mut peer = PeerConfig {
             address: "10.0.0.1".to_string(),
             asn: Some(65002),
@@ -2800,7 +2809,9 @@ service bgp {
     #[test]
     fn test_full_statement_round_trip() {
         // Every ConditionsConfig + ActionsConfig field in one statement.
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         config.policy_definitions.push(PolicyDefinitionConfig {
             name: "kitchen-sink".to_string(),
             statements: vec![StatementConfig {
@@ -2913,7 +2924,9 @@ service bgp {
 
     #[test]
     fn test_med_remove_round_trip() {
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         config.policy_definitions.push(PolicyDefinitionConfig {
             name: "p".to_string(),
             statements: vec![StatementConfig {
@@ -2940,7 +2953,9 @@ service bgp {
         // A policy whose statement uses a community-set match -- now
         // expressible -- emits as a `statement { ... }` block and
         // round-trips with the full match preserved.
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         config.policy_definitions.push(PolicyDefinitionConfig {
             name: "rich".to_string(),
             statements: vec![StatementConfig {
@@ -2986,7 +3001,9 @@ service bgp {
     fn test_prefix_masklength_range_round_trip() {
         // Each masklength_range shape (exact / "X..Y" / "X.." / "..Y")
         // round-trips through to_conf_str -> from_conf_str.
-        let mut config = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
+        let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
         config.defined_sets.prefix_sets.push(PrefixSetConfig {
             name: "v4".to_string(),
             prefixes: vec![
@@ -3075,7 +3092,8 @@ service bgp {
 
     #[test]
     fn test_config_new() {
-        let config = BgpConfig::new(65100, "192.168.1.1:179", Ipv4Addr::new(192, 168, 1, 1), 180);
+        let config = BgpConfig::new(65100, Ipv4Addr::new(192, 168, 1, 1))
+            .with_listen_addr("192.168.1.1:179".parse().unwrap());
         assert_eq!(config.asn, 65100);
         assert_eq!(config.listen_addr, "192.168.1.1:179");
         assert_eq!(config.router_id, Ipv4Addr::new(192, 168, 1, 1));
@@ -3093,7 +3111,7 @@ service bgp {
 
     #[test]
     fn test_cluster_id() {
-        let mut config = BgpConfig::new(65000, "0.0.0.0:179", Ipv4Addr::new(10, 0, 0, 1), 180);
+        let mut config = BgpConfig::new(65000, Ipv4Addr::new(10, 0, 0, 1));
         assert_eq!(config.cluster_id(), Ipv4Addr::new(10, 0, 0, 1));
         config.cluster_id = Some(Ipv4Addr::new(1, 2, 3, 4));
         assert_eq!(config.cluster_id(), Ipv4Addr::new(1, 2, 3, 4));

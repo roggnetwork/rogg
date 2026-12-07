@@ -22,7 +22,6 @@ use bgpgg::grpc::proto::{
     remove_route_request, AdminState, BgpState, ListRoutesRequest, MaxPrefixAction,
     MaxPrefixSetting, Peer, RemoveRouteRequest, SessionConfig,
 };
-use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
 
 #[tokio::test]
@@ -44,7 +43,7 @@ async fn test_max_prefix_limit() {
 
     for (name, action, allow_automatic_stop, expect_disconnect) in test_cases {
         // Server1: will inject routes
-        let server1 = start_test_server(BgpConfig::new(
+        let server1 = start_test_server(bgp_config(
             65001,
             "127.0.0.1:0",
             Ipv4Addr::new(1, 1, 1, 1),
@@ -53,7 +52,7 @@ async fn test_max_prefix_limit() {
         .await;
 
         // Server2: will receive routes with max_prefix limit
-        let server2 = start_test_server(BgpConfig::new(
+        let server2 = start_test_server(bgp_config(
             65002,
             "127.0.0.2:0",
             Ipv4Addr::new(2, 2, 2, 2),
@@ -196,14 +195,14 @@ async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
     ];
 
     for (name, action, allow_automatic_stop) in test_cases {
-        let server1 = start_test_server(BgpConfig::new(
+        let server1 = start_test_server(bgp_config(
             65001,
             "127.0.0.1:0",
             Ipv4Addr::new(1, 1, 1, 1),
             300,
         ))
         .await;
-        let server2 = start_test_server(BgpConfig::new(
+        let server2 = start_test_server(bgp_config(
             65002,
             "127.0.0.2:0",
             Ipv4Addr::new(2, 2, 2, 2),
@@ -334,7 +333,7 @@ async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
 
 #[tokio::test]
 async fn test_remove_peer_sends_cease_notification() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -377,7 +376,7 @@ async fn test_remove_peer_sends_cease_notification() {
 
 #[tokio::test]
 async fn test_disable_peer_sends_admin_shutdown() {
-    let server = start_test_server(BgpConfig::new(
+    let server = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),

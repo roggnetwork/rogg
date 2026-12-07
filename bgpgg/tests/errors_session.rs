@@ -19,13 +19,12 @@ pub use utils::*;
 
 use bgpgg::bgp::msg_notification::BgpError;
 use bgpgg::grpc::proto::BgpState;
-use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
 
 #[tokio::test]
 async fn test_hold_timer_expiry() {
     let hold_timer_secs: u16 = 3;
-    let mut config = BgpConfig::new(
+    let mut config = bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -95,8 +94,7 @@ async fn test_hold_time_zero_session_stays_up() {
     let test_cases = [(180, 0), (0, 180), (0, 0)];
 
     for (server_hold, peer_hold) in test_cases {
-        let mut config =
-            BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), server_hold);
+        let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), server_hold);
         add_passive_peer(&mut config, "127.0.0.1");
         let server = start_test_server(config).await;
 

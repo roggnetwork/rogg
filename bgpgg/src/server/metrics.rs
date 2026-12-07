@@ -303,7 +303,8 @@ mod tests {
 
     #[test]
     fn test_emit_periodic_metrics() {
-        let config = BgpConfig::new(65000, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 180);
+        let config = BgpConfig::new(65000, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:0".parse().unwrap());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rogg.conf");
         std::fs::write(&path, config.to_conf_str()).unwrap();

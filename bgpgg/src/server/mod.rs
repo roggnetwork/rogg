@@ -1371,7 +1371,8 @@ mod tests {
     /// Returns the server plus the TempDir guard. The caller must keep the
     /// guard alive for the test's lifetime; dropping it removes rogg.conf.
     fn make_server() -> (BgpServer, TempDir) {
-        let config = BgpConfig::new(65000, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 180);
+        let config = BgpConfig::new(65000, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:0".parse().unwrap());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rogg.conf");
         std::fs::write(&path, config.to_conf_str()).unwrap();
@@ -1381,7 +1382,8 @@ mod tests {
 
     #[test]
     fn test_from_config() {
-        let valid = BgpConfig::new(65000, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 180);
+        let valid = BgpConfig::new(65000, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:0".parse().unwrap());
 
         let mut bad_listen = valid.clone();
         bad_listen.listen_addr = "not-an-addr".to_string();

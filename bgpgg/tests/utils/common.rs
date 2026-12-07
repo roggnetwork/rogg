@@ -69,6 +69,18 @@ pub use tokio::time::Duration;
 use tokio::time::{sleep, timeout};
 
 /// Extract the IP prefix string from a Route's key. Panics if not an IP route.
+/// A server config listening on `listen_addr` ("ip:port").
+pub fn bgp_config(
+    asn: u32,
+    listen_addr: &str,
+    router_id: Ipv4Addr,
+    hold_time_secs: u16,
+) -> BgpConfig {
+    BgpConfig::new(asn, router_id)
+        .with_listen_addr(listen_addr.parse().unwrap())
+        .with_hold_time(hold_time_secs)
+}
+
 pub fn route_prefix(route: &Route) -> &str {
     match &route.key {
         Some(route::Key::Prefix(p)) => p.as_str(),
@@ -563,7 +575,7 @@ pub fn routes_match(actual: &[Route], expected: &[Route], expect: ExpectPathId) 
 /// Helper to create a standard test config with sane defaults
 pub fn test_config(asn: u32, ip_last_octet: u8) -> BgpConfig {
     let ip = format!("127.0.0.{}", ip_last_octet);
-    let mut config = BgpConfig::new(
+    let mut config = bgp_config(
         asn,
         &format!("{}:0", ip),
         Ipv4Addr::new(ip_last_octet, ip_last_octet, ip_last_octet, ip_last_octet),
@@ -732,7 +744,7 @@ pub fn add_passive_peer(config: &mut BgpConfig, address: &str) {
 ///
 /// Use when you need custom handshake behavior (e.g., partial handshake for OpenConfirm tests).
 pub async fn setup_server_with_passive_peer() -> TestServer {
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     add_passive_peer(&mut config, "127.0.0.1");
     let server = start_test_server(config).await;
     // FakePeer will be eBGP (ASN 65002): apply accept-all policies
@@ -803,14 +815,14 @@ pub async fn setup_two_peered_servers(config: PeerConfig) -> (TestServer, TestSe
     let hold = config.hold_timer_secs.unwrap_or(90);
     let [server1, server2] = chain_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.1:0",
                 Ipv4Addr::new(1, 1, 1, 1),
                 hold,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65002,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
@@ -844,21 +856,21 @@ pub async fn setup_three_meshed_servers(
     let hold = config.hold_timer_secs.unwrap_or(90);
     let [server1, server2, server3] = mesh_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.1:0",
                 Ipv4Addr::new(1, 1, 1, 1),
                 hold,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65002,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
                 hold,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65003,
                 "127.0.0.3:0",
                 Ipv4Addr::new(3, 3, 3, 3),
@@ -895,28 +907,28 @@ pub async fn setup_four_meshed_servers(
     let hold = config.hold_timer_secs.unwrap_or(90);
     let [server1, server2, server3, server4] = mesh_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65001,
                 "127.0.0.1:0",
                 Ipv4Addr::new(1, 1, 1, 1),
                 hold,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65002,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
                 hold,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65003,
                 "127.0.0.3:0",
                 Ipv4Addr::new(3, 3, 3, 3),
                 hold,
             ))
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65004,
                 "127.0.0.4:0",
                 Ipv4Addr::new(4, 4, 4, 4),
@@ -949,7 +961,7 @@ pub async fn setup_hub_spoke_servers<const N: usize>(
     config: PeerConfig,
 ) -> (TestServer, [TestServer; N]) {
     let hold = config.hold_timer_secs.unwrap_or(90);
-    let hub = start_test_server(BgpConfig::new(
+    let hub = start_test_server(bgp_config(
         hub_asn,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
@@ -960,7 +972,7 @@ pub async fn setup_hub_spoke_servers<const N: usize>(
     for (i, &asn) in spoke_asns.iter().enumerate() {
         let octet = (i + 2) as u8;
         spokes.push(
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 asn,
                 &format!("127.0.0.{}:0", octet),
                 Ipv4Addr::new(octet, octet, octet, octet),
@@ -1554,7 +1566,7 @@ pub async fn create_asn_chain<const N: usize>(
     for (i, asn) in asns.iter().enumerate() {
         let octet = (i + 1) as u8;
         servers.push(
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 *asn,
                 &format!("127.0.0.{}:0", octet),
                 Ipv4Addr::new(octet, octet, octet, octet),

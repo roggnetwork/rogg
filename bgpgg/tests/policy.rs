@@ -445,7 +445,7 @@ async fn test_import_policy_rpki_validation() {
     })
     .await;
 
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         65002,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -603,14 +603,14 @@ fn rpki_state_ext_community(state: RpkiState) -> ExtendedCommunity {
 /// server1 sends route with RPKI state community, server2 import policy matches and sets rpki_state.
 #[tokio::test]
 async fn test_rpki_state_community_set_policy() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
         90,
     ))
     .await;
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         65001,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),

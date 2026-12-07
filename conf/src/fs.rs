@@ -476,8 +476,12 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.conf_path();
 
-        let cfg_v1 = BgpConfig::new(65001, "127.0.0.1:179", Ipv4Addr::new(1, 1, 1, 1), 90);
-        let cfg_v2 = BgpConfig::new(65002, "127.0.0.1:179", Ipv4Addr::new(2, 2, 2, 2), 90);
+        let cfg_v1 = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
+        let cfg_v2 = BgpConfig::new(65002, Ipv4Addr::new(2, 2, 2, 2))
+            .with_listen_addr("127.0.0.1:179".parse().unwrap())
+            .with_hold_time(90);
 
         // First persist: no prior file, no rotation.
         persist_service_config(&path, Service::Bgp(cfg_v1.to_bgp_service_body())).unwrap();

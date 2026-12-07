@@ -19,7 +19,6 @@ pub use utils::*;
 
 use bgpgg::bgp::msg_notification::{BgpError, CeaseSubcode};
 use bgpgg::grpc::proto::{AdminState, BgpState, Origin, SessionConfig};
-use conf::bgp::BgpConfig;
 use std::net::Ipv4Addr;
 
 #[tokio::test]
@@ -190,14 +189,14 @@ async fn test_remove_peer_four_node_mesh() {
 
 #[tokio::test]
 async fn test_manually_stopped_no_auto_reconnect() {
-    let server1 = start_test_server(BgpConfig::new(
+    let server1 = start_test_server(bgp_config(
         65001,
         "127.0.0.1:0",
         Ipv4Addr::new(1, 1, 1, 1),
         90,
     ))
     .await;
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         65002,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -264,7 +263,7 @@ async fn test_manually_stopped_no_auto_reconnect() {
 #[tokio::test]
 async fn test_reject_unconfigured_peer() {
     // Server with 127.0.0.2 as configured passive peer
-    let mut config = BgpConfig::new(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     add_passive_peer(&mut config, "127.0.0.2");
     let server = start_test_server(config).await;
 
@@ -305,7 +304,7 @@ async fn test_manual_stop() {
     ];
 
     for (starting_state, delay_open_time_secs) in test_cases {
-        let server = start_test_server(BgpConfig::new(
+        let server = start_test_server(bgp_config(
             65001,
             "127.0.0.1:0",
             Ipv4Addr::new(1, 1, 1, 1),
@@ -388,7 +387,7 @@ async fn test_manual_stop() {
 #[tokio::test]
 async fn test_manual_stop_in_idle() {
     for passive_mode in [false, true] {
-        let server = start_test_server(BgpConfig::new(
+        let server = start_test_server(bgp_config(
             65001,
             "127.0.0.1:0",
             Ipv4Addr::new(1, 1, 1, 1),

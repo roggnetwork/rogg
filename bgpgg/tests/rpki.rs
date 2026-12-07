@@ -86,7 +86,7 @@ async fn setup_rpki_peer(
         ..Default::default()
     })
     .await;
-    let server2 = start_test_server(BgpConfig::new(
+    let server2 = start_test_server(bgp_config(
         peer_asn,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
@@ -183,7 +183,7 @@ async fn test_rpki_basic_validation_tcp() {
     let mut cache = FakeTcpCache::listen().await;
     let [server2, server1, server3] = chain_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65002,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
@@ -201,7 +201,7 @@ async fn test_rpki_basic_validation_tcp() {
                 ..Default::default()
             })
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65099,
                 "127.0.0.3:0",
                 Ipv4Addr::new(3, 3, 3, 3),
@@ -222,7 +222,7 @@ async fn test_rpki_basic_validation_ssh() {
     let mut cache = FakeSshCache::listen().await;
     let [server2, server1, server3] = chain_servers(
         [
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65002,
                 "127.0.0.2:0",
                 Ipv4Addr::new(2, 2, 2, 2),
@@ -243,7 +243,7 @@ async fn test_rpki_basic_validation_ssh() {
                 ..Default::default()
             })
             .await,
-            start_test_server(BgpConfig::new(
+            start_test_server(bgp_config(
                 65099,
                 "127.0.0.3:0",
                 Ipv4Addr::new(3, 3, 3, 3),
@@ -274,14 +274,14 @@ async fn test_rpki_state_community_send_and_strip() {
         ..Default::default()
     })
     .await;
-    let receiver = start_test_server(BgpConfig::new(
+    let receiver = start_test_server(bgp_config(
         65001,
         "127.0.0.2:0",
         Ipv4Addr::new(2, 2, 2, 2),
         90,
     ))
     .await;
-    let downstream = start_test_server(BgpConfig::new(
+    let downstream = start_test_server(bgp_config(
         65003,
         "127.0.0.3:0",
         Ipv4Addr::new(3, 3, 3, 3),
