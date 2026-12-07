@@ -433,18 +433,17 @@ async fn verify_loc_rib(client: &mut BgpClient, expected_best_paths: &HashMap<Ip
     }
 }
 
-/// rogg-bgpd from ROGG_BGPD_BIN, else from the target dir this test was
-/// built into (`<target>/release/deps/<test>` -> `<target>/release`).
+/// rogg-bgpd from ROGG_BGPD_BIN, else from the first directory above this
+/// test binary that has one (the profile dir, e.g. `<target>/release`).
 fn bgpd_bin() -> std::io::Result<PathBuf> {
     if let Some(path) = env::var_os("ROGG_BGPD_BIN") {
         return Ok(PathBuf::from(path));
     }
     let exe = env::current_exe()?;
-    let release_dir = exe
-        .parent()
-        .and_then(|deps| deps.parent())
-        .ok_or_else(|| std::io::Error::other(format!("no target dir above {}", exe.display())))?;
-    Ok(release_dir.join("rogg-bgpd"))
+    exe.ancestors()
+        .map(|dir| dir.join("rogg-bgpd"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| std::io::Error::other(format!("no rogg-bgpd above {}", exe.display())))
 }
 
 /// Helper to spawn rogg-bgpd binary with a config file
