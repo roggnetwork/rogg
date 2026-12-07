@@ -174,7 +174,10 @@ Resolution:
   `remote_path_id` (from the peer), shared attributes (`Arc<PathAttrs>`), a
   stale flag (graceful restart) and the RPKI state.
 - Path IDs come from `BitmapPathIdAllocator`.
-- Best path: `Path::best_path_cmp` (`rib/path.rs`).
+- Best path: `rank_paths` (`rib/path.rs`) keeps each route's paths best
+  first. MED only ranks paths from the same neighbor AS, so the pairwise
+  `Path::best_path_cmp` is not a total order over all paths. It sorts each
+  neighbor AS's paths, then merges their heads.
 - Each peer has its own `AdjRibOut` (`rib/rib_out.rs`), keyed by family,
   prefix and path ID. It records what was sent, so withdrawals are correct
   when paths change.

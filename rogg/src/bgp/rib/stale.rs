@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp::rib::path_id::PathIdAllocator;
-use crate::bgp::rib::{Path, Route};
+use crate::bgp::rib::{rank_paths, Path, Route};
 use crate::bgp::wire::community;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ pub(crate) fn apply_stale_to_route<A: PathIdAllocator>(
         kept.push(path);
     }
     route.paths = kept;
-    route.paths.sort_by(|a, b| b.best_path_cmp(a));
+    rank_paths(&mut route.paths);
 
     old_best
 }

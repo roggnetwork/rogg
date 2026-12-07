@@ -17,7 +17,9 @@ use crate::bgp::peer::PendingRoute;
 use crate::bgp::rib::path_id::{BitmapPathIdAllocator, PathIdAllocator};
 use crate::bgp::rib::stale::{apply_stale_to_route, mark_stale, StaleStrategy};
 use crate::bgp::rib::types::RouteKey;
-use crate::bgp::rib::{Path, PathAttrs, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF};
+use crate::bgp::rib::{
+    rank_paths, Path, PathAttrs, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
+};
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::table::PrefixMap;
 use crate::bgp::wire::bgpls_nlri::LsNlri;
@@ -127,7 +129,7 @@ fn upsert_path_in_route<A: PathIdAllocator>(
         }
     }
 
-    route.paths.sort_by(|a, b| b.best_path_cmp(a));
+    rank_paths(&mut route.paths);
 }
 
 /// Remove paths matching a predicate from a route. Returns freed local_path_ids.
@@ -704,7 +706,6 @@ mod tests {
     use crate::bgp::test_helpers::*;
     use crate::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
     use crate::net::{Ipv4Net, Ipv6Net};
-    use std::cmp::Ordering;
     use std::net::Ipv6Addr;
 
     fn test_peer_ip() -> IpAddr {
@@ -1344,8 +1345,8 @@ mod tests {
         );
         let paths = loc_rib.get_all_paths(&RouteKey::Prefix(prefix));
         assert_eq!(paths.len(), 2);
-        // Paths should be sorted (best first)
-        assert_eq!(paths[0].best_path_cmp(&paths[1]), Ordering::Greater);
+        // Best first: same neighbor AS and MED, lower BGP ID wins.
+        assert_eq!(paths[0].source().peer_ip(), Some(test_peer_ip()));
     }
 
     #[test]
@@ -1984,5 +1985,83 @@ mod tests {
             matches!(result, Err(LocRibError::MaxLsEntriesReached { limit: 1 })),
             "expected MaxLsEntriesReached, got {result:?}"
         );
+    }
+
+    fn med_path(peer: u8, bgp_id: u8, asn: u32, med: u32) -> Arc<Path> {
+        let peer_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, peer));
+        create_test_path_with(peer_ip, Ipv4Addr::new(9, 9, 9, bgp_id), |path| {
+            let attrs = path.attrs_mut();
+            attrs.as_path = vec![AsPathSegment {
+                segment_type: AsPathSegmentType::AsSequence,
+                asn_list: vec![asn],
+            }];
+            attrs.med = Some(med);
+        })
+    }
+
+    #[test]
+    fn test_med_best_path_order_independent() {
+        // A and B share neighbor AS 100, so B loses on MED. C beats A on BGP ID.
+        let path_a = med_path(1, 3, 100, 10);
+        let path_b = med_path(2, 1, 100, 20);
+        let path_c = med_path(3, 2, 200, 0);
+        let orders = [
+            [&path_a, &path_b, &path_c],
+            [&path_a, &path_c, &path_b],
+            [&path_b, &path_a, &path_c],
+            [&path_b, &path_c, &path_a],
+            [&path_c, &path_a, &path_b],
+            [&path_c, &path_b, &path_a],
+        ];
+        let key = RouteKey::Prefix(create_test_prefix());
+        for (idx, order) in orders.into_iter().enumerate() {
+            let mut loc_rib = LocRib::with_path_ids(FakeAllocator::new());
+            for path in order {
+                loc_rib.upsert_path(key.clone(), path.clone());
+            }
+            let best = loc_rib.get_best_path(&key).unwrap();
+            assert_eq!(
+                best.source().peer_ip(),
+                path_c.source().peer_ip(),
+                "order {idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_med_best_path_many_paths_flap() {
+        // 24 paths from 3 neighbor ASes. Each peer flaps, then changes MED.
+        // A non-total sort order panics in sort_by with more than 20 paths.
+        let key = RouteKey::Prefix(create_test_prefix());
+        let make = |peer: u8, med_step: u32| {
+            let med = u32::from(peer) * med_step % 50;
+            med_path(peer, 25 - peer, 300 + u32::from(peer % 3), med)
+        };
+        let peer_ips = |loc_rib: &LocRib<FakeAllocator>| {
+            loc_rib
+                .get_all_paths(&key)
+                .iter()
+                .map(|path| path.source().peer_ip())
+                .collect::<Vec<_>>()
+        };
+        let mut paths: Vec<Arc<Path>> = (1..=24u8).map(|peer| make(peer, 7)).collect();
+        let mut loc_rib = LocRib::with_path_ids(FakeAllocator::new());
+        for path in &paths {
+            loc_rib.upsert_path(key.clone(), path.clone());
+        }
+        for idx in 0..paths.len() {
+            let peer = idx as u8 + 1;
+            loc_rib.remove_routes_from_peer(paths[idx].source().peer_ip().unwrap());
+            loc_rib.upsert_path(key.clone(), paths[idx].clone());
+            paths[idx] = make(peer, 11);
+            loc_rib.upsert_path(key.clone(), paths[idx].clone());
+
+            // Same paths inserted in reverse order must rank the same.
+            let mut fresh = LocRib::with_path_ids(FakeAllocator::new());
+            for path in paths.iter().rev() {
+                fresh.upsert_path(key.clone(), path.clone());
+            }
+            assert_eq!(peer_ips(&loc_rib), peer_ips(&fresh), "flap {idx}");
+        }
     }
 }
