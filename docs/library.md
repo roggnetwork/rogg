@@ -1,0 +1,56 @@
+# Rust Library
+
+The `rogg` crate runs BGP inside your own program. There is no daemon, config file or gRPC: you start a server and manage it with typed calls.
+
+```toml
+[dependencies]
+rogg = { git = "https://github.com/roggnetwork/rogg" }
+tokio = { version = "1", features = ["full"] }
+```
+
+## Start a Server
+
+```rust
+use rogg::bgp::{Config, NextHopAddr, PathAttrs, PeerConfig, RouteKey, Server};
+use std::net::{IpAddr, Ipv4Addr};
+
+let bgp = Server::start(Config::new(65001, Ipv4Addr::new(1, 1, 1, 1))).await?;
+bgp.add_peer(PeerConfig::new("192.0.2.2".parse()?, 65002)).await?;
+
+let next_hop: IpAddr = "192.0.2.1".parse()?;
+let prefix = RouteKey::Prefix("10.0.0.0/24".parse()?);
+bgp.add_route(prefix, PathAttrs::local(NextHopAddr::from(next_hop))).await?;
+
+bgp.shutdown().await?;
+```
+
+`Server::start` runs on the current tokio runtime and returns once the BGP listener is bound. `Config` holds the same settings as `service bgp { ... }` in [`rogg.conf`](configuration.md); `with_listen_addr` and `with_hold_time` set the common ones.
+
+`Server` is a cheap-to-clone handle. Calls return `rogg::bgp::Error`, and fail with `Error::Stopped` once the server is gone. `shutdown` sends a Cease NOTIFICATION to every peer and waits for the peer tasks to exit.
+
+eBGP peers send and accept no routes until you assign a policy (RFC 8212). See [`rogg/examples/add_peer.rs`](../rogg/examples/add_peer.rs) for a peer with an export policy:
+
+```bash
+cargo run -p rogg --example add_peer -- <peer-ip> <peer-asn>
+```
+
+## What You Can Do
+
+The handle covers what `ggsh` and the gRPC API do:
+
+- Peers: `add_peer`, `remove_peer`, `enable_peer`, `disable_peer`, `reset_peer`, `peers`, `peer`.
+- Routes: `add_route`, `remove_route`, `routes`.
+- Policy: `add_defined_set`, `add_policy`, `set_policy_assignment`.
+- RPKI: `add_rpki_cache`, `rpki_validation`.
+- BMP: `add_bmp_server`.
+- `server_info`, `running_config`.
+
+A server started from code has no config file, so `save_config` and `rollback_config` return `Error::NoConfigFile`.
+
+## Metrics
+
+A `telemetry` block in `Config` emits the same [metrics](metrics.md) as the daemon, on whatever runtime runs the server.
+
+## Features
+
+The `bgp` cargo feature is on by default. `default-features = false` builds only the shared networking code.

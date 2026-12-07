@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repository. For user-facing
-docs, see [README.md](README.md) and https://www.roggnetwork.com/doc.
+docs, see [README.md](README.md) and [docs/](docs/README.md).
 
 ## Project
 
@@ -67,6 +67,9 @@ no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
   `FakePeer`.
 - [docs/contributing.md](docs/contributing.md) - dev setup, building and
   testing, macOS via a Lima VM.
+- User docs: [docs/configuration.md](docs/configuration.md),
+  [docs/policy.md](docs/policy.md), [docs/cli-reference.md](docs/cli-reference.md),
+  [docs/metrics.md](docs/metrics.md), [docs/library.md](docs/library.md).
 
 Read the relevant one before changing that area. Update it when you change
 behavior it describes.
