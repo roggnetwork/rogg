@@ -24,7 +24,7 @@ use crate::server::ops::ServerOp;
 use crate::server::AdminState;
 use crate::types::PeerDownReason;
 use std::time::Duration;
-use telemetry::{metric, Unit};
+use telemetry::Unit;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -319,7 +319,7 @@ impl Peer {
 
     /// Emit a collision handling metric (RFC 4271 6.8).
     fn collision_event(&self, name: &str) {
-        metric(
+        self.metric(
             name,
             1,
             Unit::Count,
@@ -457,7 +457,7 @@ impl Peer {
         } else {
             "Accepted"
         };
-        metric(
+        self.metric(
             metrics::TCP_CONNECTION_COUNT,
             1,
             Unit::Count,
@@ -570,7 +570,7 @@ impl Peer {
 
     /// Handle HoldTimer expiration - sends hold timer expired notification and transitions to Idle
     pub(super) async fn handle_hold_timer_expires(&mut self) -> Result<(), PeerError> {
-        metric(
+        self.metric(
             metrics::HOLD_TIMER_EXPIRED_COUNT,
             1,
             Unit::Count,

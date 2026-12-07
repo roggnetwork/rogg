@@ -83,7 +83,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::test_util::{with_sink, FixedClock, SharedBuffer};
-    use crate::{metric, Clock, Unit};
+    use crate::{Clock, Unit};
 
     use super::JsonSink;
 
@@ -110,8 +110,8 @@ mod tests {
     #[test]
     fn test_output_line() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric(
+        with_sink(sink, |telemetry| {
+            telemetry.metric(
                 "notification_received",
                 1,
                 Unit::Count,
@@ -132,8 +132,8 @@ mod tests {
     #[test]
     fn test_output_line_no_dims() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric("process_memory", 4096u64, Unit::Bytes, &[], &[], &[]);
+        with_sink(sink, |telemetry| {
+            telemetry.metric("process_memory", 4096u64, Unit::Bytes, &[], &[], &[]);
         });
         assert_eq!(
             buffer.contents(),
@@ -147,9 +147,9 @@ mod tests {
     #[test]
     fn test_output_line_float_and_negative() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric("cpu_usage", 12.5, Unit::Percent, &[], &[], &[]);
-            metric("clock_skew", -250i64, Unit::Milliseconds, &[], &[], &[]);
+        with_sink(sink, |telemetry| {
+            telemetry.metric("cpu_usage", 12.5, Unit::Percent, &[], &[], &[]);
+            telemetry.metric("clock_skew", -250i64, Unit::Milliseconds, &[], &[], &[]);
         });
         assert_eq!(
             buffer.contents(),
@@ -165,8 +165,8 @@ mod tests {
     #[test]
     fn test_nan_value_dropped() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric("bad_value", f64::NAN, Unit::Count, &[], &[], &[]);
+        with_sink(sink, |telemetry| {
+            telemetry.metric("bad_value", f64::NAN, Unit::Count, &[], &[], &[]);
         });
         assert_eq!(buffer.contents(), "");
     }

@@ -14,10 +14,8 @@
 
 use super::msg::BmpMessage;
 use crate::log::{error, info};
-use crate::metrics;
 use std::net::SocketAddr;
 use std::time::Duration;
-use telemetry::{metric, Unit};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -63,32 +61,32 @@ impl BmpTcpClient {
         }
     }
 
-    async fn send_raw(&mut self, data: &[u8]) -> bool {
+    async fn send_raw(&mut self, data: &[u8]) -> SendOutcome {
         if !self.ensure_connected().await {
-            return false;
+            return SendOutcome::NotConnected;
         }
 
         if let Some(conn) = &mut self.conn {
             match conn.write_all(data).await {
-                Ok(_) => true,
+                Ok(_) => SendOutcome::Sent,
                 Err(e) => {
                     error!(addr = %self.addr, error = %e, "BMP: Write failed");
-                    metric(
-                        metrics::BMP_CONNECTION_DOWN_COUNT,
-                        1,
-                        Unit::Count,
-                        &[("Destination", &self.addr)],
-                        &[&["Destination"]],
-                        &[],
-                    );
                     self.conn = None; // Trigger reconnect
-                    false
+                    SendOutcome::WriteFailed
                 }
             }
         } else {
-            false
+            SendOutcome::NotConnected
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    Sent,
+    NotConnected,
+    /// A write failed and the connection was dropped.
+    WriteFailed,
 }
 
 /// BMP message destinations (TCP collectors, SQLite, etc.)
@@ -98,17 +96,17 @@ pub enum BmpDestination {
 
 impl BmpDestination {
     /// Send a single BMP message to the destination
-    pub async fn send(&mut self, msg: &BmpMessage) {
+    pub async fn send(&mut self, msg: &BmpMessage) -> SendOutcome {
         match self {
             Self::TcpClient(client) => {
                 let data = msg.serialize();
-                client.send_raw(&data).await;
+                client.send_raw(&data).await
             }
         }
     }
 
     /// Send a batch of BMP messages to the destination
-    pub async fn send_batch(&mut self, msgs: &[BmpMessage]) {
+    pub async fn send_batch(&mut self, msgs: &[BmpMessage]) -> SendOutcome {
         // Serialize all messages into one buffer
         let mut buffer = Vec::new();
         for msg in msgs {
@@ -117,9 +115,7 @@ impl BmpDestination {
 
         // Single write_all() syscall
         match self {
-            Self::TcpClient(client) => {
-                client.send_raw(&buffer).await;
-            }
+            Self::TcpClient(client) => client.send_raw(&buffer).await,
         }
     }
 }

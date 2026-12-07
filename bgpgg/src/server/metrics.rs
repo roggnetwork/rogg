@@ -22,7 +22,7 @@ use crate::metrics;
 use crate::peer::{BgpState, PeerOp, PeerStatistics};
 use std::net::IpAddr;
 use std::time::Duration;
-use telemetry::{metric, Unit};
+use telemetry::{Telemetry, Unit};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{timeout_at, Instant};
 
@@ -86,7 +86,7 @@ impl BgpServer {
     /// message counters need a peer-task fan-out and are emitted by
     /// `emit_message_counter_metrics` on a spawned task instead.
     pub(crate) fn emit_periodic_metrics(&self, snapshot: &MetricsSnapshot) {
-        metric(
+        self.telemetry.metric(
             metrics::PEER_COUNT,
             snapshot.peer_total,
             Unit::Count,
@@ -97,7 +97,7 @@ impl BgpServer {
 
         for peer in &snapshot.peers {
             let peer_ip = &peer.peer_ip;
-            metric(
+            self.telemetry.metric(
                 metrics::SESSION_STATE,
                 peer.state.code() as u32,
                 Unit::Count,
@@ -106,7 +106,7 @@ impl BgpServer {
                 &[],
             );
             if let Some(uptime) = peer.uptime_secs {
-                metric(
+                self.telemetry.metric(
                     metrics::SESSION_UPTIME_SECONDS,
                     uptime,
                     Unit::Seconds,
@@ -116,7 +116,7 @@ impl BgpServer {
                 );
             }
 
-            metric(
+            self.telemetry.metric(
                 metrics::ADJ_RIB_IN_ROUTE_COUNT,
                 peer.adj_rib_in_total,
                 Unit::Count,
@@ -124,7 +124,7 @@ impl BgpServer {
                 &[&["Peer"]],
                 &[],
             );
-            metric(
+            self.telemetry.metric(
                 metrics::ADJ_RIB_OUT_ROUTE_COUNT,
                 peer.adj_rib_out_total,
                 Unit::Count,
@@ -134,7 +134,7 @@ impl BgpServer {
             );
 
             for (afi_safi, count) in &peer.adj_rib_in_families {
-                metric(
+                self.telemetry.metric(
                     metrics::ADJ_RIB_IN_AFI_SAFI_ROUTE_COUNT,
                     *count,
                     Unit::Count,
@@ -144,7 +144,7 @@ impl BgpServer {
                 );
             }
             for (afi_safi, count) in &peer.adj_rib_out_families {
-                metric(
+                self.telemetry.metric(
                     metrics::ADJ_RIB_OUT_AFI_SAFI_ROUTE_COUNT,
                     *count,
                     Unit::Count,
@@ -161,7 +161,7 @@ impl BgpServer {
             .iter()
             .map(|peer| peer.adj_rib_in_total)
             .sum();
-        metric(
+        self.telemetry.metric(
             metrics::ADJ_RIB_IN_ROUTE_TOTAL_COUNT,
             adj_rib_in_total,
             Unit::Count,
@@ -174,7 +174,7 @@ impl BgpServer {
             .iter()
             .map(|peer| peer.adj_rib_out_total)
             .sum();
-        metric(
+        self.telemetry.metric(
             metrics::ADJ_RIB_OUT_ROUTE_TOTAL_COUNT,
             adj_rib_out_total,
             Unit::Count,
@@ -184,7 +184,7 @@ impl BgpServer {
         );
 
         for (afi_safi, count) in &snapshot.loc_rib_families {
-            metric(
+            self.telemetry.metric(
                 metrics::LOC_RIB_ROUTE_COUNT,
                 *count,
                 Unit::Count,
@@ -195,7 +195,7 @@ impl BgpServer {
         }
 
         if let Some(rss) = snapshot.rss_bytes {
-            metric(
+            self.telemetry.metric(
                 metrics::PROCESS_MEMORY_BYTES,
                 rss,
                 Unit::Bytes,
@@ -239,7 +239,10 @@ pub(crate) async fn collect_peer_statistics(
 /// Emit cumulative per-peer message counters (one metric per message type
 /// and direction). Runs on a spawned task each stats tick -- the peer-task
 /// fan-out must not block the server loop.
-pub(crate) async fn emit_message_counter_metrics(peers: Vec<PeerMetricsSnapshot>) {
+pub(crate) async fn emit_message_counter_metrics(
+    telemetry: Telemetry,
+    peers: Vec<PeerMetricsSnapshot>,
+) {
     for (peer_ip, stats) in collect_peer_statistics(&peers).await {
         let received: [(&str, u64); 5] = [
             ("Open", stats.open_received),
@@ -260,7 +263,7 @@ pub(crate) async fn emit_message_counter_metrics(peers: Vec<PeerMetricsSnapshot>
             (metrics::MESSAGES_SENT_TOTAL, sent),
         ] {
             for (msg_type, count) in counts {
-                metric(
+                telemetry.metric(
                     name,
                     count,
                     Unit::Count,
@@ -312,7 +315,6 @@ mod tests {
 
         let capture = CaptureSink::new();
         server.telemetry.set_sink(Some(Arc::new(capture.clone())));
-        telemetry::bind(server.telemetry.clone());
 
         let peer_ip: IpAddr = "10.99.99.1".parse().unwrap();
         let (peer_tx, _peer_rx) = mpsc::unbounded_channel();
@@ -378,7 +380,6 @@ mod tests {
         let telemetry = Telemetry::new("1.1.1.1");
         let capture = CaptureSink::new();
         telemetry.set_sink(Some(Arc::new(capture.clone())));
-        telemetry::bind(telemetry);
 
         // Fake peer task: answer one GetStatistics request.
         let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
@@ -394,16 +395,19 @@ mod tests {
         });
 
         let peer_ip: IpAddr = "10.99.99.2".parse().unwrap();
-        emit_message_counter_metrics(vec![PeerMetricsSnapshot {
-            peer_ip,
-            state: BgpState::Established,
-            uptime_secs: Some(1),
-            adj_rib_in_total: 0,
-            adj_rib_out_total: 0,
-            adj_rib_in_families: vec![],
-            adj_rib_out_families: vec![],
-            peer_tx: Some(peer_tx),
-        }])
+        emit_message_counter_metrics(
+            telemetry,
+            vec![PeerMetricsSnapshot {
+                peer_ip,
+                state: BgpState::Established,
+                uptime_secs: Some(1),
+                adj_rib_in_total: 0,
+                adj_rib_out_total: 0,
+                adj_rib_in_families: vec![],
+                adj_rib_out_families: vec![],
+                peer_tx: Some(peer_tx),
+            }],
+        )
         .await;
 
         let received = capture.find(

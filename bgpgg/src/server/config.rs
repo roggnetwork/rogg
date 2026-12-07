@@ -27,7 +27,7 @@ use conf::language::Service;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use telemetry::{metric, EmfSink, JsonSink, Sink, Unit};
+use telemetry::{EmfSink, JsonSink, Sink, Unit};
 
 /// Validate, apply, persist. On apply failure, returns `Err` without
 /// reverting — operator uses `RollbackConfig` to recover.
@@ -43,7 +43,7 @@ pub(crate) async fn commit_config(
     } else {
         metrics::CONFIG_RELOAD_FAILURE_COUNT
     };
-    metric(
+    server.telemetry.metric(
         name,
         1,
         Unit::Count,

@@ -131,7 +131,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::test_util::{with_sink, FixedClock, SharedBuffer};
-    use crate::{metric, Clock, Unit};
+    use crate::{Clock, Unit};
 
     use super::EmfSink;
 
@@ -158,8 +158,8 @@ mod tests {
     #[test]
     fn test_output_line() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric(
+        with_sink(sink, |telemetry| {
+            telemetry.metric(
                 "NotificationReceivedCount",
                 1,
                 Unit::Count,
@@ -180,8 +180,8 @@ mod tests {
     #[test]
     fn test_output_line_multi_dimension_sets() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric(
+        with_sink(sink, |telemetry| {
+            telemetry.metric(
                 "SessionConvergenceMilliseconds",
                 420u64,
                 Unit::Milliseconds,
@@ -203,8 +203,8 @@ mod tests {
     #[test]
     fn test_output_line_no_dims_router_id_only() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric("ProcessMemoryBytes", 1024u64, Unit::Bytes, &[], &[], &[]);
+        with_sink(sink, |telemetry| {
+            telemetry.metric("ProcessMemoryBytes", 1024u64, Unit::Bytes, &[], &[], &[]);
         });
         assert_eq!(
             buffer.contents(),
@@ -218,8 +218,8 @@ mod tests {
     #[test]
     fn test_nan_value_dropped() {
         let (sink, buffer) = sink_with_buffer();
-        with_sink(sink, || {
-            metric("bad_value", f64::NAN, Unit::Count, &[], &[], &[]);
+        with_sink(sink, |telemetry| {
+            telemetry.metric("bad_value", f64::NAN, Unit::Count, &[], &[], &[]);
         });
         assert_eq!(buffer.contents(), "");
     }

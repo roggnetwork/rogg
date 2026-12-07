@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::destination::BmpDestination;
+use super::destination::{BmpDestination, SendOutcome};
 use super::msg::BmpMessage;
 use super::msg_initiation::InitiationMessage;
 use super::msg_peer_down::PeerDownMessage;
@@ -22,11 +22,13 @@ use super::msg_statistics::{StatType, StatisticsReportMessage, StatisticsTlv};
 use super::msg_termination::{TerminationMessage, TerminationReason};
 use super::utils::PeerDistinguisher;
 use crate::log::info;
+use crate::metrics;
 use crate::server::ops::ServerOp;
 use crate::server::BmpOp;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use telemetry::{MetricRecord, Unit};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
@@ -71,7 +73,7 @@ impl BmpTask {
 
         // Send Initiation message
         let initiation = BmpMessage::Initiation(InitiationMessage::new(&sys_name, &sys_descr, &[]));
-        self.destination.send(&initiation).await;
+        self.send(&initiation).await;
 
         // Main event loop
         self.event_loop().await;
@@ -86,7 +88,7 @@ impl BmpTask {
             TerminationReason::PermanentlyAdminClose,
             &[],
         ));
-        self.destination.send(&termination).await;
+        self.send(&termination).await;
 
         info!(addr = %self.addr, "BMP task exiting");
     }
@@ -135,13 +137,34 @@ impl BmpTask {
         }
     }
 
+    async fn send(&mut self, msg: &BmpMessage) {
+        let outcome = self.destination.send(msg).await;
+        self.report(outcome);
+    }
+
+    /// Report a dropped collector connection to the server as a metric.
+    fn report(&self, outcome: SendOutcome) {
+        if outcome == SendOutcome::WriteFailed {
+            let record = MetricRecord::new(
+                metrics::BMP_CONNECTION_DOWN_COUNT,
+                1,
+                Unit::Count,
+                &[("Destination", &self.addr)],
+                &[&["Destination"]],
+                &[],
+            );
+            let _ = self.server_tx.send(ServerOp::Metric(record));
+        }
+    }
+
     async fn flush(&mut self) {
         if self.batch.is_empty() {
             return;
         }
 
         info!(addr = %self.addr, count = self.batch.len(), "BMP: Flushing batch");
-        self.destination.send_batch(&self.batch).await;
+        let outcome = self.destination.send_batch(&self.batch).await;
+        self.report(outcome);
         self.batch.clear();
         self.last_flush = Instant::now();
     }
@@ -241,7 +264,7 @@ impl BmpTask {
                 tlvs,
             ));
 
-            self.destination.send(&msg).await;
+            self.send(&msg).await;
         }
     }
 }

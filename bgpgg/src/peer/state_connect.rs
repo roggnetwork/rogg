@@ -21,7 +21,7 @@ use crate::net::create_and_bind_tcp_socket;
 use crate::types::PeerDownReason;
 use std::net::SocketAddr;
 use std::time::Duration;
-use telemetry::{metric, Unit};
+use telemetry::Unit;
 
 const INITIAL_HOLD_TIME: Duration = Duration::from_secs(240);
 
@@ -165,7 +165,7 @@ impl Peer {
         match (new_state, event) {
             // RFC 4271 8.2.2: ConnectRetryTimer expires in Connect state
             (BgpState::Connect, FsmEvent::ConnectRetryTimerExpires) => {
-                metric(
+                self.metric(
                     metrics::CONNECT_RETRY_COUNT,
                     1,
                     Unit::Count,

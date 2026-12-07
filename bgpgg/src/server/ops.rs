@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Instant;
-use telemetry::{metric, Unit};
+use telemetry::{MetricRecord, Unit};
 use tokio::sync::oneshot;
 
 // Server operations sent from peer tasks to the main server loop
@@ -131,6 +131,8 @@ pub enum ServerOp {
         added: Vec<Vrp>,
         removed: Vec<Vrp>,
     },
+    /// A metric for the server to emit.
+    Metric(MetricRecord),
 }
 
 impl BgpServer {
@@ -222,6 +224,7 @@ impl BgpServer {
             ServerOp::VrpUpdate { added, removed } => {
                 self.handle_vrp_update(added, removed).await;
             }
+            ServerOp::Metric(record) => self.telemetry.emit(record),
         }
     }
 
@@ -455,7 +458,7 @@ impl BgpServer {
         for afi_safi in &negotiated_afi_safis {
             let start = Instant::now();
             self.resend_routes_to_peer(peer_ip, afi_safi.afi, afi_safi.safi);
-            metric(
+            self.telemetry.metric(
                 metrics::INITIAL_ADVERTISEMENT_MILLISECONDS,
                 start.elapsed().as_millis() as u64,
                 Unit::Milliseconds,
@@ -650,7 +653,7 @@ impl BgpServer {
             self.resend_routes_to_peer(peer_ip, afi, safi);
         }
 
-        metric(
+        self.telemetry.metric(
             metrics::ROUTE_REFRESH_PROCESSING_MILLISECONDS,
             start.elapsed().as_millis() as u64,
             Unit::Milliseconds,

@@ -36,7 +36,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use crate::metrics;
-use telemetry::{metric, Unit};
+use telemetry::{MetricRecord, Unit, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
@@ -588,6 +588,21 @@ impl Peer {
         }
     }
 
+    /// Hand a metric to the server, which emits it. Arguments as in
+    /// `MetricRecord::new`.
+    fn metric(
+        &self,
+        name: &str,
+        value: impl Into<Value>,
+        unit: Unit,
+        dimensions: &[(&str, &dyn fmt::Display)],
+        dimension_sets: &[&[&str]],
+        context: &[(&str, &dyn fmt::Display)],
+    ) {
+        let record = MetricRecord::new(name, value, unit, dimensions, dimension_sets, context);
+        let _ = self.server_tx.send(ServerOp::Metric(record));
+    }
+
     fn pending_route_count(&self) -> usize {
         self.pending_routes.len()
     }
@@ -754,7 +769,7 @@ impl Peer {
         let had_connection = self.conn.is_some();
 
         if self.established_at.is_some() {
-            metric(
+            self.metric(
                 metrics::SESSION_DOWN_COUNT,
                 1,
                 Unit::Count,
@@ -846,7 +861,7 @@ impl Peer {
         // Convergence: Established -> EoR elapsed, with or without GR.
         if let Some(established_at) = self.established_at {
             if self.convergence_reported.insert(afi_safi) {
-                metric(
+                self.metric(
                     metrics::SESSION_CONVERGENCE_MILLISECONDS,
                     established_at.elapsed().as_millis() as u64,
                     Unit::Milliseconds,

@@ -23,7 +23,7 @@ use crate::metrics;
 use crate::types::PeerDownReason;
 use std::mem;
 use std::time::{Duration, Instant};
-use telemetry::{metric, Unit};
+use telemetry::Unit;
 use tokio::io::AsyncWriteExt;
 
 /// Flush pending route buffer immediately when it reaches this size,
@@ -278,7 +278,7 @@ impl Peer {
                                           "failed to send hard reset notification");
                                 } else {
                                     self.statistics.notification_sent += 1;
-                                    metric(
+                                    self.metric(
                                         metrics::NOTIFICATION_SENT_COUNT,
                                         1,
                                         Unit::Count,
@@ -303,7 +303,7 @@ impl Peer {
                             let notif = NotificationMessage::new(BgpError::Cease(subcode), Vec::new());
                             let _ = self.send_notification(notif.clone()).await;
                             // This path skips disconnect(), so report here.
-                            metric(
+                            self.metric(
                                 metrics::SESSION_DOWN_COUNT,
                                 1,
                                 Unit::Count,

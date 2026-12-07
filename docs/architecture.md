@@ -203,18 +203,17 @@ service bgp {
 
 ## Telemetry
 
-The `telemetry` crate has a free function, `telemetry::metric(...)`. Sinks
-render each call:
+A `Telemetry` handle holds a router-id and a sink, and
+`telemetry.metric(...)` emits through it. Sinks render each call:
 
 - `JsonSink` - JSON lines
 - `EmfSink` - CloudWatch Embedded Metric Format
 - no `telemetry` block in config - each call is a no-op (one atomic load)
 
-`BgpServer` owns a `Telemetry` handle. `bgpggd` builds its runtime with
-`telemetry::bound_runtime(handle)`, which binds the handle to every worker
-thread and to the `block_on` thread (where the server loop runs). On an
-unbound thread, `metric()` is a no-op. Each test server binds its own
-handle, and `TestServer.metrics` captures what it emits.
+`BgpServer` owns the only `Telemetry` handle. Other tasks send a
+`MetricRecord` to the server as `ServerOp::Metric`, and the server emits it.
+Metrics work on any runtime, and several servers in one process each report
+to their own sink. `TestServer.metrics` captures what a test server emits.
 
 Config maps to a sink in `build_telemetry_sink` (`server/config.rs`). Hot
 reload swaps it with `telemetry::set_sink`.
@@ -299,8 +298,8 @@ servers in-process the same way. The engine embeds. What's missing is an API:
   converts proto types. `MgmtOp` is internal. Handlers return
   `bgpgg::Error`, and `From<Error> for Status` picks the gRPC code. (Step 2.)
 - Policy is config only. There is no Rust hook.
-- Telemetry is bound per thread (`telemetry::bound_runtime`). On a caller's
-  own runtime, `metric()` is a no-op.
+- Telemetry is a handle per server, so metrics work on a caller's own
+  runtime. (Step 4.)
 - Shared types live in bgpgg: `IpNetwork` is in `bgpgg/src/net`. Another
   protocol can't use them without depending on BGP.
 - Every module is `pub`, so internals and API look the same to a user.
@@ -421,6 +420,7 @@ second protocol only has to fill them in.
    `bgpgg/examples/add_peer.rs`, built by `make lint`. Done.
 4. Metrics work in library use: telemetry is set per server, not bound to
    `bgpggd`'s runtime threads, so `metric()` records on the caller's runtime.
+   Done.
 5. Shared types crate. `Protocol` trait, implemented by BGP.
 6. `rogg` facade crate: `rogg::bgp::{Server, Config, PeerConfig, Error}`,
    so users import one crate. A cargo feature per part. Internal

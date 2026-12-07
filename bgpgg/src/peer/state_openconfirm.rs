@@ -18,7 +18,7 @@ use crate::metrics;
 use crate::server::ops::ServerOp;
 use crate::types::PeerDownReason;
 use std::time::Instant;
-use telemetry::{metric, Unit};
+use telemetry::Unit;
 
 impl Peer {
     /// Handle OpenConfirm state transitions (RFC 4271 Section 8.2.2).
@@ -66,7 +66,7 @@ impl Peer {
                 self.fsm.timers.reset_hold_timer();
                 self.established_at = Some(Instant::now());
                 self.convergence_reported.clear();
-                metric(
+                self.metric(
                     metrics::SESSION_ESTABLISHED_COUNT,
                     1,
                     Unit::Count,

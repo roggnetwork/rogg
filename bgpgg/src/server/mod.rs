@@ -547,8 +547,7 @@ pub struct BgpServer {
     /// Path to rogg.conf. Commits write here. `None` when started from a
     /// `BgpConfig` value: changes stay in memory.
     pub(crate) config_path: Option<PathBuf>,
-    /// This daemon's telemetry. Bound to runtime threads at startup;
-    /// hot reload swaps the sink through this handle.
+    /// This server's telemetry. Hot reload swaps the sink through it.
     pub telemetry: Telemetry,
     /// Prometheus scrape listener: bound address and its task.
     pub(crate) prometheus_listener: Option<(SocketAddr, JoinHandle<()>)>,
@@ -757,7 +756,10 @@ impl BgpServer {
                 _ = metrics_interval.tick() => {
                     let snapshot = self.collect_metrics_snapshot();
                     self.emit_periodic_metrics(&snapshot);
-                    tokio::spawn(metrics::emit_message_counter_metrics(snapshot.peers));
+                    tokio::spawn(metrics::emit_message_counter_metrics(
+                        self.telemetry.clone(),
+                        snapshot.peers,
+                    ));
                 }
             }
         }

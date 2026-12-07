@@ -29,7 +29,7 @@ use crate::server::ops::ServerOp;
 use conf::bgp::LlgrConfig;
 use std::io;
 use std::net::Ipv4Addr;
-use telemetry::{metric, Unit};
+use telemetry::Unit;
 use tokio::io::AsyncWriteExt;
 
 use conf::bgp::{AddPathSend, PeerConfig};
@@ -454,7 +454,7 @@ impl Peer {
         let conn = self.conn.as_mut().unwrap();
         conn.tx.write_all(&notif_msg.serialize()).await?;
         self.statistics.notification_sent += 1;
-        metric(
+        self.metric(
             metrics::NOTIFICATION_SENT_COUNT,
             1,
             Unit::Count,
@@ -532,7 +532,7 @@ impl Peer {
             BgpMessage::Notification(notif) => {
                 self.statistics.notification_received += 1;
                 warn!(peer_ip = %self.addr, notification = ?notif, "received NOTIFICATION");
-                metric(
+                self.metric(
                     metrics::NOTIFICATION_RECEIVED_COUNT,
                     1,
                     Unit::Count,

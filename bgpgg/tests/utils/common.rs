@@ -654,14 +654,11 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
     // count is capped because cargo runs tests in parallel and each test spins
     // up several servers -- the default (one worker per core, per runtime)
     // would land us with hundreds of threads fighting for the same CPUs.
-    // Capture this server's metrics on its own runtime threads.
     let metrics = CaptureSink::new();
     server.telemetry.set_sink(Some(Arc::new(metrics.clone())));
-    let telemetry = server.telemetry.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
-        .on_thread_start(move || telemetry::bind(telemetry.clone()))
         .build()
         .unwrap();
 

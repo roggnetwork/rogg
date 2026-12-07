@@ -20,6 +20,7 @@ use conf::fs::{self as conf_fs, DaemonKind, StatusFile};
 use std::path::PathBuf;
 use std::process;
 use tokio::net::TcpListener;
+use tokio::runtime::Builder;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio_stream::wrappers::TcpListenerStream;
 use tracing::{error, info};
@@ -69,9 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_span_events(FmtSpan::NONE)
         .init();
 
-    // Bind every runtime thread (including this one, which drives block_on and
-    // runs the server loop) to this daemon's telemetry.
-    let runtime = telemetry::bound_runtime(server.telemetry.clone())?;
+    let runtime = Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(run(args, server))
 }
 

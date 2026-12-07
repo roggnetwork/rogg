@@ -25,11 +25,15 @@ use bgpgg::grpc::proto::{
     LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId, Origin, RemoveRouteRequest,
     RibType, Route, SessionConfig,
 };
+use bgpgg::metrics;
 use bgpgg::peer::BgpState as FsmState;
-use bgpgg::{Error as ApiError, Rib, Server};
+use bgpgg::server::BgpServer;
+use bgpgg::{Error as ApiError, Rib};
 use conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
 use conf::language_bgp::OriginateRoute;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use telemetry::CaptureSink;
 use tokio::net::TcpSocket;
 
 #[tokio::test]
@@ -213,9 +217,13 @@ async fn test_bgp_handle() {
 #[tokio::test]
 async fn test_start_and_shutdown() {
     // Shut down explicitly, or by dropping the last handle. Either way peers
-    // get Cease/Administrative Shutdown.
+    // get Cease/Administrative Shutdown. The server runs on this test's
+    // runtime, and its metrics still reach its sink.
     for drop_handle in [false, true] {
-        let bgp = Server::start(test_config(65001, 1)).await.unwrap();
+        let server = BgpServer::from_config(test_config(65001, 1)).unwrap();
+        let capture = CaptureSink::new();
+        server.telemetry.set_sink(Some(Arc::new(capture.clone())));
+        let bgp = server.start().await.unwrap();
         let mut fake = FakePeer::new("127.0.0.2:0", 65002).await;
         let fake_ip: IpAddr = "127.0.0.2".parse().unwrap();
         bgp.add_peer(ConfPeerConfig {
@@ -233,6 +241,15 @@ async fn test_start_and_shutdown() {
                     .is_ok_and(|peer| peer.state == FsmState::Established)
             },
             "Timeout waiting for peer to establish",
+        )
+        .await;
+        poll_until(
+            || async {
+                !capture
+                    .find(metrics::SESSION_ESTABLISHED_COUNT, &[("Peer", "127.0.0.2")])
+                    .is_empty()
+            },
+            "Timeout waiting for SessionEstablishedCount",
         )
         .await;
 
