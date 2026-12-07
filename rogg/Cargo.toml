@@ -22,11 +22,6 @@ name = "rogg-bgpd"
 path = "src/bin/rogg-bgpd.rs"
 required-features = ["bgp"]
 
-# Old name of rogg-bgpd. Remove in the release after it ships.
-[[bin]]
-name = "bgpggd"
-path = "src/bin/bgpggd.rs"
-
 [dependencies]
 libc = "0.2"
 serde.workspace = true

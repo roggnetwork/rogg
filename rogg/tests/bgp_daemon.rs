@@ -14,20 +14,14 @@
 
 use std::process::Command;
 
-// rogg-bgpd reports its own name, and the old bgpggd name runs it with a
-// notice.
+// rogg-bgpd reports its own name.
 #[test]
-fn test_daemon_names() {
-    let cases = [
-        (env!("CARGO_BIN_EXE_rogg-bgpd"), ""),
-        (env!("CARGO_BIN_EXE_bgpggd"), "bgpggd is now rogg-bgpd"),
-    ];
-    for (bin, want_stderr) in cases {
-        let output = Command::new(bin).arg("--version").output().unwrap();
-        assert!(output.status.success(), "{bin}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.starts_with("rogg-bgpd "), "{bin}: {stdout}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(want_stderr), "{bin}: {stderr}");
-    }
+fn test_daemon_name() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rogg-bgpd"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("rogg-bgpd "), "{stdout}");
 }

@@ -50,9 +50,7 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // --bgpgg-addr is the old name. Remove in the release after
-            // --bgp-addr ships.
-            "--bgp-addr" | "--bgpgg-addr" => {
+            "--bgp-addr" => {
                 bgp_addr = Some(args.next().unwrap_or_else(|| {
                     eprintln!("{arg} requires a value");
                     process::exit(1);

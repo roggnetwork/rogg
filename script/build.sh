@@ -15,8 +15,7 @@ if ! command -v cross &> /dev/null; then
 fi
 
 VERSION=$1
-# bgpggd is the old name of rogg-bgpd. Drop it in the release after it ships.
-BINS="rogg-bgpd bgpggd ggsh"
+BINS="rogg-bgpd ggsh"
 RELEASE_DIR="release/$VERSION"
 mkdir -p "$RELEASE_DIR"
 
@@ -28,7 +27,7 @@ build_and_package() {
     local TARGET_DIR="target/cross/$TARGET"
 
     echo "Building rogg $VERSION for $PLATFORM..."
-    CARGO_TARGET_DIR="$TARGET_DIR" cross build --release --target "$TARGET" --bin rogg-bgpd --bin bgpggd --bin ggsh
+    CARGO_TARGET_DIR="$TARGET_DIR" cross build --release --target "$TARGET" --bin rogg-bgpd --bin ggsh
 
     # Strip binaries (skip for FreeBSD)
     if [[ "$TARGET" != *"freebsd"* ]]; then
