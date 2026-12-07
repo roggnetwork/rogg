@@ -20,7 +20,7 @@ make                       # release build
 ```bash
 make lint    # clippy, warnings are errors
 make test    # lint, build bgpggd + ggsh, then all tests with cargo-nextest (same as CI)
-cargo test -p bgpgg --test collision   # one integration test file
+cargo test -p rogg --test bgp_collision   # one integration test file
 ```
 
 ggsh tests run the real `bgpggd` and `ggsh` binaries. `make test` builds them
@@ -32,9 +32,9 @@ See [testing.md](testing.md) for how to write tests.
 ## macOS
 
 Integration tests bind `127.0.0.2` and up, which macOS doesn't allow, and
-the socket code in `bgpgg/src/net` is Linux and FreeBSD only (clippy reports
+the socket code in `rogg/src/net` is Linux and FreeBSD only (clippy reports
 dead code on macOS). So lint and test in a Linux VM. Unit tests
-(`cargo test -p bgpgg --lib`) and `cargo fmt` work on the Mac.
+(`cargo test -p rogg --lib`) and `cargo fmt` work on the Mac.
 
 [Lima](https://lima-vm.io) works well. Create an Ubuntu VM with your home
 directory mounted writable, so the VM sees your checkout at the same path:

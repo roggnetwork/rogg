@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use bgpgg::grpc::BgpClient;
+use rogg::bgp::grpc::BgpClient;
 use rustyline::error::ReadlineError;
 use rustyline::Editor;
 

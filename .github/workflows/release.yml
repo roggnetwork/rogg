@@ -137,7 +137,7 @@ jobs:
       - name: Prepare Docker build context
         run: |
           mkdir -p /tmp/docker-build
-          cp bgpgg/docker/Dockerfile /tmp/docker-build/
+          cp docker/Dockerfile /tmp/docker-build/
           cp release/$VERSION/rogg-$VERSION-x86_64-linux.tar.gz /tmp/docker-build/
           cp release/$VERSION/rogg-$VERSION-aarch64-linux.tar.gz /tmp/docker-build/
           cp release/$VERSION/rogg-$VERSION-armv7-linux.tar.gz /tmp/docker-build/

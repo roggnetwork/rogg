@@ -4,11 +4,12 @@ A memory-safe, fast, observable routing stack written in Rust. It runs [AS424242
 
 * **bgpgg** - BGP (Border Gateway Protocol) daemon
 * **ggsh** - "gg shell" for managing rogg
+* **rogg** - Rust library to run the protocols in your own program
 
 ## Features
 
 - **Observable.** Native metrics as CloudWatch EMF, JSON, or Prometheus. No sidecar needed.
-- **Programmable.** A gRPC API for peers, routes, and policy.
+- **Programmable.** A gRPC API for peers, routes, and policy, or run BGP inside your own Rust program.
 - **Memory-safe.** Written in Rust.
 - **Operable.** ggsh shows and configures state, with commit and rollback.
 
@@ -87,10 +88,35 @@ make
 Or use Docker:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/roggnetwork/rogg/master/bgpgg/docker/docker-compose.yml
+curl -LO https://raw.githubusercontent.com/roggnetwork/rogg/master/docker/docker-compose.yml
 docker compose up -d
 docker exec rogg1 ggsh show bgp summary
 ```
+
+### As a Rust Library
+
+Run BGP in your own program, no daemon or gRPC needed:
+
+```toml
+[dependencies]
+rogg = { git = "https://github.com/roggnetwork/rogg" }
+tokio = { version = "1", features = ["full"] }
+```
+
+```rust
+use rogg::bgp::{Config, NextHopAddr, PathAttrs, PeerConfig, RouteKey, Server};
+use std::net::{IpAddr, Ipv4Addr};
+
+let bgp = Server::start(Config::new(65001, Ipv4Addr::new(1, 1, 1, 1))).await?;
+bgp.add_peer(PeerConfig::new("192.0.2.2".parse()?, 65002)).await?;
+
+let next_hop: IpAddr = "192.0.2.1".parse()?;
+let prefix = RouteKey::Prefix("10.0.0.0/24".parse()?);
+bgp.add_route(prefix, PathAttrs::local(NextHopAddr::from(next_hop))).await?;
+```
+
+eBGP peers send and accept no routes until you assign a policy (RFC 8212).
+See [rogg/examples/add_peer.rs](rogg/examples/add_peer.rs).
 
 ## Docs
 

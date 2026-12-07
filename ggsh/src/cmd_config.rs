@@ -14,8 +14,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bgpgg::grpc::proto::ConfigSnapshot;
-use bgpgg::grpc::BgpClient;
+use rogg::bgp::grpc::proto::ConfigSnapshot;
+use rogg::bgp::grpc::BgpClient;
 
 pub async fn show_history(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
     let snapshots = client.list_config_snapshots().await?;

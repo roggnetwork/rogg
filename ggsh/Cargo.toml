@@ -8,7 +8,7 @@ name = "ggsh"
 path = "src/main.rs"
 
 [dependencies]
-bgpgg = { path = "../bgpgg" }
+rogg = { path = "../rogg" }
 conf = { path = "../conf" }
 tokio.workspace = true
 tonic.workspace = true

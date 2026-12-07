@@ -1,0 +1,48 @@
+[package]
+name = "rogg"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["bgp"]
+bgp = [
+    "dep:clap",
+    "dep:prost",
+    "dep:regex",
+    "dep:russh",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:telemetry",
+    "dep:tokio-stream",
+    "dep:tonic",
+    "dep:tracing-subscriber",
+    "dep:uuid",
+]
+
+[[bin]]
+name = "bgpggd"
+path = "src/bin/bgpggd.rs"
+required-features = ["bgp"]
+
+[dependencies]
+conf = { path = "../conf" }
+libc = "0.2"
+tokio.workspace = true
+tracing.workspace = true
+clap = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+russh = { version = "0.58", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+telemetry = { path = "../telemetry", optional = true }
+tokio-stream = { version = "0.1", optional = true }
+tonic = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+tonic-build = "0.12"

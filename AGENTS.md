@@ -8,26 +8,31 @@ docs, see [README.md](README.md) and https://www.roggnetwork.com/doc.
 rogg is a routing stack in Rust: a Cargo workspace (`Cargo.toml`) with these
 crates:
 
-- `bgpgg` - the BGP daemon library plus the `bgpggd` binary
-  (`src/bin/bgpggd.rs`).
-  - `src/bgp` - wire format: OPEN/UPDATE/NOTIFICATION/ROUTE-REFRESH codecs,
-    communities, multiprotocol, BGP-LS.
-  - `src/peer` - per-peer FSM, one file per state (`state_*.rs`).
-  - `src/rib` - Adj-RIB-In / Loc-RIB / Adj-RIB-Out, path IDs (ADD-PATH),
-    stale paths (graceful restart / LLGR).
-  - `src/server` - the server loop, config application, route propagation,
-    management ops.
-  - `src/policy`, `src/rpki` (RTR), `src/bmp`, `src/net` (per-OS socket code,
-    `linux.rs` / `bsd.rs`), `src/table` (prefix trie), `src/grpc`.
-  - `tests/` - integration tests that run in-process servers and talk BGP
-    to them. Shared helpers are in `tests/utils`.
-  - `loadtests/` - load tests (excluded from `make test`).
-  - `docker/` - Dockerfile and compose file.
+- `rogg` - the routing library and the daemon binaries. One module and
+  cargo feature per protocol. Users import this crate.
+  - `src/bgp` - BGP (`rogg::bgp`). `mod.rs` re-exports the `Server` handle,
+    configs and route types for library users.
+    - `wire` - wire format: OPEN/UPDATE/NOTIFICATION/ROUTE-REFRESH codecs,
+      communities, multiprotocol, BGP-LS.
+    - `peer` - per-peer FSM, one file per state (`state_*.rs`).
+    - `rib` - Adj-RIB-In / Loc-RIB / Adj-RIB-Out, path IDs (ADD-PATH),
+      stale paths (graceful restart / LLGR).
+    - `server` - the server loop, config application, route propagation,
+      management ops. `server/handle.rs` is the `Server` handle.
+    - `policy`, `rpki` (RTR), `bmp`, `table` (prefix trie), `grpc`.
+  - `src/net` - shared by all protocols: `IpNetwork` and per-OS socket code
+    (`linux.rs` / `bsd.rs`).
+  - `src/bin/bgpggd.rs` - the BGP daemon.
+  - `tests/` - integration tests, one file per area, prefixed by protocol
+    (`bgp_*.rs`). They run in-process servers and talk BGP to them. Shared
+    helpers are in `tests/utils`.
+  - `examples/`, `loadtests/` (excluded from `make test`).
 - `ggsh` - the "gg shell" CLI that talks to `bgpggd` over gRPC. `tests/`
   spawn a real `bgpggd` subprocess.
 - `conf` - the `rogg.conf` config language: parser and BGP config model.
 - `telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
-- `proto/bgpgg.proto` - the gRPC API, compiled by `bgpgg/build.rs`.
+- `proto/bgpgg.proto` - the gRPC API, compiled by `rogg/build.rs`.
+- `docker/` - Dockerfile and compose file.
 - `systests/` - shell system tests against release binaries (`linux.sh`
   needs root).
 - `script/` - protoc setup, cross builds, license headers, FreeBSD sync.
@@ -38,13 +43,15 @@ CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 ## Direction
 
 - rogg is a routing stack made of several protocol daemons in one repo.
-- bgpgg (BGP) is the first daemon and the current focus.
+- BGP is the first daemon and the current focus.
 - More daemons will follow, e.g. a RIB manager, OSPF and BFD.
 - `conf`, `ggsh`, `telemetry` and `proto/` are shared by all daemons.
+- Each protocol is a module of the `rogg` crate (`rogg::bgp`, later
+  `rogg::ospf`) and a daemon binary. There is no crate per protocol.
 
 ## Docs
 
-- [docs/architecture.md](docs/architecture.md) - bgpgg internals: server and
+- [docs/architecture.md](docs/architecture.md) - BGP internals: server and
   peer tasks, FSM, collisions, RIB and ADD-PATH, BMP, telemetry.
 - [docs/testing.md](docs/testing.md) - how to write tests, test helpers,
   `FakePeer`.
@@ -72,8 +79,8 @@ make build version=v0.6.3-dev platform=linux/arm64   # cross build into release/
 To run a subset of tests, run `cargo test` directly:
 
 ```bash
-cargo test -p bgpgg --test collision
-cargo test -p bgpgg --lib rib::
+cargo test -p rogg --test bgp_collision
+cargo test -p rogg --lib bgp::rib::
 cargo test -p ggsh --test bgp      # needs target/debug/bgpggd: cargo build --bin bgpggd --bin ggsh
 ```
 
@@ -122,7 +129,7 @@ the socket tests need Linux.
   every change, restate the code, or explain how you tested unless it was
   unusual.
 - Add or update tests alongside behavior changes. Protocol behavior gets an
-  integration test in `bgpgg/tests`. ggsh commands get one in `ggsh/tests`.
+  integration test in `rogg/tests`. ggsh commands get one in `ggsh/tests`.
 - Don't bump versions by hand. The Release workflow sets the version in
   `Cargo.toml`, commits `Release vX.Y.Z`, and tags. Nightlies are cut
   automatically.
@@ -150,7 +157,7 @@ See [docs/testing.md](docs/testing.md) for the helpers.
   with tests, and check RFC limits (e.g. use the extended-length flag when an
   attribute is over 255 bytes).
 - **Proto changes**: edit `proto/bgpgg.proto`. The Rust code is generated at
-  build time. Large `oneof` variants are boxed in `bgpgg/build.rs`. Add new
+  build time. Large `oneof` variants are boxed in `rogg/build.rs`. Add new
   ones there if clippy complains about large enum variants.
 - **Release binaries** are built with `cross` (musl, static) for Linux
   x86_64/aarch64/armv7/i686 and FreeBSD. See `Cross.toml` and

@@ -14,7 +14,7 @@
 
 //! Subprocess harness for end-to-end ggsh tests. Spawns a real `bgpggd`
 //! and shells out to a real `ggsh`, both pointed at an isolated tempdir.
-//! State is verified via `bgpgg::grpc::BgpClient` and by re-parsing
+//! State is verified via `rogg::bgp::grpc::BgpClient` and by re-parsing
 //! `rogg.conf` from disk.
 
 #![allow(dead_code)]
@@ -28,10 +28,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use bgpgg::grpc::BgpClient;
 use conf::bgp::BgpConfig;
 use conf::fs::{DaemonKind, StatusFile};
 use conf::testutil::TempDir;
+use rogg::bgp::grpc::BgpClient;
 use uuid::Uuid;
 
 /// Subprocess-based ggsh harness. Each `Rogg` owns one `bgpggd` child

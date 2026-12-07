@@ -1,6 +1,6 @@
-# bgpgg architecture
+# BGP architecture
 
-Internals of the bgpgg crate (`bgpgg/src/`). For the workspace layout, see
+Internals of BGP in the rogg crate (`rogg/src/bgp/`). For the workspace layout, see
 [AGENTS.md](../AGENTS.md).
 
 Struct and enum names below are real. For their fields, read the code: it
@@ -223,7 +223,7 @@ reload swaps it with `telemetry::set_sink`.
 Dashboards and alarms depend on metric names and dimensions, so a rename is a
 breaking change.
 
-- All names are constants in `bgpgg/src/metrics.rs`. Emit with the constant,
+- All names are constants in `rogg/src/bgp/metrics.rs`. Emit with the constant,
   never a string literal. Tests assert on the raw strings on purpose.
 - Every metric has a `RouterId` dimension.
 - Names are PascalCase and end in their unit (`Count`, `Seconds`,
@@ -238,7 +238,7 @@ endpoint. `prometheus {}` defaults to `127.0.0.1:9273`. It is
 unauthenticated, so keep it on loopback unless the network is trusted.
 
 - The renderer and HTTP listener live in `telemetry/src/prometheus.rs`.
-- bgpgg's side (`bgpgg/src/server/prometheus.rs`) gets a snapshot with
+- The BGP side (`rogg/src/bgp/server/prometheus.rs`) gets a snapshot with
   `ServerOp::GetMetricsSnapshot` and peer counters with
   `collect_peer_statistics`.
 - Names come from `metrics::prometheus_name`: snake_case with a `bgpgg_`
@@ -247,13 +247,14 @@ unauthenticated, so keep it on loopback unless the network is trusted.
 - Hot reload restarts the listener when the address changes
   (`reconfigure_prometheus`).
 
-## Library API (planned)
+## Library API
 
 Goal: rogg is programmable. A Rust program imports rogg, runs the protocols
 it needs (BGP now, OSPF, BFD and others later) in its own process, and drives
 them with typed calls. It doesn't need the daemons or gRPC. This
-section is the design. Most of it is not built yet. It covers the whole
-workspace, not only bgpgg.
+section is the design. BGP as a library is built (steps 1-4 and 6 below).
+The RIB, the shared types and the `Protocol` trait are not. It covers the
+whole workspace, not only BGP.
 
 The user's program is the router. rogg gives it parts (a protocol, a RIB) and
 the program wires them together. There is no central object that owns them.
@@ -288,21 +289,23 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 - `BgpServer::from_config` builds a server from a `BgpConfig` value with no
   file: commit applies in memory, save and rollback fail. `BgpServer::new`
   reads `rogg.conf` and persists to it. (Step 1, done.)
-- `bgpgg::Server::start(config)` (or `BgpServer::start`) binds, spawns the
+- `rogg::bgp::Server::start(config)` (or `BgpServer::start`) binds, spawns the
   server on the caller's runtime and returns a handle. `Server::shutdown`,
   or dropping the last handle, sends Cease to peers and stops the tasks.
   `bgpggd` does this on SIGTERM/SIGINT. `run()` still exists for callers
   that drive the future.
-- `bgpgg::Server` (`server/handle.rs`, from `BgpServer::handle`) has one
+- `rogg::bgp::Server` (`server/handle.rs`, from `BgpServer::handle`) has one
   async method per management op. `BgpGrpcService` wraps it and only
   converts proto types. `MgmtOp` is internal. Handlers return
-  `bgpgg::Error`, and `From<Error> for Status` picks the gRPC code. (Step 2.)
+  `rogg::bgp::Error`, and `From<Error> for Status` picks the gRPC code. (Step 2.)
 - Policy is config only. There is no Rust hook.
 - Telemetry is a handle per server, so metrics work on a caller's own
   runtime. (Step 4.)
-- Shared types live in bgpgg: `IpNetwork` is in `bgpgg/src/net`. Another
-  protocol can't use them without depending on BGP.
-- Every module is `pub`, so internals and API look the same to a user.
+- One crate, `rogg`, with a module and cargo feature per protocol. BGP is
+  `rogg::bgp` (`rogg/src/bgp`), and its `mod.rs` re-exports the handle,
+  configs and the types in its signatures. `rogg::net` (`IpNetwork`, socket
+  code) is shared. Other BGP types (next hop, route source) still live in
+  `rogg::bgp`. (Step 6.)
 - `conf` is already multi-protocol: `Root` holds a list of `Service` blocks,
   and writeback keeps the blocks of other daemons.
 
@@ -320,8 +323,8 @@ servers in-process the same way. The engine embeds. What's missing is an API:
           RibClient (optional)
 ```
 
-- **Every protocol has the same shape.** A crate per protocol (`bgpgg`,
-  later `ospf`, `bfd`, ...) exposes:
+- **Every protocol has the same shape.** A module of the `rogg` crate per
+  protocol (`bgp`, later `ospf`, `bfd`, ...) exposes:
   - `start(config) -> Handle`: spawns the protocol on the caller's tokio
     runtime. Returns once sockets are bound.
   - a cloneable `Handle`: one async method per operation, typed errors,
@@ -349,13 +352,12 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 - **Config.** Each part starts from its typed config (`BgpConfig`, ...)
   built in code. The config path is optional. Without one,
   commit/save/rollback return an error.
-- **Shared crates.** Types every protocol needs (`IpNetwork`, next hop,
-  route source, admin distance, AFI) move out of bgpgg into a small shared
-  crate. `conf`, `telemetry` and `proto/` are already shared.
-- **`rogg` facade crate.** Re-exports the curated API: `rogg::bgp`,
-  `rogg::rib`, later `rogg::ospf`. A cargo feature per part, so a BGP-only
-  user doesn't compile OSPF. Internal modules move to `pub(crate)` over
-  time.
+- **Shared modules.** Types every protocol needs (`IpNetwork`, next hop,
+  route source, admin distance, AFI) live in shared modules of `rogg`, such
+  as `rogg::net`, not in `rogg::bgp`. `conf`, `telemetry` and `proto/` are
+  already shared.
+- **One `rogg` crate.** `rogg::bgp`, `rogg::rib`, later `rogg::ospf`. A cargo
+  feature per part, so a BGP-only user doesn't compile OSPF.
 - **No globals.** Several instances of any part in one process must work
   (tests already run many BGP servers). The library emits `tracing` events
   and never installs a subscriber. Telemetry is set per instance, not by
@@ -406,25 +408,32 @@ Conveniences on top of the parts. Not needed to use them.
 
 ### Steps
 
-All steps go in one PR, one commit per step, so each can be reviewed on its
-own. BGP goes first, and the shared pieces get pulled out as it does, so the
-second protocol only has to fill them in.
+Steps 1-4 and 6 went in one PR, one commit per step. The rest waits until
+something needs it: a shared piece is pulled out when the second protocol
+needs it, not before.
 
 1. `BgpServer` starts from a `BgpConfig` value. Optional config path. Done.
 2. `Server` handle with `start` and `shutdown`. Move `BgpGrpcService` onto
-   it. One error type, `bgpgg::Error`, for `start` and every call. Done.
+   it. One error type, `Error`, for `start` and every call. Done.
 3. Easy to use from code: `add_peer(PeerConfig)` with the address only in the
    config. `BgpConfig::new(asn, router_id)` and `PeerConfig::new(addr, asn)`
    with defaults, and setters that take typed values (`with_listen_addr`,
    `with_hold_time`). The fields stay strings, as `rogg.conf` parses them.
-   `bgpgg/examples/add_peer.rs`, built by `make lint`. Done.
+   An `add_peer` example, built by `make lint`. Done.
 4. Metrics work in library use: telemetry is set per server, not bound to
    `bgpggd`'s runtime threads, so `metric()` records on the caller's runtime.
    Done.
-5. Shared types crate. `Protocol` trait, implemented by BGP.
-6. `rogg` facade crate: `rogg::bgp::{Server, Config, PeerConfig, Error}`,
-   so users import one crate. A cargo feature per part. Internal
-   bgpgg modules become `pub(crate)`. The example moves here. User docs.
+5. Shared types (next hop, route source, AFI) move from `rogg::bgp` to
+   shared modules. `Protocol` trait, implemented by BGP. When the second
+   protocol lands: until then nothing uses the trait or needs the types
+   outside BGP.
+6. One `rogg` crate: the bgpgg crate becomes the `rogg::bgp` module (its
+   wire format module is `rogg::bgp::wire`), `IpNetwork` and the socket code
+   become `rogg::net`. `rogg::bgp::{Server, Config, PeerConfig, Error, ...}`
+   at the module root. A cargo feature per part (`bgp`, default).
+   `PathAttrs::local(next_hop)` to announce a route.
+   `rogg/examples/add_peer.rs`, README section. Done.
 7. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
-   paths to it when attached.
-8. Rust policy hooks.
+   paths to it when attached. With the RIB manager: with BGP alone there is
+   nothing to pick between, and rogg has no FIB code yet.
+8. Rust policy hooks. When someone needs them. Open questions above.

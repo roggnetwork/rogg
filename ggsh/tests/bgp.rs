@@ -18,11 +18,11 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bgpgg::grpc::proto::{
-    add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
-};
 use common::{poll_until_ok, Rogg};
 use conf::fs::{read_status, DaemonKind};
+use rogg::bgp::grpc::proto::{
+    add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
+};
 
 /// Seed for read-only/show tests: includes a configured peer so
 /// `show bgp peers` etc. have something to report.
