@@ -1,7 +1,10 @@
-# BGP architecture
+---
+title: BGP Architecture
+weight: 13
+---
 
 Internals of BGP in the rogg crate (`rogg/src/bgp/`). For the workspace layout, see
-[AGENTS.md](../AGENTS.md).
+[AGENTS.md](../../AGENTS.md).
 
 Struct and enum names below are real. For their fields, read the code: it
 changes faster than this document.

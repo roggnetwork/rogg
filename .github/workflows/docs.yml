@@ -1,0 +1,84 @@
+name: Docs
+
+# Publishes docs/ to https://docs.roggnetwork.com from the latest release.
+# Runs after each Release workflow run, because tags pushed with
+# GITHUB_TOKEN don't trigger workflows.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to publish. Leave empty for the latest release.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      HUGO_VERSION: 0.164.0
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Resolve ref
+        id: ref
+        run: |
+          REF="${{ inputs.ref }}"
+          if [ -z "$REF" ]; then
+            REF=$(gh release view --repo ${{ github.repository }} --json tagName -q .tagName)
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+      - name: Check for docs
+        id: check
+        run: |
+          if [ -f docs/hugo.toml ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "${{ steps.ref.outputs.ref }} has no docs site, skipping"
+          fi
+      - uses: actions/setup-go@v5
+        if: steps.check.outputs.build == 'true'
+        with:
+          go-version: stable
+          cache: false
+      - name: Install Hugo
+        if: steps.check.outputs.build == 'true'
+        run: |
+          wget -O ${{ runner.temp }}/hugo.deb https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb
+          sudo dpkg -i ${{ runner.temp }}/hugo.deb
+      - name: Build
+        if: steps.check.outputs.build == 'true'
+        env:
+          HUGO_PARAMS_REF: ${{ steps.ref.outputs.ref }}
+        run: hugo --source docs --minify
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.check.outputs.build == 'true'
+        with:
+          path: docs/public
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

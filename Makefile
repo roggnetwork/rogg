@@ -1,4 +1,4 @@
-.PHONY: all build clean run test fmt setup loadtest lint build-docker systest systest-ggsh systest-linux
+.PHONY: all build clean run test fmt setup loadtest lint build-docker systest systest-ggsh systest-linux docs docs-build docs-deploy
 
 all: setup
 	cargo build --release
@@ -51,3 +51,14 @@ systest-ggsh: setup
 systest-linux: setup
 	cargo build --release --bin rogg-bgpd --bin ggsh
 	sudo CARGO_TARGET_DIR="$$CARGO_TARGET_DIR" ./systests/linux.sh
+
+# Preview the docs site at http://localhost:1313 (needs hugo and go).
+docs:
+	hugo server --source docs
+
+docs-build:
+	hugo --source docs --minify
+
+# Publish docs.roggnetwork.com. Without ref, the latest release.
+docs-deploy:
+	gh workflow run docs.yml $(if $(ref),-f ref=$(ref))

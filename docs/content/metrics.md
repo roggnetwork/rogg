@@ -1,4 +1,7 @@
-# Metrics
+---
+title: Metrics
+weight: 5
+---
 
 ## Overview
 

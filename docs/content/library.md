@@ -1,4 +1,7 @@
-# Rust Library
+---
+title: Rust Library
+weight: 6
+---
 
 The `rogg` crate runs BGP inside your own program. There is no daemon, config file or gRPC: you start a server and manage it with typed calls.
 
@@ -28,7 +31,7 @@ bgp.shutdown().await?;
 
 `Server` is a cheap-to-clone handle. Calls return `rogg::bgp::Error`, and fail with `Error::Stopped` once the server is gone. `shutdown` sends a Cease NOTIFICATION to every peer and waits for the peer tasks to exit.
 
-eBGP peers send and accept no routes until you assign a policy (RFC 8212). See [`rogg/examples/add_peer.rs`](../rogg/examples/add_peer.rs) for a peer with an export policy:
+eBGP peers send and accept no routes until you assign a policy (RFC 8212). See [`rogg/examples/add_peer.rs`](../../rogg/examples/add_peer.rs) for a peer with an export policy:
 
 ```bash
 cargo run -p rogg --example add_peer -- <peer-ip> <peer-asn>

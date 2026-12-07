@@ -1,4 +1,7 @@
-# Configuration
+---
+title: Configuration
+weight: 2
+---
 
 ## Configuration File
 

@@ -1,4 +1,7 @@
-# ggsh Reference
+---
+title: ggsh Reference
+weight: 4
+---
 
 `ggsh` is the gg shell - an interactive tool for inspecting and reconfiguring a running `rogg-bgpd`. It speaks gRPC to the daemon and also reads and writes `rogg.conf` directly when committing changes.
 
