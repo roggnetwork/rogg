@@ -1,7 +1,10 @@
-# Contributing
+---
+title: Contributing
+weight: 11
+---
 
 How to set up a dev environment, build and test rogg. Coding rules, commit
-messages and PR conventions are in [AGENTS.md](../AGENTS.md). They apply to
+messages and PR conventions are in [AGENTS.md](../../AGENTS.md). They apply to
 humans too.
 
 ## Setup

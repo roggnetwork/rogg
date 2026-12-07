@@ -1,7 +1,10 @@
-# Testing
+---
+title: Testing
+weight: 12
+---
 
 How to write tests for rogg. For the commands that run them, see
-[AGENTS.md](../AGENTS.md).
+[AGENTS.md](../../AGENTS.md).
 
 | Where | What | Runs |
 |---|---|---|

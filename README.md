@@ -122,13 +122,13 @@ bgp.add_route(prefix, PathAttrs::local(NextHopAddr::from(next_hop))).await?;
 ```
 
 eBGP peers send and accept no routes until you assign a policy (RFC 8212).
-See [rogg/examples/add_peer.rs](rogg/examples/add_peer.rs).
+See [docs/content/library.md](docs/content/library.md) and [rogg/examples/add_peer.rs](rogg/examples/add_peer.rs).
 
 ## Docs
 
-https://www.roggnetwork.com/doc
+See [docs/](docs/README.md): configuration, policy, ggsh, metrics and the Rust library.
 
-To contribute, see [docs/contributing.md](docs/contributing.md).
+To contribute, see [docs/content/contributing.md](docs/content/contributing.md).
 
 ## License
 

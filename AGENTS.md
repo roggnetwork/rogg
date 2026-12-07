@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repository. For user-facing
-docs, see [README.md](README.md) and https://www.roggnetwork.com/doc.
+docs, see [README.md](README.md) and [docs/](docs/README.md).
 
 ## Project
 
@@ -61,12 +61,15 @@ no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 
 ## Docs
 
-- [docs/architecture.md](docs/architecture.md) - BGP internals: server and
+- [docs/content/architecture.md](docs/content/architecture.md) - BGP internals: server and
   peer tasks, FSM, collisions, RIB and ADD-PATH, BMP, telemetry.
-- [docs/testing.md](docs/testing.md) - how to write tests, test helpers,
+- [docs/content/testing.md](docs/content/testing.md) - how to write tests, test helpers,
   `FakePeer`.
-- [docs/contributing.md](docs/contributing.md) - dev setup, building and
+- [docs/content/contributing.md](docs/content/contributing.md) - dev setup, building and
   testing, macOS via a Lima VM.
+- User docs: [docs/content/configuration.md](docs/content/configuration.md),
+  [docs/content/policy.md](docs/content/policy.md), [docs/content/cli-reference.md](docs/content/cli-reference.md),
+  [docs/content/metrics.md](docs/content/metrics.md), [docs/content/library.md](docs/content/library.md).
 
 Read the relevant one before changing that area. Update it when you change
 behavior it describes.
@@ -84,6 +87,8 @@ make fmt            # cargo fmt
 make systest        # system tests (also systest-ggsh, and systest-linux which needs sudo)
 make loadtest       # load tests, release build, single-threaded
 make build version=v0.6.3-dev platform=linux/arm64   # cross build into release/<version>/
+make docs            # preview docs/ at localhost:1313 (needs hugo, go)
+make docs-deploy     # publish docs.roggnetwork.com from the latest release (ref=master to test)
 ```
 
 To run a subset of tests, run `cargo test` directly:
@@ -105,7 +110,7 @@ ggsh tests, or they test a stale binary.
 directly, and run `make test` before you finish.
 
 `make lint` and `make test` must pass on Linux. On macOS, run them in a
-Linux VM, see [docs/contributing.md](docs/contributing.md). On a macOS
+Linux VM, see [docs/content/contributing.md](docs/content/contributing.md). On a macOS
 host, clippy fails on dead code in the Linux/BSD-only paths in `src/net`, and
 the socket tests need Linux.
 
@@ -153,7 +158,7 @@ the socket tests need Linux.
 - Use `FakePeer` when you need exact control over the FSM or want to send
   malformed messages.
 
-See [docs/testing.md](docs/testing.md) for the helpers.
+See [docs/content/testing.md](docs/content/testing.md) for the helpers.
 
 ## Gotchas
 
