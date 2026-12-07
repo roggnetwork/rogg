@@ -50,31 +50,21 @@ impl BgpServer {
         info!(%addr, "prometheus endpoint configured");
     }
 
-    /// Diff the configured prometheus listen address and restart the
-    /// listener on change. Called by `commit_config`.
-    pub(crate) fn reconfigure_prometheus(&mut self, new: &BgpConfig) -> Result<(), String> {
-        let new_addr = match new
+    /// Restart the listener if the configured address changed or it died.
+    /// A bind failure is logged, and the next commit retries.
+    pub(crate) fn reconfigure_prometheus(&mut self, new: &BgpConfig) {
+        let new_addr = new
             .telemetry
             .as_ref()
             .and_then(|telemetry| telemetry.prometheus.as_ref())
-        {
-            Some(prometheus) => Some(prometheus.listen.parse::<SocketAddr>().map_err(|e| {
-                format!(
-                    "invalid prometheus listen address '{}': {}",
-                    prometheus.listen, e
-                )
-            })?),
-            None => None,
-        };
+            .and_then(|prometheus| prometheus.listen.parse::<SocketAddr>().ok());
         let old_addr = self.prometheus_listener.as_ref().map(|(addr, _)| *addr);
-        // Respawn a dead listener (e.g. bind failed) even on an unchanged
-        // address, so a commit retries instead of leaving the endpoint down.
         let listener_dead = self
             .prometheus_listener
             .as_ref()
             .is_some_and(|(_, task)| task.is_finished());
         if new_addr == old_addr && !listener_dead {
-            return Ok(());
+            return;
         }
         if let Some((addr, task)) = self.prometheus_listener.take() {
             task.abort();
@@ -85,7 +75,6 @@ impl BgpServer {
             self.prometheus_listener = Some((addr, task));
             info!(%addr, "prometheus endpoint configured");
         }
-        Ok(())
     }
 }
 
