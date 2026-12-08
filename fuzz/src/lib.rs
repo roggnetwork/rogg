@@ -36,7 +36,8 @@ macro_rules! check {
 }
 
 /// Whether check `id` is listed in FUZZ_KNOWN. An entry matches the id
-/// itself and its sub-ids: `roundtrip` matches `roundtrip:med`.
+/// itself and its sub-ids: `roundtrip` matches `roundtrip:med`. `all`
+/// matches every check, e.g. to measure a corpus's coverage.
 pub fn known(id: &str) -> bool {
     static KNOWN: OnceLock<Vec<String>> = OnceLock::new();
     let known = KNOWN.get_or_init(|| {
@@ -47,9 +48,13 @@ pub fn known(id: &str) -> bool {
             .map(str::to_string)
             .collect()
     });
-    known
+    matches_known(known, id)
+}
+
+fn matches_known(entries: &[String], id: &str) -> bool {
+    entries
         .iter()
-        .any(|entry| id == entry || id.starts_with(&format!("{entry}:")))
+        .any(|entry| entry == "all" || id == entry || id.starts_with(&format!("{entry}:")))
 }
 
 /// Session format from the first input byte: 1 = 4-byte ASN, 2 = ADD-PATH
@@ -291,6 +296,26 @@ mod tests {
         for (buf, afi, add_path, expected) in cases {
             let got = read_prefixes(buf, afi, add_path).map(|list| list.len());
             assert_eq!(got, expected, "{buf:?}");
+        }
+    }
+
+    #[test]
+    fn test_matches_known() {
+        let entries = |list: &[&str]| {
+            list.iter()
+                .map(|entry| entry.to_string())
+                .collect::<Vec<_>>()
+        };
+        let cases = [
+            (&["roundtrip", "rib-order"][..], "roundtrip:med", true),
+            (&["roundtrip", "rib-order"], "rib-order", true),
+            (&["roundtrip", "rib-order"], "rib-orders", false),
+            (&["roundtrip"], "fixpoint", false),
+            (&["all"], "foreign-safi", true),
+            (&[], "foreign-safi", false),
+        ];
+        for (list, id, expected) in cases {
+            assert_eq!(matches_known(&entries(list), id), expected, "{list:?} {id}");
         }
     }
 
