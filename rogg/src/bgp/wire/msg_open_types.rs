@@ -238,7 +238,6 @@ impl OptParamType {
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) enum OptParamVal {
     Capabilities(Vec<Capability>),
-    Unknown(Vec<u8>),
 }
 
 impl OptParamVal {
@@ -251,7 +250,6 @@ impl OptParamVal {
                 }
                 bytes
             }
-            OptParamVal::Unknown(data) => data.clone(),
         }
     }
 }
@@ -606,7 +604,6 @@ impl OptionalParam {
     pub(crate) fn capabilities(&self) -> &[Capability] {
         match &self.param_value {
             OptParamVal::Capabilities(caps) => caps,
-            OptParamVal::Unknown(_) => &[],
         }
     }
 

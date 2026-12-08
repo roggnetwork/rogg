@@ -45,7 +45,16 @@ fn read_optional_parameters(bytes: Vec<u8>) -> Result<Vec<OptionalParam>, Parser
                 let caps = parse_capability_tlvs(&bytes[cursor..cursor + param_len])?;
                 OptParamVal::Capabilities(caps)
             }
-            _ => OptParamVal::Unknown(bytes[cursor..cursor + param_len].to_vec()),
+            // RFC 4271 Section 6.2: an unrecognized Optional Parameter is an
+            // Unsupported Optional Parameter error.
+            OptParamType::Unknown(_) => {
+                return Err(ParserError::BgpError {
+                    error: BgpError::OpenMessageError(
+                        OpenMessageError::UnsupportedOptionalParameter,
+                    ),
+                    data: Vec::new(),
+                });
+            }
         };
         cursor += param_len;
 
@@ -386,21 +395,13 @@ mod tests {
         ]
         .concat();
 
-        let open_message = OpenMessage::from_bytes(message.to_vec()).unwrap();
-        assert_eq!(open_message.version, BGP_VERSION);
-        assert_eq!(open_message.asn, 1234);
-        assert_eq!(open_message.hold_time, 10);
-        assert_eq!(open_message.bgp_identifier, 168430090);
-        assert_eq!(open_message.optional_params_len, 9);
-        assert_eq!(
-            open_message.optional_params,
-            vec![OptionalParam {
-                param_type: OptParamType::Unknown(200),
-                param_len: 7,
-                // Read the raw bytes for the optional param with an unknown type.
-                param_value: OptParamVal::Unknown(vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,]),
-            },]
-        );
+        assert!(matches!(
+            OpenMessage::from_bytes(message),
+            Err(ParserError::BgpError {
+                error: BgpError::OpenMessageError(OpenMessageError::UnsupportedOptionalParameter),
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -411,10 +412,9 @@ mod tests {
                 0x27, 0x0f, // ASN
                 0x00, 0x10, // Hold time
                 0x0a, 0x0a, 0x0a, 0x0a, // BGP identififer
-                26,   // Optional parameters length (8 + 9 + 9)
+                17,   // Optional parameters length (8 + 9)
             ],
             CAPABILITY_MP_EXTENSION_PARAM,
-            UNKNOWN_TYPE_PARAM,
             CAPABILITY_UNASSIGNED_PARAM,
         ]
         .concat();
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(open_message.asn, 9999);
         assert_eq!(open_message.hold_time, 16);
         assert_eq!(open_message.bgp_identifier, 168430090);
-        assert_eq!(open_message.optional_params_len, 26);
+        assert_eq!(open_message.optional_params_len, 17);
         assert_eq!(
             open_message.optional_params,
             vec![
@@ -436,13 +436,6 @@ mod tests {
                         len: 4,
                         val: vec![0x00, 0x01, 0x00, 0x01],
                     }]),
-                },
-                OptionalParam {
-                    param_type: OptParamType::Unknown(200),
-                    param_len: 7,
-                    param_value: OptParamVal::Unknown(vec![
-                        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-                    ]),
                 },
                 OptionalParam {
                     param_type: OptParamType::Capabilities,
@@ -585,10 +578,7 @@ mod tests {
 
         let result = read_optional_parameters(data).unwrap();
         assert_eq!(result.len(), 1, "expected exactly one Optional Parameter");
-        let caps = match &result[0].param_value {
-            OptParamVal::Capabilities(caps) => caps,
-            _ => panic!("expected Capabilities param"),
-        };
+        let OptParamVal::Capabilities(caps) = &result[0].param_value;
         assert_eq!(caps.len(), 2, "expected both TLVs to be parsed");
         assert!(matches!(caps[0].code, BgpCapabiltyCode::Multiprotocol));
         assert!(matches!(caps[1].code, BgpCapabiltyCode::FourOctetAsn));
