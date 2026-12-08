@@ -241,20 +241,52 @@ pub fn interface_ipv6_for_ipv4(local: Ipv4Addr) -> Option<Ipv6Addr> {
     select_interface_ipv6(&interface_addrs().ok()?, local)
 }
 
+/// The first IPv4 address usable as a next hop on the interface that has
+/// `local`. Used as our next hop for IPv4 routes sent over an IPv6 session.
+pub fn interface_ipv4_for_ipv6(local: Ipv6Addr) -> Option<Ipv4Addr> {
+    select_interface_ipv4(&interface_addrs().ok()?, local)
+}
+
 fn select_interface_ipv6(addrs: &[(String, IpAddr)], local: Ipv4Addr) -> Option<Ipv6Addr> {
-    let (interface, _) = addrs.iter().find(|(_, addr)| *addr == IpAddr::V4(local))?;
-    addrs.iter().find_map(|(name, addr)| match addr {
-        IpAddr::V6(v6) if name == interface && is_usable_next_hop(v6) => Some(*v6),
+    same_interface(addrs, IpAddr::V4(local)).find_map(|addr| match addr {
+        IpAddr::V6(v6) if is_usable_ipv6_next_hop(&v6) => Some(v6),
         _ => None,
     })
 }
 
-fn is_usable_next_hop(addr: &Ipv6Addr) -> bool {
+fn select_interface_ipv4(addrs: &[(String, IpAddr)], local: Ipv6Addr) -> Option<Ipv4Addr> {
+    same_interface(addrs, IpAddr::V6(local)).find_map(|addr| match addr {
+        IpAddr::V4(v4) if is_usable_ipv4_next_hop(&v4) => Some(v4),
+        _ => None,
+    })
+}
+
+/// Addresses on the interface that has `local`.
+fn same_interface(addrs: &[(String, IpAddr)], local: IpAddr) -> impl Iterator<Item = IpAddr> + '_ {
+    let interface = addrs
+        .iter()
+        .find(|(_, addr)| *addr == local)
+        .map(|(name, _)| name.as_str());
+    addrs
+        .iter()
+        .filter(move |(name, _)| Some(name.as_str()) == interface)
+        .map(|(_, addr)| *addr)
+}
+
+fn is_usable_ipv6_next_hop(addr: &Ipv6Addr) -> bool {
     !(addr.is_unspecified()
         || addr.is_loopback()
         || addr.is_multicast()
         || addr.is_unicast_link_local()
         || addr.to_ipv4_mapped().is_some())
+}
+
+fn is_usable_ipv4_next_hop(addr: &Ipv4Addr) -> bool {
+    !(addr.is_unspecified()
+        || addr.is_loopback()
+        || addr.is_multicast()
+        || addr.is_broadcast()
+        || addr.is_link_local())
 }
 
 /// Resolve a network interface name to its kernel interface index.
@@ -601,6 +633,39 @@ mod tests {
         let result = get_interface_link_local("nonexistent_iface_xyz");
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn test_select_interface_ipv4() {
+        let addrs: Vec<(String, IpAddr)> = [
+            ("lo", "::1"),
+            ("lo", "127.0.0.1"),
+            ("eth0", "2001:db8::1"),
+            ("eth0", "169.254.0.1"),
+            ("eth0", "10.0.0.1"),
+            ("eth0", "10.0.0.2"),
+            ("eth1", "2001:db8:1::1"),
+            ("eth1", "fe80::1"),
+        ]
+        .iter()
+        .map(|(name, addr)| (name.to_string(), addr.parse().unwrap()))
+        .collect();
+
+        let cases = [
+            ("2001:db8::1", Some("10.0.0.1")),
+            ("fe80::1", None), // no IPv4 on eth1
+            ("2001:db8:1::1", None),
+            ("::1", None),         // loopback only
+            ("2001:db8::9", None), // not on any interface
+        ];
+        for (local, expected) in cases {
+            let expected = expected.map(|addr| addr.parse::<Ipv4Addr>().unwrap());
+            assert_eq!(
+                select_interface_ipv4(&addrs, local.parse().unwrap()),
+                expected,
+                "{local}"
+            );
+        }
     }
 
     #[test]

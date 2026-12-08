@@ -118,11 +118,13 @@ impl<'a> PeerExportContext<'a> {
         self.local_asn != self.peer_asn
     }
 
-    /// Our address as next hop: the route's family if we have one, else the other.
-    fn local_next_hop(&self, ipv6_route: bool) -> IpAddr {
+    /// Our address as next hop: the route's family if we have one, else the
+    /// other. With extended next hop over an IPv6 session, IPv4 routes use
+    /// IPv6 (RFC 8950).
+    fn local_next_hop(&self, ipv6_route: bool, ipv6_for_ipv4: bool) -> IpAddr {
         let ipv4 = self.local_ipv4.map(IpAddr::V4);
         let ipv6 = self.local_ipv6.map(IpAddr::V6);
-        let (preferred, other) = if ipv6_route {
+        let (preferred, other) = if ipv6_route || (ipv6_for_ipv4 && self.is_ipv6_session()) {
             (ipv6, ipv4)
         } else {
             (ipv4, ipv6)
@@ -137,6 +139,10 @@ impl<'a> PeerExportContext<'a> {
     /// RFC 4456 Section 10: an RR SHOULD NOT modify NEXT_HOP when it reflects a
     /// route. iBGP-learned routes go to iBGP peers only when reflected (RFC 4271
     /// Section 9.2).
+    fn is_ipv6_session(&self) -> bool {
+        self.peer_addr.to_canonical().is_ipv6()
+    }
+
     fn is_next_hop_self(&self, path: &Path) -> bool {
         self.next_hop_self && !path.source().is_ibgp()
     }
@@ -509,7 +515,7 @@ fn build_export_next_hop(
             return Some(*path.next_hop());
         }
         if ctx.is_ebgp() || ctx.is_next_hop_self(path) {
-            return Some(ctx.local_next_hop(false).into());
+            return Some(ctx.local_next_hop(ctx.is_ipv6_session(), false).into());
         }
         return Some(*path.next_hop());
     }
@@ -529,7 +535,7 @@ fn build_export_next_hop(
         return checked_next_hop(prefix, *path.next_hop(), ipv6_for_ipv4);
     }
 
-    let local_next_hop = ctx.local_next_hop(matches!(prefix, IpNetwork::V6(_)));
+    let local_next_hop = ctx.local_next_hop(matches!(prefix, IpNetwork::V6(_)), ipv6_for_ipv4);
     let next_hop = if ctx.is_ebgp() {
         build_ebgp_next_hop(path, local_next_hop, prefix, ipv6_for_ipv4)
     } else if ctx.is_next_hop_self(path) {
@@ -1707,92 +1713,192 @@ mod tests {
     }
 
     #[test]
-    fn test_build_export_next_hop_interface_ipv6() {
+    fn test_build_export_next_hop_interface_address() {
         let ebgp_learned = RouteSource::Ebgp {
             peer_ip: test_ip(1),
             bgp_id: test_bgp_id(1),
         };
+        let path_v4_nh = NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1));
         let path_v6_nh = NextHopAddr::Ipv6("2001:db8::9".parse().unwrap());
+        let session_v4 = Ipv4Addr::new(1, 1, 1, 1);
+        let session_v6: Ipv6Addr = "2001:db8::2".parse().unwrap();
+        let interface_v4 = Ipv4Addr::new(10, 0, 0, 1);
         let interface_v6: Ipv6Addr = "2001:db8::1".parse().unwrap();
-        let local_v4 = NextHopAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1));
 
-        // (name, prefix, source, path next hop, peer ASN, next-hop-self,
-        // interface IPv6, expected). The session is IPv4 (local 1.1.1.1).
-        let cases = [
-            (
-                "eBGP: IPv6 route -> interface IPv6",
-                "2001:db8:1::/48",
-                ebgp_learned,
-                path_v6_nh,
-                65001,
-                false,
-                Some(interface_v6),
-                Some(NextHopAddr::Ipv6(interface_v6)),
-            ),
-            (
-                "eBGP: IPv6 route, no interface IPv6 -> preserve",
-                "2001:db8:1::/48",
-                ebgp_learned,
-                path_v6_nh,
-                65001,
-                false,
-                None,
-                Some(path_v6_nh),
-            ),
-            (
-                "NHS: IPv6 route -> interface IPv6",
-                "2001:db8:1::/48",
-                ebgp_learned,
-                path_v6_nh,
-                65000,
-                true,
-                Some(interface_v6),
-                Some(NextHopAddr::Ipv6(interface_v6)),
-            ),
-            (
-                "iBGP: IPv6 route -> preserve",
-                "2001:db8:1::/48",
-                ebgp_learned,
-                path_v6_nh,
-                65000,
-                false,
-                Some(interface_v6),
-                Some(path_v6_nh),
-            ),
-            (
-                "iBGP: local IPv6 route without NH -> interface IPv6",
-                "2001:db8:1::/48",
-                RouteSource::Local,
-                NextHopAddr::Ipv6(Ipv6Addr::UNSPECIFIED),
-                65000,
-                false,
-                Some(interface_v6),
-                Some(NextHopAddr::Ipv6(interface_v6)),
-            ),
-            (
-                "eBGP: IPv4 route -> local IPv4",
-                "10.0.0.0/24",
-                ebgp_learned,
-                NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1)),
-                65001,
-                false,
-                Some(interface_v6),
-                Some(local_v4),
-            ),
+        struct TestCase {
+            name: &'static str,
+            ipv6_session: bool,
+            prefix: &'static str,
+            path_source: RouteSource,
+            path_next_hop: NextHopAddr,
+            peer_asn: u32,
+            next_hop_self: bool,
+            // Address of the other family found on the session's interface
+            interface_addr: bool,
+            extended_next_hop: bool,
+            expected: Option<NextHopAddr>,
+        }
+
+        let test_cases = vec![
+            TestCase {
+                name: "IPv4 session, eBGP: IPv6 route -> interface IPv6",
+                ipv6_session: false,
+                prefix: "2001:db8:1::/48",
+                path_source: ebgp_learned,
+                path_next_hop: path_v6_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv6(interface_v6)),
+            },
+            TestCase {
+                name: "IPv4 session, eBGP: IPv6 route, no interface IPv6 -> preserve",
+                ipv6_session: false,
+                prefix: "2001:db8:1::/48",
+                path_source: ebgp_learned,
+                path_next_hop: path_v6_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: false,
+                extended_next_hop: false,
+                expected: Some(path_v6_nh),
+            },
+            TestCase {
+                name: "IPv4 session, NHS: IPv6 route -> interface IPv6",
+                ipv6_session: false,
+                prefix: "2001:db8:1::/48",
+                path_source: ebgp_learned,
+                path_next_hop: path_v6_nh,
+                peer_asn: 65000,
+                next_hop_self: true,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv6(interface_v6)),
+            },
+            TestCase {
+                name: "IPv4 session, iBGP: IPv6 route -> preserve",
+                ipv6_session: false,
+                prefix: "2001:db8:1::/48",
+                path_source: ebgp_learned,
+                path_next_hop: path_v6_nh,
+                peer_asn: 65000,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(path_v6_nh),
+            },
+            TestCase {
+                name: "IPv4 session, iBGP: local IPv6 route without NH -> interface IPv6",
+                ipv6_session: false,
+                prefix: "2001:db8:1::/48",
+                path_source: RouteSource::Local,
+                path_next_hop: NextHopAddr::Ipv6(Ipv6Addr::UNSPECIFIED),
+                peer_asn: 65000,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv6(interface_v6)),
+            },
+            TestCase {
+                name: "IPv4 session, eBGP + ENHE: IPv4 route -> session IPv4",
+                ipv6_session: false,
+                prefix: "10.1.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: path_v4_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: true,
+                expected: Some(NextHopAddr::Ipv4(session_v4)),
+            },
+            TestCase {
+                name: "IPv6 session, eBGP: IPv4 route -> interface IPv4",
+                ipv6_session: true,
+                prefix: "10.1.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: path_v4_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv4(interface_v4)),
+            },
+            TestCase {
+                name: "IPv6 session, eBGP: IPv4 route, no interface IPv4 -> preserve",
+                ipv6_session: true,
+                prefix: "10.1.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: path_v4_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: false,
+                extended_next_hop: false,
+                expected: Some(path_v4_nh),
+            },
+            TestCase {
+                name: "IPv6 session, eBGP + ENHE: IPv4 route -> session IPv6",
+                ipv6_session: true,
+                prefix: "10.1.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: path_v4_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: true,
+                expected: Some(NextHopAddr::Ipv6(session_v6)),
+            },
+            TestCase {
+                name: "IPv6 session, NHS: IPv4 route -> interface IPv4",
+                ipv6_session: true,
+                prefix: "10.1.0.0/24",
+                path_source: ebgp_learned,
+                path_next_hop: path_v4_nh,
+                peer_asn: 65000,
+                next_hop_self: true,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv4(interface_v4)),
+            },
+            TestCase {
+                name: "IPv6 session, eBGP: IPv6 route -> session IPv6",
+                ipv6_session: true,
+                prefix: "2001:db8:1::/48",
+                path_source: ebgp_learned,
+                path_next_hop: path_v6_nh,
+                peer_asn: 65001,
+                next_hop_self: false,
+                interface_addr: true,
+                extended_next_hop: false,
+                expected: Some(NextHopAddr::Ipv6(session_v6)),
+            },
         ];
 
-        for (name, prefix, source, path_next_hop, peer_asn, next_hop_self, local_ipv6, expected) in
-            cases
-        {
-            let prefix = RouteKey::Prefix(prefix.parse().unwrap());
-            let path = make_path(source, vec![], path_next_hop);
-            let mut ctx = make_peer_export_ctx(65000, peer_asn, false, next_hop_self, false);
-            ctx.local_ipv6 = local_ipv6;
-            assert_eq!(
-                build_export_next_hop(&path, &ctx, &prefix),
-                expected,
-                "{name}"
+        let ipv4_unicast = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        for test_case in test_cases {
+            let prefix = RouteKey::Prefix(test_case.prefix.parse().unwrap());
+            let path = make_path(test_case.path_source, vec![], test_case.path_next_hop);
+            let mut ctx = make_peer_export_ctx(
+                65000,
+                test_case.peer_asn,
+                false,
+                test_case.next_hop_self,
+                false,
             );
+            let interface = test_case.interface_addr;
+            if test_case.ipv6_session {
+                ctx.peer_addr = "2001:db8::3".parse().unwrap();
+                ctx.local_ipv4 = interface.then_some(interface_v4);
+                ctx.local_ipv6 = Some(session_v6);
+            } else {
+                ctx.local_ipv4 = Some(session_v4);
+                ctx.local_ipv6 = interface.then_some(interface_v6);
+            }
+            if test_case.extended_next_hop {
+                ctx.send_format.extended_next_hop = AfiSafiMask::NONE.with(&ipv4_unicast);
+            }
+            let result = build_export_next_hop(&path, &ctx, &prefix);
+            assert_eq!(result, test_case.expected, "{}", test_case.name);
         }
     }
 
