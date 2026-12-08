@@ -483,11 +483,12 @@ impl PeerInfo {
         (self.conn.state == BgpState::Established).then_some(&self.peer_tx)
     }
 
-    pub async fn get_statistics(&self) -> Option<PeerStatistics> {
+    /// Ask the peer task for its statistics if the session is Established.
+    pub fn request_statistics(&self) -> Option<oneshot::Receiver<PeerStatistics>> {
         let peer_tx = self.established_peer_tx()?;
         let (tx, rx) = oneshot::channel();
         peer_tx.send(PeerOp::GetStatistics(tx)).ok()?;
-        rx.await.ok()
+        Some(rx)
     }
 
     /// Import policies attached to the given family. Empty if no entry.
