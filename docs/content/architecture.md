@@ -50,16 +50,7 @@ changes faster than this document.
 - `PeerCapabilities` holds what was negotiated in OPEN: multiprotocol, route
   refresh (and enhanced), 4-byte ASN, graceful restart, ADD-PATH, LLGR,
   extended next hop (RFC 8950).
-- Export NEXT_HOP (`build_export_next_hop` in `peer/outgoing.rs`): eBGP and
-  next-hop-self use the session's local address, iBGP and route server
-  clients keep the path's next hop. The local address is the one in the
-  route's family: for the family the session isn't in, it's the first
-  usable address on the session's interface, looked up when the session
-  comes up. With extended next hop over an IPv6 session, IPv4 routes use the
-  IPv6 address. A next hop that doesn't fit the route's family is not sent:
-  an IPv4 route takes an IPv6 next hop only if the peer negotiated extended
-  next hop, and then goes in MP_REACH_NLRI. If the interface has no address
-  in the route's family, eBGP keeps the path's next hop.
+- Export NEXT_HOP: see [NEXT_HOP on export](#next_hop-on-export).
 
 ### Message flow
 
@@ -84,6 +75,38 @@ the server in one `PeerUpdate`. One batch can hold routes from several
 UPDATE messages, so `handle_peer_update` validates each attribute set
 (`Arc<PathAttrs>`, one per UPDATE) separately (`withdraw_invalid_routes`),
 not the batch as a whole.
+
+## NEXT_HOP on export
+
+`build_export_next_hop` in `peer/outgoing.rs` picks the NEXT_HOP of each
+route sent to a peer.
+
+- eBGP peers and `next-hop-self` get our own address.
+- iBGP peers and route server clients get the path's next hop unchanged.
+
+### Our own address
+
+Each session has one address per family, set when the session comes up:
+
+| | IPv4 session | IPv6 session |
+|---|---|---|
+| IPv4 | the session address | first IPv4 address on the session's interface |
+| IPv6 | first IPv6 address on the session's interface | the session address |
+
+The interface is the one that has the session address. Loopback,
+link-local, multicast and `::ffff:` addresses are skipped. The address is
+not updated if the interface changes later.
+
+A dual-stack listener (`[::]`) reports an IPv4 session's address as
+`::ffff:a.b.c.d`. It is stored as plain `a.b.c.d`.
+
+### Which address a route gets
+
+- A route gets our address in its own family.
+- Exception: on an IPv6 session where the peer negotiated extended next hop
+  (RFC 8950), IPv4 routes get the IPv6 address, sent in MP_REACH_NLRI.
+- If we have no address in the route's family, eBGP keeps the path's next
+  hop, and `next-hop-self` doesn't send the route.
 
 ## FSM
 

@@ -152,6 +152,83 @@ CONF
     cleanup
 }
 
+# Two daemons over a veth link with IPv4 and IPv6 addresses. Peer1 originates
+# PREFIX and advertises it with next-hop-self; peer2 must see it via NEXT_HOP.
+# A1/A2 are the peer addresses as configured.
+test_local_next_hop() {
+    local desc=$1 listen=$2 a1=$3 a2=$4 family=$5 prefix=$6 originate_nh=$7 next_hop=$8
+    echo "=== Local next hop: $desc ==="
+    local p1_grpc=http://127.0.0.1:50071
+    local p2_grpc=http://127.0.0.2:50072
+    mkdir -p "$TMPDIR"
+
+    ip netns add "$NS1"
+    ip netns add "$NS2"
+    ip link add "$VETH1" type veth peer name "$VETH2"
+    ip link set "$VETH1" netns "$NS1"
+    ip link set "$VETH2" netns "$NS2"
+    ip netns exec "$NS1" ip addr add 10.200.0.1/24 dev "$VETH1"
+    ip netns exec "$NS2" ip addr add 10.200.0.2/24 dev "$VETH2"
+    ip netns exec "$NS1" ip -6 addr add 2001:db8:200::1/64 dev "$VETH1" nodad
+    ip netns exec "$NS2" ip -6 addr add 2001:db8:200::2/64 dev "$VETH2" nodad
+    for ns in "$NS1" "$NS2"; do
+        ip netns exec "$ns" ip link set lo up
+    done
+    ip netns exec "$NS1" ip link set "$VETH1" up
+    ip netns exec "$NS2" ip link set "$VETH2" up
+
+    cat > "$TMPDIR/peer1.conf" <<CONF
+service bgp {
+  asn 65001
+  router-id 1.1.1.1
+  listen-addr $listen
+  grpc-listen-addr 127.0.0.1:50071
+  originate $prefix nexthop $originate_nh
+  peer $a2 {
+    remote-as 65001
+    port 13179
+    next-hop-self true
+    family $family unicast {
+    }
+  }
+}
+CONF
+
+    cat > "$TMPDIR/peer2.conf" <<CONF
+service bgp {
+  asn 65001
+  router-id 2.2.2.2
+  listen-addr $listen
+  grpc-listen-addr 127.0.0.2:50072
+  peer $a1 {
+    remote-as 65001
+    port 13179
+    family $family unicast {
+    }
+  }
+}
+CONF
+
+    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    PEER1_PID=$!
+    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    PEER2_PID=$!
+
+    poll_until "session did not establish" 30 \
+        "ip netns exec $NS1 $GGSH --bgp-addr $p1_grpc show bgp summary | grep -q Established"
+    poll_until "$prefix not received via $next_hop" 15 \
+        "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp routes | grep -A1 -F '$prefix' | grep -qF 'via $next_hop '"
+    echo "  $prefix via $next_hop"
+
+    cleanup
+}
+
 test_link_local_peering
+test_local_next_hop "IPv6 route over IPv4 session" 0.0.0.0:13179 \
+    10.200.0.1 10.200.0.2 ipv6 2001:db8:99::/48 2001:db8:ffff::1 2001:db8:200::1
+test_local_next_hop "IPv4 route over IPv6 session" "[::]:13179" \
+    2001:db8:200::1 2001:db8:200::2 ipv4 10.99.0.0/24 192.168.1.1 10.200.0.1
+test_local_next_hop "IPv4 peers on a dual-stack listener" "[::]:13179" \
+    ::ffff:10.200.0.1 ::ffff:10.200.0.2 ipv4 10.99.0.0/24 192.168.1.1 10.200.0.1
 
 echo "All Linux system tests passed"
