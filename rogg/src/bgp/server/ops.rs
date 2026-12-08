@@ -32,7 +32,7 @@ use crate::bgp::wire::msg_update::NextHopAddr;
 use crate::bgp::wire::msg_update_types::AS_TRANS;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
-use crate::net::{get_interface_link_local, IpNetwork};
+use crate::net::{get_interface_link_local, interface_ipv6_for_ipv4, IpNetwork};
 use crate::telemetry::{MetricRecord, Unit};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
@@ -305,6 +305,10 @@ impl BgpServer {
             .find_peer(peer_ip)
             .and_then(|cfg| cfg.interface.as_ref())
             .and_then(|iface| get_interface_link_local(iface).ok());
+        let (local_ipv4, local_ipv6) = match local_address {
+            IpAddr::V4(local) => (Some(local), interface_ipv6_for_ipv4(local)),
+            IpAddr::V6(local) => (None, Some(local)),
+        };
 
         if let Some(peer) = self.peers.get_mut(&peer_ip) {
             peer.conn.bgp_id = Some(received_open.bgp_identifier);
@@ -314,6 +318,8 @@ impl BgpServer {
                 local_address,
                 local_port,
                 remote_port,
+                local_ipv4,
+                local_ipv6,
                 local_link_local,
             });
             peer.conn.capabilities = Some(negotiated_capabilities);

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{bmp_route_format, BgpServer, BmpOp};
+use super::{bmp_route_format, BgpServer, BmpOp, ConnectionInfo};
 use crate::bgp::log::{info, warn};
 use crate::bgp::peer::outgoing::{
     batch_announcements, propagate_routes_to_peer, PeerExportContext,
@@ -23,7 +23,7 @@ use crate::bgp::wire::msg_update::UpdateMessage;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::PeerConfig;
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 impl BgpServer {
@@ -76,7 +76,7 @@ impl BgpServer {
 
             let peer_asn = conn.asn.unwrap_or(local_asn);
             let conn_info = conn.conn_info.as_ref();
-            let local_next_hop = conn_info.map(|ci| ci.local_address).unwrap_or(local_addr);
+            let (local_ipv4, local_ipv6) = local_next_hops(conn_info, local_addr);
             let local_link_local = conn_info.and_then(|ci| ci.local_link_local);
             let send_format = conn.send_format();
             let negotiated_afi_safis = conn.negotiated_afi_safis();
@@ -86,7 +86,8 @@ impl BgpServer {
                 peer_tx: &peer_tx,
                 local_asn,
                 peer_asn,
-                local_next_hop,
+                local_ipv4,
+                local_ipv6,
                 local_link_local,
                 export_policies: &entry.export_policies,
                 rr_client: peer_cfg.rr_client,
@@ -127,7 +128,8 @@ impl BgpServer {
             peer_tx,
             capabilities,
             send_format,
-            local_next_hop,
+            local_ipv4,
+            local_ipv6,
             local_link_local,
             negotiated_afi_safis,
         ) = {
@@ -143,9 +145,7 @@ impl BgpServer {
             };
             let send_format = conn.send_format();
             let conn_info = conn.conn_info.as_ref();
-            let local_next_hop = conn_info
-                .map(|ci| ci.local_address)
-                .unwrap_or(self.local_addr);
+            let (local_ipv4, local_ipv6) = local_next_hops(conn_info, self.local_addr);
             let local_link_local = conn_info.and_then(|ci| ci.local_link_local);
             let negotiated_afi_safis = conn.negotiated_afi_safis();
             (
@@ -153,7 +153,8 @@ impl BgpServer {
                 peer_tx,
                 capabilities,
                 send_format,
-                local_next_hop,
+                local_ipv4,
+                local_ipv6,
                 local_link_local,
                 negotiated_afi_safis,
             )
@@ -168,7 +169,8 @@ impl BgpServer {
             peer_tx: &peer_tx,
             local_asn: self.config.asn,
             peer_asn,
-            local_next_hop,
+            local_ipv4,
+            local_ipv6,
             local_link_local,
             export_policies: &peer_info.export_policies,
             rr_client: peer_cfg.rr_client,
@@ -242,5 +244,18 @@ impl BgpServer {
                 });
             }
         }
+    }
+}
+
+/// Our NEXT_HOP addresses by family. Before connection info arrives, use the
+/// listen address.
+fn local_next_hops(
+    conn_info: Option<&ConnectionInfo>,
+    listen_addr: IpAddr,
+) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
+    match (conn_info, listen_addr) {
+        (Some(info), _) => (info.local_ipv4, info.local_ipv6),
+        (None, IpAddr::V4(addr)) => (Some(addr), None),
+        (None, IpAddr::V6(addr)) => (None, Some(addr)),
     }
 }

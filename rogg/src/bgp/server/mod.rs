@@ -258,6 +258,10 @@ pub struct ConnectionInfo {
     pub local_address: IpAddr,
     pub local_port: u16,
     pub remote_port: u16,
+    /// Our addresses for NEXT_HOP, one per family. An IPv4 session takes its
+    /// IPv6 address from the same interface.
+    pub local_ipv4: Option<Ipv4Addr>,
+    pub local_ipv6: Option<Ipv6Addr>,
     /// Link-local IPv6 address of the local interface (for 32-byte next-hop encoding)
     pub local_link_local: Option<Ipv6Addr>,
 }

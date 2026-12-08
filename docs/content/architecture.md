@@ -52,9 +52,13 @@ changes faster than this document.
   extended next hop (RFC 8950).
 - Export NEXT_HOP (`build_export_next_hop` in `peer/outgoing.rs`): eBGP and
   next-hop-self use the session's local address, iBGP and route server
-  clients keep the path's next hop. A next hop that doesn't fit the route's
-  family is not sent: an IPv4 route takes an IPv6 next hop only if the peer
-  negotiated extended next hop, and then goes in MP_REACH_NLRI.
+  clients keep the path's next hop. For IPv6 routes over an IPv4 session,
+  the local address is the first usable IPv6 address on the interface that
+  has the session's IPv4 address, looked up when the session comes up. IPv6
+  sessions have no IPv4 local address, so IPv4 routes use the IPv6 one. A
+  next hop that doesn't fit the route's family is not sent: an IPv4 route
+  takes an IPv6 next hop only if the peer negotiated extended next hop, and
+  then goes in MP_REACH_NLRI. Otherwise eBGP keeps the path's next hop.
 
 ### Message flow
 

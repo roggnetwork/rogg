@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::ptr;
 use tokio::net::{TcpSocket, TcpStream};
 
 use std::os::unix::io::AsRawFd;
@@ -183,48 +184,77 @@ pub fn ipv6_from_sockaddr(addr: SocketAddr) -> Option<Ipv6Addr> {
     }
 }
 
-/// Look up the link-local IPv6 address (fe80::/10) on a named interface.
-/// Uses getifaddrs() to walk all addresses and find the matching one.
-pub fn get_interface_link_local(interface: &str) -> io::Result<Ipv6Addr> {
-    let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+/// List (interface name, address) for every IPv4 and IPv6 address on the host.
+fn interface_addrs() -> io::Result<Vec<(String, IpAddr)>> {
+    let mut addrs: *mut libc::ifaddrs = ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut addrs) } != 0 {
         return Err(io::Error::last_os_error());
     }
 
+    let mut result = Vec::new();
     let mut current = addrs;
-    let mut result = None;
-
     while !current.is_null() {
         let entry = unsafe { &*current };
-        let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) };
-
-        if let Ok(name_str) = name.to_str() {
-            if name_str == interface && !entry.ifa_addr.is_null() {
-                let family = unsafe { (*entry.ifa_addr).sa_family } as i32;
-                if family == libc::AF_INET6 {
-                    let sockaddr = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in6) };
-                    let addr = Ipv6Addr::from(sockaddr.sin6_addr.s6_addr);
-                    // fe80::/10 check
-                    let octets = addr.octets();
-                    if octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80 {
-                        result = Some(addr);
-                        break;
-                    }
-                }
-            }
-        }
-
         current = entry.ifa_next;
+        if entry.ifa_addr.is_null() {
+            continue;
+        }
+        let Ok(name) = unsafe { CStr::from_ptr(entry.ifa_name) }.to_str() else {
+            continue;
+        };
+        let family = unsafe { (*entry.ifa_addr).sa_family } as i32;
+        let addr = if family == libc::AF_INET {
+            let sockaddr = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+            IpAddr::V4(Ipv4Addr::from(u32::from_be(sockaddr.sin_addr.s_addr)))
+        } else if family == libc::AF_INET6 {
+            let sockaddr = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in6) };
+            IpAddr::V6(Ipv6Addr::from(sockaddr.sin6_addr.s6_addr))
+        } else {
+            continue;
+        };
+        result.push((name.to_string(), addr));
     }
 
     unsafe { libc::freeifaddrs(addrs) };
+    Ok(result)
+}
 
-    result.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("no link-local IPv6 address on interface {}", interface),
-        )
+/// Look up the link-local IPv6 address (fe80::/10) on a named interface.
+pub fn get_interface_link_local(interface: &str) -> io::Result<Ipv6Addr> {
+    interface_addrs()?
+        .into_iter()
+        .find_map(|(name, addr)| match addr {
+            IpAddr::V6(v6) if name == interface && v6.is_unicast_link_local() => Some(v6),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no link-local IPv6 address on interface {}", interface),
+            )
+        })
+}
+
+/// The first IPv6 address usable as a next hop on the interface that has
+/// `local`. Used as our next hop for IPv6 routes sent over an IPv4 session.
+pub fn interface_ipv6_for_ipv4(local: Ipv4Addr) -> Option<Ipv6Addr> {
+    select_interface_ipv6(&interface_addrs().ok()?, local)
+}
+
+fn select_interface_ipv6(addrs: &[(String, IpAddr)], local: Ipv4Addr) -> Option<Ipv6Addr> {
+    let (interface, _) = addrs.iter().find(|(_, addr)| *addr == IpAddr::V4(local))?;
+    addrs.iter().find_map(|(name, addr)| match addr {
+        IpAddr::V6(v6) if name == interface && is_usable_next_hop(v6) => Some(*v6),
+        _ => None,
     })
+}
+
+fn is_usable_next_hop(addr: &Ipv6Addr) -> bool {
+    !(addr.is_unspecified()
+        || addr.is_loopback()
+        || addr.is_multicast()
+        || addr.is_unicast_link_local()
+        || addr.to_ipv4_mapped().is_some())
 }
 
 /// Resolve a network interface name to its kernel interface index.
@@ -571,6 +601,42 @@ mod tests {
         let result = get_interface_link_local("nonexistent_iface_xyz");
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn test_select_interface_ipv6() {
+        let addrs: Vec<(String, IpAddr)> = [
+            ("lo", "127.0.0.1"),
+            ("lo", "::1"),
+            ("eth0", "10.0.0.1"),
+            ("eth0", "fe80::1"),
+            ("eth0", "::ffff:10.0.0.1"),
+            ("eth0", "2001:db8::1"),
+            ("eth0", "2001:db8::2"),
+            ("eth1", "10.0.1.1"),
+            ("eth1", "2001:db8:1::1"),
+            ("eth2", "10.0.2.1"),
+            ("eth2", "fe80::2"),
+        ]
+        .iter()
+        .map(|(name, addr)| (name.to_string(), addr.parse().unwrap()))
+        .collect();
+
+        let cases = [
+            ("10.0.0.1", Some("2001:db8::1")),
+            ("10.0.1.1", Some("2001:db8:1::1")),
+            ("10.0.2.1", None),  // link-local only
+            ("127.0.0.1", None), // loopback only
+            ("10.0.9.9", None),  // not on any interface
+        ];
+        for (local, expected) in cases {
+            let expected = expected.map(|addr| addr.parse::<Ipv6Addr>().unwrap());
+            assert_eq!(
+                select_interface_ipv6(&addrs, local.parse().unwrap()),
+                expected,
+                "{local}"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
