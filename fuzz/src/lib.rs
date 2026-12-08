@@ -71,6 +71,7 @@ pub fn format(flags: u8) -> MessageFormat {
     MessageFormat {
         use_4byte_asn: flags & 1 != 0,
         add_path: mask(flags & 2 != 0),
+        afi_safis: AfiSafiMask::ALL,
         is_ebgp: flags & 4 != 0,
         enhanced_rr: flags & 8 != 0,
         extended_next_hop: mask(flags & 16 != 0),

@@ -1606,6 +1606,7 @@ async fn test_large_update_is_split() {
     let format = MessageFormat {
         use_4byte_asn: true,
         add_path: AfiSafiMask::NONE,
+        afi_safis: AfiSafiMask::ALL,
         is_ebgp: true,
         enhanced_rr: false,
         extended_next_hop: AfiSafiMask::NONE,

@@ -73,6 +73,9 @@ pub struct MessageFormat {
     pub use_4byte_asn: bool,
     /// Which AFI/SAFI combos use ADD-PATH encoding (RFC 7911)
     pub add_path: AfiSafiMask,
+    /// Negotiated AFI/SAFIs (RFC 4760). MP_REACH_NLRI and MP_UNREACH_NLRI
+    /// for any other AFI/SAFI are discarded.
+    pub afi_safis: AfiSafiMask,
     /// Whether this is an eBGP session (RFC 7606 error handling, attribute stripping)
     pub is_ebgp: bool,
     /// Whether Enhanced Route Refresh (RFC 7313) was negotiated
@@ -87,6 +90,7 @@ pub struct MessageFormat {
 pub const PRE_OPEN_FORMAT: MessageFormat = MessageFormat {
     use_4byte_asn: false,
     add_path: AfiSafiMask::NONE,
+    afi_safis: AfiSafiMask::ALL,
     is_ebgp: false,
     enhanced_rr: false,
     extended_next_hop: AfiSafiMask::NONE,

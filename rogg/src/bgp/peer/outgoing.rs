@@ -1003,6 +1003,7 @@ mod tests {
             send_format: MessageFormat {
                 use_4byte_asn: false,
                 add_path: AfiSafiMask::NONE,
+                afi_safis: AfiSafiMask::ALL,
                 is_ebgp: local_asn != peer_asn,
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,
@@ -2214,6 +2215,7 @@ mod tests {
             send_format: MessageFormat {
                 use_4byte_asn: false,
                 add_path: AfiSafiMask::NONE,
+                afi_safis: AfiSafiMask::ALL,
                 is_ebgp: false,
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,
@@ -2560,6 +2562,7 @@ mod tests {
             send_format: MessageFormat {
                 use_4byte_asn: false,
                 add_path: AfiSafiMask::NONE,
+                afi_safis: AfiSafiMask::ALL,
                 is_ebgp: false,
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,

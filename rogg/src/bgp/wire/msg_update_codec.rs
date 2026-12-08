@@ -887,6 +887,9 @@ pub(super) enum PathAttrResult {
     Parsed(PathAttribute),
     /// Malformed attribute with RFC 7606 error action.
     Malformed(PathAttrError),
+    /// MP_REACH_NLRI or MP_UNREACH_NLRI (type code) for an AFI/SAFI that
+    /// wasn't negotiated, discarded.
+    Unnegotiated(u8),
 }
 
 impl PathAttrResult {
@@ -897,6 +900,23 @@ impl PathAttrResult {
             other => panic!("expected Parsed, got {:?}", other),
         }
     }
+}
+
+/// The AFI/SAFI of an MP_REACH_NLRI or MP_UNREACH_NLRI attribute if it is
+/// known but not negotiated. Unknown codes are left to the attribute parser.
+fn unnegotiated_mp_afi_safi(
+    attr_type: &AttrType,
+    attr_data: &[u8],
+    format: MessageFormat,
+) -> Option<AfiSafi> {
+    if !matches!(attr_type, AttrType::MpReachNlri | AttrType::MpUnreachNlri) {
+        return None;
+    }
+    let mut reader = ByteReader::new(attr_data);
+    let afi = Afi::try_from(reader.u16().ok()?).ok()?;
+    let safi = Safi::try_from(reader.u8().ok()?).ok()?;
+    let afi_safi = AfiSafi::new(afi, safi);
+    (!format.afi_safis.contains(&afi_safi)).then_some(afi_safi)
 }
 
 /// Read an attribute header: flags, type code and length (1 or 2 bytes,
@@ -999,6 +1019,15 @@ pub(super) fn read_path_attribute(
                 return Ok((malformed_result, total_offset as u16));
             }
 
+            if let Some(afi_safi) = unnegotiated_mp_afi_safi(&attr_type, attr_data, format) {
+                warn!(type_code = attr_type_code, afi = ?afi_safi.afi, safi = ?afi_safi.safi,
+                      "discarding MP attribute for AFI/SAFI not negotiated per RFC 4760 Section 6");
+                return Ok((
+                    PathAttrResult::Unnegotiated(attr_type_code),
+                    total_offset as u16,
+                ));
+            }
+
             match parse_attr_value(&attr_type, attr_data, format) {
                 Some(value) => value,
                 None => {
@@ -1098,6 +1127,17 @@ pub(super) fn read_path_attributes(
                 treat_as_withdraw = true;
             }
             PathAttrResult::Malformed(PathAttrError::Discard) => {}
+            PathAttrResult::Unnegotiated(type_code) => {
+                // RFC 7606 Section 3(g): a duplicate MP attribute still resets
+                if !seen_type_codes.insert(type_code) {
+                    return Err(ParserError::BgpError {
+                        error: BgpError::UpdateMessageError(
+                            UpdateMessageError::MalformedAttributeList,
+                        ),
+                        data: Vec::new(),
+                    });
+                }
+            }
         }
     }
 

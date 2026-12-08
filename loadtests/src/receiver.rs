@@ -58,6 +58,7 @@ pub async fn run_receiver(
             MessageFormat {
                 use_4byte_asn: false,
                 add_path: AfiSafiMask::NONE,
+                afi_safis: AfiSafiMask::ALL,
                 is_ebgp: false,
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,

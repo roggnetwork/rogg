@@ -17,7 +17,7 @@
 mod utils;
 pub use utils::*;
 
-use rogg::bgp::grpc::proto::{BgpState, ListRoutesRequest, SessionConfig};
+use rogg::bgp::grpc::proto::{route, BgpState, ListRoutesRequest, SessionConfig};
 use rogg::bgp::wire::msg::MessageType;
 use rogg::bgp::wire::msg::BGP_MARKER;
 use rogg::bgp::wire::msg_notification::{BgpError, MessageHeaderError, UpdateMessageError};
@@ -2029,4 +2029,134 @@ async fn test_update_batch_validated_per_update() {
         "only the clean route should be installed",
     )
     .await;
+}
+
+/// MP attribute with the given type code, AFI, SAFI and the rest of the value.
+fn attr_mp(type_code: u8, afi: u16, safi: u8, rest: &[u8]) -> Vec<u8> {
+    let mut value = afi.to_be_bytes().to_vec();
+    value.push(safi);
+    value.extend_from_slice(rest);
+    build_attr_bytes(attr_flags::OPTIONAL, type_code, value.len() as u8, &value)
+}
+
+async fn route_prefixes(server: &TestServer) -> Vec<String> {
+    let routes = server
+        .client
+        .list_routes(ListRoutesRequest::default())
+        .await
+        .unwrap();
+    let mut prefixes: Vec<String> = routes
+        .into_iter()
+        .filter_map(|route| match route.key {
+            Some(route::Key::Prefix(prefix)) => Some(prefix),
+            _ => None,
+        })
+        .collect();
+    prefixes.sort();
+    prefixes
+}
+
+/// RFC 4760 Section 6: MP_REACH_NLRI / MP_UNREACH_NLRI for an AFI/SAFI that
+/// wasn't negotiated are discarded. They don't touch unicast routes, install
+/// routes or reset the session (IPv4 and IPv6 unicast negotiated, ADD-PATH).
+#[tokio::test]
+async fn test_update_unnegotiated_afi_safi_discarded() {
+    let (server, mut peer) = setup_addpath_fake_peer().await;
+    apply_import_accept_all(&server, &peer.address).await;
+    let v4_next_hop = Ipv4Addr::new(10, 0, 0, 1).octets();
+    let v6_next_hop = "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets();
+    let path_attrs = [attr_origin_igp(), attr_as_path_2byte(vec![65002])];
+    let mut v6_reach = vec![16];
+    v6_reach.extend_from_slice(&v6_next_hop);
+    v6_reach.push(0); // Reserved
+    let mut v4_reach = vec![4];
+    v4_reach.extend_from_slice(&v4_next_hop);
+    v4_reach.push(0); // Reserved
+
+    // 10.1.0.0/24 and 2001:db8:1::/48, path ID 1
+    let v4_prefix: &[u8] = &[0, 0, 0, 1, 24, 10, 1, 0];
+    let v6_prefix: &[u8] = &[0, 0, 0, 1, 48, 0x20, 0x01, 0x0d, 0xb8, 0, 1];
+    let mut v6_announce = v6_reach.clone();
+    v6_announce.extend_from_slice(v6_prefix);
+    let v6_announce = attr_mp(attr_type_code::MP_REACH_NLRI, 2, 1, &v6_announce);
+    let next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
+    let msg = build_raw_update(
+        &[],
+        &[&path_attrs[0], &path_attrs[1], &next_hop, &v6_announce],
+        v4_prefix,
+        None,
+    );
+    peer.send_raw(&msg).await;
+    let installed = vec!["10.1.0.0/24".to_string(), "2001:db8:1::/48".to_string()];
+    poll_until(
+        || async { route_prefixes(&server).await == installed },
+        "unicast routes not installed",
+    )
+    .await;
+
+    let v6_plain: &[u8] = &v6_prefix[4..];
+    let v4_plain: &[u8] = &v4_prefix[4..];
+    let mut v6_reach_plain = v6_reach.clone();
+    v6_reach_plain.extend_from_slice(&[48, 0x20, 0x01, 0x0d, 0xb8, 0, 5]);
+    let mut v4_reach_plain = v4_reach.clone();
+    v4_reach_plain.extend_from_slice(&[24, 10, 50, 0]);
+
+    let unreach = attr_type_code::MP_UNREACH_NLRI;
+    let reach = attr_type_code::MP_REACH_NLRI;
+    // (name, attribute)
+    let test_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("unreach ipv6 bgp-ls", attr_mp(unreach, 2, 71, v6_plain)),
+        ("unreach ipv6 bgp-ls-vpn", attr_mp(unreach, 2, 72, v6_plain)),
+        (
+            "unreach ipv6 bgp-ls path id",
+            attr_mp(unreach, 2, 71, v6_prefix),
+        ),
+        ("unreach ipv4 mpls-label", attr_mp(unreach, 1, 4, v4_plain)),
+        ("unreach ipv4 multicast", attr_mp(unreach, 1, 2, v4_plain)),
+        (
+            "reach ipv6 mpls-label",
+            attr_mp(reach, 2, 4, &v6_reach_plain),
+        ),
+        (
+            "reach ipv4 multicast",
+            attr_mp(reach, 1, 2, &v4_reach_plain),
+        ),
+    ];
+    for (name, mp_attr) in &test_cases {
+        let attrs: Vec<&[u8]> = match mp_attr[1] {
+            attr_type_code::MP_REACH_NLRI => vec![&path_attrs[0], &path_attrs[1], mp_attr],
+            _ => vec![mp_attr],
+        };
+        let msg = build_raw_update(&[], &attrs, &[], None);
+        peer.send_raw(&msg).await;
+        assert!(
+            verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await,
+            "{name}: session reset"
+        );
+    }
+
+    // UPDATEs are processed in order: once 10.9.0.0/24 is in, the ones above are too
+    let msg = build_raw_update(
+        &[],
+        &[&path_attrs[0], &path_attrs[1], &next_hop],
+        &[0, 0, 0, 1, 24, 10, 9, 0],
+        None,
+    );
+    peer.send_raw(&msg).await;
+    let expected = vec![
+        "10.1.0.0/24".to_string(),
+        "10.9.0.0/24".to_string(),
+        "2001:db8:1::/48".to_string(),
+    ];
+    poll_until(
+        || async {
+            route_prefixes(&server)
+                .await
+                .contains(&"10.9.0.0/24".to_string())
+        },
+        "10.9.0.0/24 not installed",
+    )
+    .await;
+    assert_eq!(route_prefixes(&server).await, expected);
+    assert!(verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await);
 }

@@ -196,6 +196,13 @@ impl PeerCapabilities {
         }
     }
 
+    /// Negotiated AFI/SAFIs as a mask.
+    fn afi_safi_mask(&self) -> AfiSafiMask {
+        self.afi_safis()
+            .iter()
+            .fold(AfiSafiMask::NONE, |mask, afi_safi| mask.with(afi_safi))
+    }
+
     /// MessageFormat for parsing incoming UPDATEs from this peer.
     /// Includes ADD-PATH for all AFI/SAFIs where receive is negotiated.
     pub fn receive_format(&self, session_type: Option<SessionType>) -> MessageFormat {
@@ -210,6 +217,7 @@ impl PeerCapabilities {
         MessageFormat {
             use_4byte_asn: self.supports_four_octet_asn(),
             add_path,
+            afi_safis: self.afi_safi_mask(),
             is_ebgp: session_type == Some(SessionType::Ebgp),
             enhanced_rr: self.enhanced_route_refresh,
             extended_next_hop: self.extended_next_hop_mask(),
@@ -230,6 +238,7 @@ impl PeerCapabilities {
         MessageFormat {
             use_4byte_asn: self.supports_four_octet_asn(),
             add_path,
+            afi_safis: self.afi_safi_mask(),
             is_ebgp: session_type == Some(SessionType::Ebgp),
             enhanced_rr: self.enhanced_route_refresh,
             extended_next_hop: self.extended_next_hop_mask(),

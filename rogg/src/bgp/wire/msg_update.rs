@@ -879,8 +879,9 @@ impl UpdateMessage {
             return None;
         }
 
-        // IPv4 Unicast EoR: completely empty UPDATE
-        if self.path_attributes.is_empty() {
+        // IPv4 Unicast EoR: completely empty UPDATE (RFC 4724 Section 2), not
+        // one whose attributes were all discarded
+        if self.path_attributes.is_empty() && self.total_path_attributes_len == 0 {
             return Some(AfiSafi::new(Afi::Ipv4, Safi::Unicast));
         }
 
@@ -2636,6 +2637,28 @@ mod tests {
             assert_eq!(msg.eor_afi_safi(), expected, "{}", desc);
             assert_eq!(msg.is_eor(), expected.is_some(), "{}", desc);
         }
+
+        // EoR for a family that wasn't negotiated: the MP_UNREACH_NLRI is
+        // discarded, which must not leave an IPv4 Unicast EoR
+        let ipv4_only = MessageFormat {
+            afi_safis: AfiSafiMask::NONE.with(&AfiSafi::new(Afi::Ipv4, Safi::Unicast)),
+            ..format
+        };
+        let body = vec![
+            0x00,
+            0x00, // Withdrawn routes length
+            0x00,
+            0x06, // Total path attribute length
+            PathAttrFlag::OPTIONAL,
+            attr_type_code::MP_UNREACH_NLRI,
+            0x03,
+            0x00,
+            0x02,
+            0x01, // IPv6 Unicast, no withdrawn routes
+        ];
+        let msg = UpdateMessage::from_bytes(body, ipv4_only).unwrap();
+        assert!(msg.path_attributes.is_empty());
+        assert_eq!(msg.eor_afi_safi(), None);
     }
 
     #[test]

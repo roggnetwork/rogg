@@ -2202,6 +2202,7 @@ impl FakePeer {
         MessageFormat {
             use_4byte_asn: self.supports_4byte_asn,
             add_path: self.add_path,
+            afi_safis: AfiSafiMask::ALL,
             is_ebgp: false,
             enhanced_rr: false,
             extended_next_hop: self.extended_next_hop,
