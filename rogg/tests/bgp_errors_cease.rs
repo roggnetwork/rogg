@@ -23,6 +23,8 @@ use rogg::bgp::grpc::proto::{
 };
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use std::net::Ipv4Addr;
+use tokio::io::AsyncReadExt;
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn test_max_prefix_limit() {
@@ -331,47 +333,84 @@ async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
     }
 }
 
+/// RemovePeer sends Cease/PeerDeconfigured and closes the connection. During
+/// DelayOpen (Connect/Active) Cease is only sent with SendNOTIFICATIONwithoutOPEN
+/// (RFC 4271 Section 8.2.2).
 #[tokio::test]
 async fn test_remove_peer_sends_cease_notification() {
-    let server = start_test_server(bgp_config(
-        65001,
-        "127.0.0.1:0",
-        Ipv4Addr::new(1, 1, 1, 1),
-        300,
-    ))
-    .await;
+    // (name, passive, delay_open, send_notif_without_open, expect_cease)
+    let test_cases = [
+        ("established", true, false, false, true),
+        ("connect_delay_open", false, true, false, false),
+        ("active_delay_open", true, true, false, false),
+        ("connect_delay_open_send_notif", false, true, true, true),
+        ("active_delay_open_send_notif", true, true, true, true),
+    ];
 
-    // Add passive peer so FakePeer connection is accepted
-    server
-        .client
-        .add_peer(
-            "127.0.0.1".to_string(),
-            Some(SessionConfig {
-                passive_mode: Some(true),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
-
-    let mut peer = FakePeer::connect(None, &server).await;
-    peer.handshake_open(65002, Ipv4Addr::new(2, 2, 2, 2), 300)
+    for (name, passive, delay_open, send_notif, expect_cease) in test_cases {
+        let server = start_test_server(bgp_config(
+            65001,
+            "127.0.0.1:0",
+            Ipv4Addr::new(1, 1, 1, 1),
+            300,
+        ))
         .await;
-    peer.handshake_keepalive().await;
 
-    poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
+        let mut session = SessionConfig {
+            passive_mode: Some(passive),
+            delay_open_time_secs: delay_open.then_some(60),
+            send_notification_without_open: Some(send_notif),
+            ..Default::default()
+        };
+        let mut peer = if passive {
+            server
+                .client
+                .add_peer("127.0.0.1".to_string(), Some(session))
+                .await
+                .unwrap();
+            FakePeer::connect(None, &server).await
+        } else {
+            let mut peer = FakePeer::new("127.0.0.2:0", 65002).await;
+            session.port = Some(peer.port() as u32);
+            server
+                .client
+                .add_peer("127.0.0.2".to_string(), Some(session))
+                .await
+                .unwrap();
+            peer.accept().await;
+            peer
+        };
 
-    server
-        .client
-        .remove_peer(peer.address.to_string())
-        .await
-        .expect("Failed to remove peer");
+        if !delay_open {
+            peer.handshake_open(65002, Ipv4Addr::new(2, 2, 2, 2), 300)
+                .await;
+            peer.handshake_keepalive().await;
+            poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
+        }
 
-    let notif = peer.read_notification().await;
-    assert_eq!(
-        notif.error(),
-        &BgpError::Cease(CeaseSubcode::PeerDeconfigured)
-    );
+        server
+            .client
+            .remove_peer(peer.address.to_string())
+            .await
+            .unwrap();
+
+        if expect_cease {
+            let notif = peer.read_notification().await;
+            assert_eq!(
+                notif.error(),
+                &BgpError::Cease(CeaseSubcode::PeerDeconfigured),
+                "{name}"
+            );
+        }
+
+        let mut buf = [0u8; 64];
+        let stream = peer.stream.as_mut().unwrap();
+        let read = timeout(Duration::from_secs(5), stream.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0))),
+            "{name}: connection not closed: {read:?}"
+        );
+    }
 }
 
 #[tokio::test]

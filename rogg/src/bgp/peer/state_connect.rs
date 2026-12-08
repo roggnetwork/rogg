@@ -103,7 +103,10 @@ impl Peer {
                             // is cancelled when its future drops.
                             self.on_conn_accepted(tcp_tx, tcp_rx).await;
                         }
-                        Some(PeerOp::Shutdown(_)) | None => return true,
+                        Some(PeerOp::Shutdown(subcode)) => {
+                            return self.shutdown_before_open(subcode).await;
+                        }
+                        None => return true,
                         _ => {}
                     }
                 }
@@ -148,7 +151,10 @@ impl Peer {
                     Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx }) => {
                         self.on_conn_accepted(tcp_tx, tcp_rx).await;
                     }
-                    Some(PeerOp::Shutdown(_)) | None => return true,
+                    Some(PeerOp::Shutdown(subcode)) => {
+                        return self.shutdown_before_open(subcode).await;
+                    }
+                    None => return true,
                     _ => {}
                 }
             }

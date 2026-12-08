@@ -14,7 +14,7 @@
 
 use super::fsm::{BgpState, FsmEvent};
 use super::{Peer, PeerError, PeerOp};
-use crate::bgp::log::{debug, error};
+use crate::bgp::log::{debug, error, info};
 use crate::bgp::metrics;
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
@@ -49,7 +49,10 @@ impl Peer {
                         Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx }) => {
                             self.on_conn_accepted(tcp_tx, tcp_rx).await;
                         }
-                        Some(PeerOp::Shutdown(_)) | None => return true,
+                        Some(PeerOp::Shutdown(subcode)) => {
+                            return self.shutdown_before_open(subcode).await;
+                        }
+                        None => return true,
                         _ => {}
                     }
                 }
@@ -90,12 +93,28 @@ impl Peer {
                     Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx }) => {
                         self.on_conn_accepted(tcp_tx, tcp_rx).await;
                     }
-                    Some(PeerOp::Shutdown(_)) | None => return true,
+                    Some(PeerOp::Shutdown(subcode)) => {
+                        return self.shutdown_before_open(subcode).await;
+                    }
+                    None => return true,
                     _ => {}
                 }
             }
         }
         false
+    }
+
+    /// Handle PeerOp::Shutdown before an OPEN was exchanged. Returns true.
+    pub(super) async fn shutdown_before_open(&mut self, subcode: CeaseSubcode) -> bool {
+        info!(peer_ip = %self.addr, "shutdown requested");
+        if self.conn.is_some()
+            && self.fsm.timers.delay_open_timer_running()
+            && self.config.send_notification_without_open
+        {
+            let notif = NotificationMessage::new(BgpError::Cease(subcode), Vec::new());
+            let _ = self.send_notification(notif).await;
+        }
+        true
     }
 
     /// Handle Active state transitions.
