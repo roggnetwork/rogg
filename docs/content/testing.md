@@ -203,7 +203,8 @@ warm.
 
 Checks are named, e.g. `[rib-order]` in the panic message.
 `FUZZ_KNOWN=rib-order,foreign-safi` switches checks off while their bug is
-open, so fuzzing goes on past them. Shared code (input formats, the
+open, so fuzzing goes on past them; `FUZZ_KNOWN=all` switches them all off,
+e.g. for `cargo fuzz coverage`. Shared code (input formats, the
 independent UPDATE decoder) is in `fuzz/src/lib.rs`.
 
 Run a target with nightly and cargo-fuzz:
