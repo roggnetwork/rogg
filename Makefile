@@ -1,4 +1,4 @@
-.PHONY: all build clean run test fmt setup loadtest lint build-docker systest systest-ggsh systest-linux docs docs-build docs-deploy
+.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux docs docs-build docs-deploy
 
 all: setup
 	cargo build --release
@@ -26,14 +26,27 @@ run: setup
 
 lint: setup
 	cargo clippy --all-targets --all-features -- -D warnings
+	cp Cargo.lock fuzz/Cargo.lock
+	cargo clippy --manifest-path fuzz/Cargo.toml --target-dir target --all-targets -- -D warnings
 
 test: lint
 	command -v cargo-nextest >/dev/null || cargo install cargo-nextest --locked
 	cargo build --bin rogg-bgpd --bin ggsh
 	cargo nextest run --workspace --exclude loadtests --no-fail-fast
+	cargo test --manifest-path fuzz/Cargo.toml --target-dir target --lib
 
 fmt:
 	cargo fmt
+	cargo fmt --manifest-path fuzz/Cargo.toml
+
+# Fuzz one target (needs nightly and cargo-fuzz): make fuzz target=bgp_message
+fuzz:
+ifndef target
+	$(error target is required. Usage: make fuzz target=bgp_message)
+endif
+	cp Cargo.lock fuzz/Cargo.lock
+	cargo +nightly fuzz run --fuzz-dir fuzz -O --debug-assertions $(target) -- \
+		$$(f=fuzz/dict/$(target).dict; [ -f $$f ] || f=fuzz/dict/bgp.dict; case $(target) in bgp_*|session|conf_parse) echo -dict=$$f;; esac)
 
 loadtest: setup
 	@echo "Building rogg-bgpd and running load tests..."

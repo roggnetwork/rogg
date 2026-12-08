@@ -1,0 +1,70 @@
+# Fuzz targets for rogg (cargo-fuzz). See docs/content/testing.md, "Fuzzing".
+# Own workspace: needs nightly to run, so it stays out of the main build.
+[package]
+name = "rogg-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+name = "rogg_fuzz"
+path = "src/lib.rs"
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+bgpkit-parser = { version = "0.25", default-features = false, features = ["parser"] }
+bytes = "1"
+libfuzzer-sys = "0.4"
+rogg = { path = "../rogg" }
+tokio = { version = "1", features = ["full"] }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "bgp_message"
+path = "fuzz_targets/bgp_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bgp_diff"
+path = "fuzz_targets/bgp_diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rib"
+path = "fuzz_targets/rib.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rtr_message"
+path = "fuzz_targets/rtr_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "conf_parse"
+path = "fuzz_targets/conf_parse.rs"
+test = false
+doc = false
+bench = false

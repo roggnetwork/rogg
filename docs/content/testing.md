@@ -183,3 +183,35 @@ reading `rogg.conf` back.
 The binaries come from `ROGG_BGPD_BIN` / `GGSH_BIN`, or from
 `{debug,release}` in the test's own target dir (`CARGO_TARGET_DIR` works). Rebuild them before you run these tests
 (`cargo build --bin rogg-bgpd --bin ggsh`), or you test stale binaries.
+
+## Fuzzing
+
+`fuzz/` holds cargo-fuzz targets, built against this checkout. Change them
+with the code they call: `make lint` and `make test` build and lint them
+(on the pinned toolchain, sharing `target/`, without running them), so a
+change that breaks a target fails CI. They add seconds once `target/` is
+warm.
+
+| Target | Input | Checks |
+|---|---|---|
+| `bgp_message` | format flags, message type, body | no panic; serialize -> parse -> serialize is stable; an UPDATE keeps its routes and attributes; unicast NLRI match an independent decoder; other SAFIs never become unicast routes; no message grows past 4096 bytes |
+| `bgp_diff` | same as `bgp_message`, UPDATEs | rogg against bgpkit-parser: no session reset over an UPDATE both decoders read cleanly; same unicast routes and attributes |
+| `rib` | `arbitrary` ops: peer updates, peer down | Loc-RIB against a model: paths, best path, path IDs, counts, `RouteDelta`; best path independent of arrival order; `best_path_cmp` is a total order |
+| `session` | OPEN capability flags, then messages | an in-process server and a raw TCP peer: no task panics; a second peer is never reset and only gets valid UPDATEs (own AS first, no iBGP-only attributes, Partial bit on forwarded unknown attributes); no routes outlive the session |
+| `rtr_message` | an RTR PDU | no panic; serialize -> parse round trip |
+| `conf_parse` | rogg.conf text | no panic; print -> parse round trip; the printed config builds when the original does |
+
+Checks are named, e.g. `[rib-order]` in the panic message.
+`FUZZ_KNOWN=rib-order,foreign-safi` switches checks off while their bug is
+open, so fuzzing goes on past them. Shared code (input formats, the
+independent UPDATE decoder) is in `fuzz/src/lib.rs`.
+
+Run a target with nightly and cargo-fuzz:
+
+```bash
+make fuzz target=bgp_message      # cargo +nightly fuzz run, with its dictionary
+cargo +nightly fuzz run --fuzz-dir fuzz rib fuzz/artifacts/rib/crash-...   # reproduce a crash
+```
+
+When you add code that parses peer input or changes RIB or session
+behavior, extend a target or add one, with a check for what must hold.
