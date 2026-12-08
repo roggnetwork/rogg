@@ -2024,9 +2024,15 @@ pub async fn verify_server_info(
 /// Server address to connect to and local address to bind. The local address
 /// defaults to the unspecified address of the server's family.
 fn fake_peer_addrs(local_ip: Option<&str>, peer: &TestServer) -> (SocketAddr, SocketAddr) {
-    let peer_addr = SocketAddr::new(peer.address, peer.bgp_port);
+    let local_ip: Option<IpAddr> = local_ip.map(|ip| ip.parse().unwrap());
+    // An IPv4 socket can't dial a v4-mapped server address, so use plain IPv4.
+    let peer_ip = match local_ip {
+        Some(IpAddr::V4(_)) => peer.address.to_canonical(),
+        _ => peer.address,
+    };
+    let peer_addr = SocketAddr::new(peer_ip, peer.bgp_port);
     let local_ip = match local_ip {
-        Some(ip) => ip.parse().unwrap(),
+        Some(ip) => ip,
         None if peer_addr.is_ipv6() => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     };
