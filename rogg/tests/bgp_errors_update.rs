@@ -977,22 +977,31 @@ async fn test_update_duplicate_mp_attributes() {
         mp_unreach_value,
     );
 
-    let test_cases: Vec<(&str, Vec<u8>)> = vec![
-        ("duplicate_mp_reach", mp_reach),
-        ("duplicate_mp_unreach", mp_unreach),
+    // IPv4 Multicast isn't negotiated, so it's discarded but still counted
+    let mp_unreach_multicast = attr_mp(attr_type_code::MP_UNREACH_NLRI, 1, 2, &[]);
+
+    // (name, first, second)
+    let test_cases: Vec<(&str, &[u8], &[u8])> = vec![
+        ("duplicate_mp_reach", &mp_reach, &mp_reach),
+        ("duplicate_mp_unreach", &mp_unreach, &mp_unreach),
+        (
+            "duplicate_mp_unreach_unnegotiated",
+            &mp_unreach_multicast,
+            &mp_unreach_multicast,
+        ),
+        (
+            "unnegotiated_then_negotiated",
+            &mp_unreach_multicast,
+            &mp_unreach,
+        ),
     ];
 
-    for (name, mp_attr) in test_cases {
+    for (name, first, second) in test_cases {
         let (_server, mut peer) = setup_server_and_fake_peer().await;
 
         let msg = build_raw_update(
             &[],
-            &[
-                &attr_origin_igp(),
-                &attr_as_path_empty(),
-                &mp_attr,
-                &mp_attr,
-            ],
+            &[&attr_origin_igp(), &attr_as_path_empty(), first, second],
             &[],
             None,
         );
@@ -2103,29 +2112,22 @@ async fn test_update_unnegotiated_afi_safi_discarded() {
 
     let unreach = attr_type_code::MP_UNREACH_NLRI;
     let reach = attr_type_code::MP_REACH_NLRI;
-    // (name, attribute)
-    let test_cases: Vec<(&str, Vec<u8>)> = vec![
-        ("unreach ipv6 bgp-ls", attr_mp(unreach, 2, 71, v6_plain)),
-        ("unreach ipv6 bgp-ls-vpn", attr_mp(unreach, 2, 72, v6_plain)),
-        (
-            "unreach ipv6 bgp-ls path id",
-            attr_mp(unreach, 2, 71, v6_prefix),
-        ),
-        ("unreach ipv4 mpls-label", attr_mp(unreach, 1, 4, v4_plain)),
-        ("unreach ipv4 multicast", attr_mp(unreach, 1, 2, v4_plain)),
-        (
-            "reach ipv6 mpls-label",
-            attr_mp(reach, 2, 4, &v6_reach_plain),
-        ),
-        (
-            "reach ipv4 multicast",
-            attr_mp(reach, 1, 2, &v4_reach_plain),
-        ),
+    // (name, type code, AFI, SAFI, rest of the value)
+    let test_cases: Vec<(&str, u8, u16, u8, &[u8])> = vec![
+        ("unreach ipv6 bgp-ls", unreach, 2, 71, v6_plain),
+        ("unreach ipv6 bgp-ls-vpn", unreach, 2, 72, v6_plain),
+        ("unreach ipv6 bgp-ls path id", unreach, 2, 71, v6_prefix),
+        ("unreach ipv4 mpls-label", unreach, 1, 4, v4_plain),
+        ("unreach ipv4 multicast", unreach, 1, 2, v4_plain),
+        ("reach ipv6 mpls-label", reach, 2, 4, &v6_reach_plain),
+        ("reach ipv4 multicast", reach, 1, 2, &v4_reach_plain),
     ];
-    for (name, mp_attr) in &test_cases {
-        let attrs: Vec<&[u8]> = match mp_attr[1] {
-            attr_type_code::MP_REACH_NLRI => vec![&path_attrs[0], &path_attrs[1], mp_attr],
-            _ => vec![mp_attr],
+    for (name, type_code, afi, safi, rest) in test_cases {
+        let mp_attr = attr_mp(type_code, afi, safi, rest);
+        let attrs: Vec<&[u8]> = if type_code == reach {
+            vec![&path_attrs[0], &path_attrs[1], &mp_attr]
+        } else {
+            vec![&mp_attr]
         };
         let msg = build_raw_update(&[], &attrs, &[], None);
         peer.send_raw(&msg).await;

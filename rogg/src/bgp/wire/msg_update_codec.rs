@@ -887,8 +887,8 @@ pub(super) enum PathAttrResult {
     Parsed(PathAttribute),
     /// Malformed attribute with RFC 7606 error action.
     Malformed(PathAttrError),
-    /// MP_REACH_NLRI or MP_UNREACH_NLRI (type code) for an AFI/SAFI that
-    /// wasn't negotiated, discarded.
+    /// MP_REACH_NLRI or MP_UNREACH_NLRI for an AFI/SAFI that wasn't
+    /// negotiated, discarded. Holds the type code.
     Unnegotiated(u8),
 }
 
@@ -1075,6 +1075,25 @@ pub(super) fn read_path_attribute(
     Ok((PathAttrResult::Parsed(attribute), total_offset as u16))
 }
 
+/// Record an attribute's type code. Returns false for a duplicate, which is
+/// discarded (RFC 7606 Section 3(g)), and Err for a duplicate MP attribute.
+fn first_of_type(seen_type_codes: &mut HashSet<u8>, type_code: u8) -> Result<bool, ParserError> {
+    if seen_type_codes.insert(type_code) {
+        return Ok(true);
+    }
+    if matches!(
+        type_code,
+        attr_type_code::MP_REACH_NLRI | attr_type_code::MP_UNREACH_NLRI
+    ) {
+        return Err(ParserError::BgpError {
+            error: BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList),
+            data: Vec::new(),
+        });
+    }
+    warn!(type_code, "discarded duplicate attribute per RFC 7606");
+    Ok(false)
+}
+
 /// Parse all path attributes from the byte stream.
 ///
 /// Returns `(attributes, treat_as_withdraw)`. The flag is set if any
@@ -1099,44 +1118,16 @@ pub(super) fn read_path_attributes(
 
         match result {
             PathAttrResult::Parsed(attribute) => {
-                let type_code = attribute.type_code();
-                let is_mp = matches!(
-                    type_code,
-                    attr_type_code::MP_REACH_NLRI | attr_type_code::MP_UNREACH_NLRI
-                );
-                if !seen_type_codes.insert(type_code) {
-                    if is_mp {
-                        // Duplicate MP attribute -> SessionReset
-                        return Err(ParserError::BgpError {
-                            error: BgpError::UpdateMessageError(
-                                UpdateMessageError::MalformedAttributeList,
-                            ),
-                            data: Vec::new(),
-                        });
-                    }
-                    // RFC 7606: duplicate non-MP attribute -> discard (keep first)
-                    warn!(
-                        type_code = type_code,
-                        "discarded duplicate attribute per RFC 7606"
-                    );
-                    continue;
+                if first_of_type(&mut seen_type_codes, attribute.type_code())? {
+                    path_attributes.push(attribute);
                 }
-                path_attributes.push(attribute);
             }
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw) => {
                 treat_as_withdraw = true;
             }
             PathAttrResult::Malformed(PathAttrError::Discard) => {}
             PathAttrResult::Unnegotiated(type_code) => {
-                // RFC 7606 Section 3(g): a duplicate MP attribute still resets
-                if !seen_type_codes.insert(type_code) {
-                    return Err(ParserError::BgpError {
-                        error: BgpError::UpdateMessageError(
-                            UpdateMessageError::MalformedAttributeList,
-                        ),
-                        data: Vec::new(),
-                    });
-                }
+                first_of_type(&mut seen_type_codes, type_code)?;
             }
         }
     }
