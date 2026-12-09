@@ -102,6 +102,25 @@ impl Peer {
         Ok(())
     }
 
+    /// Send the queue if MRAI allows. Returns false if the session went down.
+    async fn send_queue_if_mrai_open(&mut self) -> bool {
+        let mrai_open = self
+            .last_update_sent
+            .is_none_or(|sent| sent.elapsed() >= self.mrai_interval);
+        if !mrai_open || self.send_queue.is_empty() {
+            return true;
+        }
+        if let Err(e) = self.flush_send_queue().await {
+            error!(peer_ip = %self.addr, error = %e, "failed to send queued messages");
+            self.disconnect(
+                true,
+                PeerDownReason::LocalNoNotification(FsmEvent::BgpUpdateReceived),
+            );
+            return false;
+        }
+        true
+    }
+
     /// Handle Established state with MRAI rate limiting (RFC 4271 9.2.1.1)
     /// Returns true if shutdown requested.
     pub(super) async fn handle_established(&mut self) -> bool {
@@ -194,6 +213,9 @@ impl Peer {
                     match msg {
                         PeerOp::SendUpdate(update_bytes) => {
                             self.send_queue.push(QueuedMessage::Update(update_bytes));
+                            if !self.send_queue_if_mrai_open().await {
+                                return false;
+                            }
                         }
                         PeerOp::GetStatistics(response) => {
                             let _ = response.send(self.statistics.clone());
@@ -236,6 +258,9 @@ impl Peer {
                             info!(peer_ip = %peer_ip, ?afi, ?safi, ?subtype, "queued ROUTE_REFRESH");
                             self.send_queue
                                 .push(QueuedMessage::RouteRefresh(refresh_msg.serialize()));
+                            if !self.send_queue_if_mrai_open().await {
+                                return false;
+                            }
                         }
                         PeerOp::HardReset => {
                             info!(peer_ip = %peer_ip, "hard reset requested");
@@ -318,6 +343,9 @@ impl Peer {
                                     }
                                 }
                             }
+                            if !self.send_queue_if_mrai_open().await {
+                                return false;
+                            }
                         }
                         PeerOp::ManualStart
                         | PeerOp::ManualStartPassive
@@ -358,9 +386,7 @@ impl Peer {
 
                 // MRAI timer - send the queue
                 _ = sleep_future, if next_send_time.is_some() => {
-                    if let Err(e) = self.flush_send_queue().await {
-                        error!(peer_ip = %peer_ip, error = %e, "failed to send queued messages");
-                        self.disconnect(true, PeerDownReason::LocalNoNotification(FsmEvent::BgpUpdateReceived));
+                    if !self.send_queue_if_mrai_open().await {
                         return false;
                     }
                 }
@@ -384,6 +410,8 @@ mod tests {
     use crate::bgp::wire::msg_notification::{
         CeaseSubcode, MessageHeaderError, OpenMessageError, UpdateMessageError,
     };
+    use tokio::sync::mpsc;
+    use tokio::time::timeout;
 
     #[tokio::test]
     async fn test_established_ignores_start_events() {
@@ -916,6 +944,41 @@ mod tests {
                 peer.statistics.notification_sent, 1,
                 "NOTIFICATION should be sent"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_established_mrai_send() {
+        // RFC 4271 Section 9.2.1.1: an UPDATE goes out at once when MRAI allows,
+        // even if more are already waiting in the channel.
+        let mrai = Duration::from_secs(30);
+        // (name, mrai, last_update_sent, expected sent, expected queued)
+        let tests = [
+            ("MRAI 0 sends all", Duration::ZERO, None, 2, 0),
+            ("MRAI window open sends first", mrai, None, 1, 1),
+            (
+                "MRAI window closed queues all",
+                mrai,
+                Some(Instant::now()),
+                0,
+                2,
+            ),
+        ];
+
+        for (name, mrai_interval, last_update_sent, sent, queued) in tests {
+            let mut peer = create_test_peer_with_state(BgpState::Established).await;
+            peer.mrai_interval = mrai_interval;
+            peer.last_update_sent = last_update_sent;
+            let (peer_tx, peer_rx) = mpsc::unbounded_channel();
+            peer.peer_rx = peer_rx;
+            for _ in 0..2 {
+                peer_tx.send(PeerOp::SendUpdate(vec![0; 19])).unwrap();
+            }
+
+            let _ = timeout(Duration::from_millis(500), peer.handle_established()).await;
+
+            assert_eq!(peer.statistics.update_sent, sent, "{name}: sent");
+            assert_eq!(peer.send_queue.len(), queued, "{name}: queued");
         }
     }
 }

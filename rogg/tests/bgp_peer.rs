@@ -915,7 +915,7 @@ async fn test_mrai_rate_limiting() {
     }
 }
 
-/// UPDATEs queued by MRAI must not outlive the session (RFC 4271 Section 9.2.1.1)
+/// UPDATEs queued by MRAI must not outlive the session (RFC 4271 Section 8.2.2)
 #[tokio::test]
 async fn test_mrai_queue_cleared_on_session_reset() {
     let mrai_secs = 5;

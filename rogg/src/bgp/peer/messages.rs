@@ -713,7 +713,7 @@ impl Peer {
         Ok(())
     }
 
-    /// Send the queue in order. Only the MRAI timer calls this.
+    /// Send the queue in order.
     pub(super) async fn flush_send_queue(&mut self) -> Result<(), io::Error> {
         let mut sent_update = false;
         for msg in mem::take(&mut self.send_queue) {
