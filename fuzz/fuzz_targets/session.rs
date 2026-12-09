@@ -91,6 +91,7 @@ const OBSERVER: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
 const OBSERVER_FORMAT: MessageFormat = MessageFormat {
     use_4byte_asn: true,
     add_path: AfiSafiMask::NONE,
+    afi_safis: AfiSafiMask::ALL,
     is_ebgp: true,
     enhanced_rr: false,
     extended_next_hop: AfiSafiMask::NONE,

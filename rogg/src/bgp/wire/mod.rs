@@ -56,6 +56,7 @@ pub(crate) fn nlri_v4(a: u8, b: u8, c: u8, d: u8, len: u8, path_id: Option<u32>)
 pub(crate) const DEFAULT_FORMAT: msg::MessageFormat = msg::MessageFormat {
     use_4byte_asn: true,
     add_path: msg::AfiSafiMask::NONE,
+    afi_safis: msg::AfiSafiMask::ALL,
     is_ebgp: false,
     enhanced_rr: false,
     extended_next_hop: msg::AfiSafiMask::NONE,
@@ -65,6 +66,7 @@ pub(crate) const DEFAULT_FORMAT: msg::MessageFormat = msg::MessageFormat {
 pub(crate) const ADDPATH_FORMAT: msg::MessageFormat = msg::MessageFormat {
     use_4byte_asn: true,
     add_path: msg::AfiSafiMask::ALL,
+    afi_safis: msg::AfiSafiMask::ALL,
     is_ebgp: false,
     enhanced_rr: false,
     extended_next_hop: msg::AfiSafiMask::NONE,

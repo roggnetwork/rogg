@@ -887,6 +887,9 @@ pub(super) enum PathAttrResult {
     Parsed(PathAttribute),
     /// Malformed attribute with RFC 7606 error action.
     Malformed(PathAttrError),
+    /// MP_REACH_NLRI or MP_UNREACH_NLRI for an AFI/SAFI that wasn't
+    /// negotiated, discarded. Holds the type code.
+    Unnegotiated(u8),
 }
 
 impl PathAttrResult {
@@ -897,6 +900,23 @@ impl PathAttrResult {
             other => panic!("expected Parsed, got {:?}", other),
         }
     }
+}
+
+/// The AFI/SAFI of an MP_REACH_NLRI or MP_UNREACH_NLRI attribute if it is
+/// known but not negotiated. Unknown codes are left to the attribute parser.
+fn unnegotiated_mp_afi_safi(
+    attr_type: &AttrType,
+    attr_data: &[u8],
+    format: MessageFormat,
+) -> Option<AfiSafi> {
+    if !matches!(attr_type, AttrType::MpReachNlri | AttrType::MpUnreachNlri) {
+        return None;
+    }
+    let mut reader = ByteReader::new(attr_data);
+    let afi = Afi::try_from(reader.u16().ok()?).ok()?;
+    let safi = Safi::try_from(reader.u8().ok()?).ok()?;
+    let afi_safi = AfiSafi::new(afi, safi);
+    (!format.afi_safis.contains(&afi_safi)).then_some(afi_safi)
 }
 
 /// Read an attribute header: flags, type code and length (1 or 2 bytes,
@@ -999,6 +1019,15 @@ pub(super) fn read_path_attribute(
                 return Ok((malformed_result, total_offset as u16));
             }
 
+            if let Some(afi_safi) = unnegotiated_mp_afi_safi(&attr_type, attr_data, format) {
+                warn!(type_code = attr_type_code, afi = ?afi_safi.afi, safi = ?afi_safi.safi,
+                      "discarding MP attribute for AFI/SAFI not negotiated per RFC 4760 Section 6");
+                return Ok((
+                    PathAttrResult::Unnegotiated(attr_type_code),
+                    total_offset as u16,
+                ));
+            }
+
             match parse_attr_value(&attr_type, attr_data, format) {
                 Some(value) => value,
                 None => {
@@ -1046,6 +1075,25 @@ pub(super) fn read_path_attribute(
     Ok((PathAttrResult::Parsed(attribute), total_offset as u16))
 }
 
+/// Record an attribute's type code. Returns false for a duplicate, which is
+/// discarded (RFC 7606 Section 3(g)), and Err for a duplicate MP attribute.
+fn first_of_type(seen_type_codes: &mut HashSet<u8>, type_code: u8) -> Result<bool, ParserError> {
+    if seen_type_codes.insert(type_code) {
+        return Ok(true);
+    }
+    if matches!(
+        type_code,
+        attr_type_code::MP_REACH_NLRI | attr_type_code::MP_UNREACH_NLRI
+    ) {
+        return Err(ParserError::BgpError {
+            error: BgpError::UpdateMessageError(UpdateMessageError::MalformedAttributeList),
+            data: Vec::new(),
+        });
+    }
+    warn!(type_code, "discarded duplicate attribute per RFC 7606");
+    Ok(false)
+}
+
 /// Parse all path attributes from the byte stream.
 ///
 /// Returns `(attributes, treat_as_withdraw)`. The flag is set if any
@@ -1070,34 +1118,17 @@ pub(super) fn read_path_attributes(
 
         match result {
             PathAttrResult::Parsed(attribute) => {
-                let type_code = attribute.type_code();
-                let is_mp = matches!(
-                    type_code,
-                    attr_type_code::MP_REACH_NLRI | attr_type_code::MP_UNREACH_NLRI
-                );
-                if !seen_type_codes.insert(type_code) {
-                    if is_mp {
-                        // Duplicate MP attribute -> SessionReset
-                        return Err(ParserError::BgpError {
-                            error: BgpError::UpdateMessageError(
-                                UpdateMessageError::MalformedAttributeList,
-                            ),
-                            data: Vec::new(),
-                        });
-                    }
-                    // RFC 7606: duplicate non-MP attribute -> discard (keep first)
-                    warn!(
-                        type_code = type_code,
-                        "discarded duplicate attribute per RFC 7606"
-                    );
-                    continue;
+                if first_of_type(&mut seen_type_codes, attribute.type_code())? {
+                    path_attributes.push(attribute);
                 }
-                path_attributes.push(attribute);
             }
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw) => {
                 treat_as_withdraw = true;
             }
             PathAttrResult::Malformed(PathAttrError::Discard) => {}
+            PathAttrResult::Unnegotiated(type_code) => {
+                first_of_type(&mut seen_type_codes, type_code)?;
+            }
         }
     }
 

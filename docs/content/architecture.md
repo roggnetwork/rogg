@@ -201,6 +201,10 @@ Malformed attributes don't reset the session. Each error is classified as
 LOCAL_PREF from an eBGP peer is ignored. A malformed LOCAL_PREF is
 treat-as-withdraw.
 
+MP_REACH_NLRI and MP_UNREACH_NLRI for an AFI/SAFI that wasn't negotiated
+(`MessageFormat.afi_safis`) are discarded before their NLRI is parsed.
+Unknown AFI or SAFI codes still reset the session.
+
 ## BMP (RFC 7854)
 
 rogg-bgpd is a BMP client: it connects to external collectors (default port

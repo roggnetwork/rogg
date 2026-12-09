@@ -29,7 +29,7 @@ use rogg::bgp::peer::BgpState as FsmState;
 use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use rogg::bgp::{Error as ApiError, Rib};
-use rogg::conf::bgp::{BgpConfig, PeerConfig as ConfPeerConfig};
+use rogg::conf::bgp::{Afi, AfiSafiConfig, BgpConfig, PeerConfig as ConfPeerConfig, Safi};
 use rogg::conf::language_bgp::OriginateRoute;
 use rogg::telemetry::CaptureSink;
 use std::net::{IpAddr, Ipv4Addr};
@@ -186,6 +186,15 @@ async fn test_bgp_handle() {
         (
             bgp.add_peer(ConfPeerConfig::default()).await.unwrap_err(),
             ApiError::InvalidArgument("invalid peer address \"\"".into()),
+        ),
+        (
+            bgp.add_peer(ConfPeerConfig {
+                afi_safis: vec![AfiSafiConfig::new(Afi::Ipv4, Safi::Multicast)],
+                ..ConfPeerConfig::new(unknown, 65003)
+            })
+            .await
+            .unwrap_err(),
+            ApiError::InvalidArgument("unsupported family: ipv4 multicast".into()),
         ),
         (
             bgp.peer(unknown).await.unwrap_err(),

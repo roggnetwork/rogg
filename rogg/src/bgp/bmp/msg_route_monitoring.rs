@@ -100,6 +100,7 @@ mod tests {
             MessageFormat {
                 use_4byte_asn: true,
                 add_path: AfiSafiMask::NONE,
+                afi_safis: AfiSafiMask::ALL,
                 is_ebgp: false,
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,
