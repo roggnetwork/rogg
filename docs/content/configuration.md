@@ -117,7 +117,7 @@ A peer cannot be both `rr-client` and `rs-client`. `rs-client` is also incompati
 
 ### Family Block
 
-`family <afi> <safi> { ... }` enables an address family on a peer and attaches per-family directives. AFIs: `ipv4`, `ipv6`, `ls`. SAFIs: `unicast`, `multicast`.
+`family <afi> <safi> { ... }` enables an address family on a peer and attaches per-family directives. Supported families: `ipv4 unicast`, `ipv6 unicast`, `ls link-state`, `ls link-state-vpn`. Other families are rejected.
 
 | Directive | Description |
 |---|---|
@@ -129,7 +129,7 @@ A peer cannot be both `rr-client` and `rs-client`. `rs-client` is also incompati
 | `add-path-send all` | Advertise all available paths (RFC 7911). |
 | `add-path-send disabled` | Send only the best path (default). |
 
-For BGP-LS, enable `family ls unicast` on the peer.
+For BGP-LS, enable `family ls link-state` on the peer.
 
 ## Originate
 
@@ -181,7 +181,7 @@ bmp-server 127.0.0.1:11019 {
 
 ## BGP-LS
 
-RFC 9552 BGP Link-State carries IGP topology information over BGP. Enable AF on each peer with `family ls unicast` and configure the global block:
+RFC 9552 BGP Link-State carries IGP topology information over BGP. Enable AF on each peer with `family ls link-state` and configure the global block:
 
 ```
 bgp-ls {

@@ -21,7 +21,7 @@ use crate::bgp::rib::rib_loc::RouteDelta;
 use crate::bgp::rib::{split_withdrawals, RouteKey, RoutePath, Withdrawal};
 use crate::bgp::wire::msg_update::UpdateMessage;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use crate::conf::bgp::PeerConfig;
+use crate::conf::bgp::{is_supported_family, PeerConfig};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -111,13 +111,7 @@ impl BgpServer {
             return;
         };
 
-        if !matches!(
-            (afi, safi),
-            (Afi::Ipv4, Safi::Unicast)
-                | (Afi::Ipv6, Safi::Unicast)
-                | (Afi::LinkState, Safi::LinkState)
-                | (Afi::LinkState, Safi::LinkStateVpn)
-        ) {
+        if !is_supported_family(afi, safi) {
             warn!(?afi, ?safi, "unsupported AFI/SAFI");
             return;
         }

@@ -22,7 +22,8 @@ use rogg::bgp::wire::msg::MessageType;
 use rogg::bgp::wire::msg::BGP_MARKER;
 use rogg::bgp::wire::msg_notification::{BgpError, MessageHeaderError, UpdateMessageError};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code, Origin};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use rogg::conf::bgp::{Afi, Safi};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// RFC 7606: missing well-known mandatory attribute -> treat-as-withdraw (session stays up)
 #[tokio::test]
@@ -950,50 +951,22 @@ async fn test_update_multiple_errors_strongest_wins() {
 /// RFC 7606 Section 3(g): duplicate MP attributes -> session reset
 #[tokio::test]
 async fn test_update_duplicate_mp_attributes() {
-    let mp_reach_value: &[u8] = &[
-        0x00, 0x01, // AFI = IPv4
-        0x01, // SAFI = Unicast
-        0x04, // Next hop length = 4
-        0x0a, 0x00, 0x00, 0x01, // Next hop = 10.0.0.1
-        0x00, // Reserved
-        0x18, 0x0a, 0x0b, 0x0c, // NLRI: 10.11.12.0/24
-    ];
-    let mp_reach = build_attr_bytes(
-        attr_flags::OPTIONAL,
-        attr_type_code::MP_REACH_NLRI,
-        mp_reach_value.len() as u8,
-        mp_reach_value,
-    );
-
-    let mp_unreach_value: &[u8] = &[
-        0x00, 0x01, // AFI = IPv4
-        0x01, // SAFI = Unicast
-        0x18, 0x0a, 0x0b, 0x0c, // Withdrawn: 10.11.12.0/24
-    ];
-    let mp_unreach = build_attr_bytes(
-        attr_flags::OPTIONAL,
-        attr_type_code::MP_UNREACH_NLRI,
-        mp_unreach_value.len() as u8,
-        mp_unreach_value,
-    );
-
+    let prefix = nlri("10.11.12.0/24", None);
+    let reach = mp_reach(Afi::Ipv4, Safi::Unicast, &prefix);
+    let unreach = mp_unreach(Afi::Ipv4, Safi::Unicast, &prefix);
     // IPv4 Multicast isn't negotiated, so it's discarded but still counted
-    let mp_unreach_multicast = attr_mp(attr_type_code::MP_UNREACH_NLRI, 1, 2, &[]);
+    let unreach_multicast = mp_unreach(Afi::Ipv4, Safi::Multicast, &[]);
 
     // (name, first, second)
     let test_cases: Vec<(&str, &[u8], &[u8])> = vec![
-        ("duplicate_mp_reach", &mp_reach, &mp_reach),
-        ("duplicate_mp_unreach", &mp_unreach, &mp_unreach),
+        ("duplicate_mp_reach", &reach, &reach),
+        ("duplicate_mp_unreach", &unreach, &unreach),
         (
             "duplicate_mp_unreach_unnegotiated",
-            &mp_unreach_multicast,
-            &mp_unreach_multicast,
+            &unreach_multicast,
+            &unreach_multicast,
         ),
-        (
-            "unnegotiated_then_negotiated",
-            &mp_unreach_multicast,
-            &mp_unreach,
-        ),
+        ("unnegotiated_then_negotiated", &unreach_multicast, &unreach),
     ];
 
     for (name, first, second) in test_cases {
@@ -2040,12 +2013,67 @@ async fn test_update_batch_validated_per_update() {
     .await;
 }
 
-/// MP attribute with the given type code, AFI, SAFI and the rest of the value.
-fn attr_mp(type_code: u8, afi: u16, safi: u8, rest: &[u8]) -> Vec<u8> {
-    let mut value = afi.to_be_bytes().to_vec();
-    value.push(safi);
-    value.extend_from_slice(rest);
-    build_attr_bytes(attr_flags::OPTIONAL, type_code, value.len() as u8, &value)
+/// A prefix in NLRI encoding, with an ADD-PATH path ID if given.
+fn nlri(prefix: &str, path_id: Option<u32>) -> Vec<u8> {
+    let (addr, len) = prefix.split_once('/').unwrap();
+    let len: u8 = len.parse().unwrap();
+    let octets = match addr.parse::<IpAddr>().unwrap() {
+        IpAddr::V4(addr) => addr.octets().to_vec(),
+        IpAddr::V6(addr) => addr.octets().to_vec(),
+    };
+    let mut bytes = path_id
+        .map(|id| id.to_be_bytes().to_vec())
+        .unwrap_or_default();
+    bytes.push(len);
+    bytes.extend_from_slice(&octets[..len.div_ceil(8) as usize]);
+    bytes
+}
+
+/// MP_UNREACH_NLRI withdrawing `nlri` from the given family.
+fn mp_unreach(afi: Afi, safi: Safi, nlri: &[u8]) -> Vec<u8> {
+    let mut value = (afi as u16).to_be_bytes().to_vec();
+    value.push(safi as u8);
+    value.extend_from_slice(nlri);
+    build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_UNREACH_NLRI,
+        value.len() as u8,
+        &value,
+    )
+}
+
+/// MP_REACH_NLRI announcing `nlri` in the given family, next hop 10.0.0.1
+/// or 2001:db8::1.
+fn mp_reach(afi: Afi, safi: Safi, nlri: &[u8]) -> Vec<u8> {
+    let next_hop = match afi {
+        Afi::Ipv6 => "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets().to_vec(),
+        _ => Ipv4Addr::new(10, 0, 0, 1).octets().to_vec(),
+    };
+    let mut value = (afi as u16).to_be_bytes().to_vec();
+    value.push(safi as u8);
+    value.push(next_hop.len() as u8);
+    value.extend_from_slice(&next_hop);
+    value.push(0); // Reserved
+    value.extend_from_slice(nlri);
+    build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_REACH_NLRI,
+        value.len() as u8,
+        &value,
+    )
+}
+
+/// UPDATE withdrawing `prefix` from the given family.
+fn withdraw(afi: Afi, safi: Safi, prefix: &str, path_id: Option<u32>) -> Vec<u8> {
+    let mp_unreach = mp_unreach(afi, safi, &nlri(prefix, path_id));
+    build_raw_update(&[], &[&mp_unreach], &[], None)
+}
+
+/// UPDATE announcing `prefix` in the given family.
+fn announce(afi: Afi, safi: Safi, prefix: &str, path_id: Option<u32>) -> Vec<u8> {
+    let mp_reach = mp_reach(afi, safi, &nlri(prefix, path_id));
+    let attrs = [attr_origin_igp(), attr_as_path_2byte(vec![65002])];
+    build_raw_update(&[], &[&attrs[0], &attrs[1], &mp_reach], &[], None)
 }
 
 async fn route_prefixes(server: &TestServer) -> Vec<String> {
@@ -2065,72 +2093,72 @@ async fn route_prefixes(server: &TestServer) -> Vec<String> {
     prefixes
 }
 
-/// RFC 4760 Section 6: MP_REACH_NLRI / MP_UNREACH_NLRI for an AFI/SAFI that
-/// wasn't negotiated are discarded. They don't touch unicast routes, install
-/// routes or reset the session (IPv4 and IPv6 unicast negotiated, ADD-PATH).
+/// RFC 4760 Section 6: MP_REACH_NLRI / MP_UNREACH_NLRI for a family that
+/// wasn't negotiated are discarded. The session negotiates only IPv4 and IPv6
+/// unicast, with ADD-PATH.
 #[tokio::test]
 async fn test_update_unnegotiated_afi_safi_discarded() {
     let (server, mut peer) = setup_addpath_fake_peer().await;
     apply_import_accept_all(&server, &peer.address).await;
-    let v4_next_hop = Ipv4Addr::new(10, 0, 0, 1).octets();
-    let v6_next_hop = "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets();
-    let path_attrs = [attr_origin_igp(), attr_as_path_2byte(vec![65002])];
-    let mut v6_reach = vec![16];
-    v6_reach.extend_from_slice(&v6_next_hop);
-    v6_reach.push(0); // Reserved
-    let mut v4_reach = vec![4];
-    v4_reach.extend_from_slice(&v4_next_hop);
-    v4_reach.push(0); // Reserved
 
-    // 10.1.0.0/24 and 2001:db8:1::/48, path ID 1
-    let v4_prefix: &[u8] = &[0, 0, 0, 1, 24, 10, 1, 0];
-    let v6_prefix: &[u8] = &[0, 0, 0, 1, 48, 0x20, 0x01, 0x0d, 0xb8, 0, 1];
-    let mut v6_announce = v6_reach.clone();
-    v6_announce.extend_from_slice(v6_prefix);
-    let v6_announce = attr_mp(attr_type_code::MP_REACH_NLRI, 2, 1, &v6_announce);
-    let next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
-    let msg = build_raw_update(
-        &[],
-        &[&path_attrs[0], &path_attrs[1], &next_hop, &v6_announce],
-        v4_prefix,
-        None,
-    );
-    peer.send_raw(&msg).await;
-    let installed = vec!["10.1.0.0/24".to_string(), "2001:db8:1::/48".to_string()];
+    // Two unicast routes, path ID 1
+    peer.send_raw(&announce(Afi::Ipv4, Safi::Unicast, "10.1.0.0/24", Some(1)))
+        .await;
+    peer.send_raw(&announce(
+        Afi::Ipv6,
+        Safi::Unicast,
+        "2001:db8:1::/48",
+        Some(1),
+    ))
+    .await;
+    let unicast = vec!["10.1.0.0/24".to_string(), "2001:db8:1::/48".to_string()];
     poll_until(
-        || async { route_prefixes(&server).await == installed },
+        || async { route_prefixes(&server).await == unicast },
         "unicast routes not installed",
     )
     .await;
 
-    let v6_plain: &[u8] = &v6_prefix[4..];
-    let v4_plain: &[u8] = &v4_prefix[4..];
-    let mut v6_reach_plain = v6_reach.clone();
-    v6_reach_plain.extend_from_slice(&[48, 0x20, 0x01, 0x0d, 0xb8, 0, 5]);
-    let mut v4_reach_plain = v4_reach.clone();
-    v4_reach_plain.extend_from_slice(&[24, 10, 50, 0]);
-
-    let unreach = attr_type_code::MP_UNREACH_NLRI;
-    let reach = attr_type_code::MP_REACH_NLRI;
-    // (name, type code, AFI, SAFI, rest of the value)
-    let test_cases: Vec<(&str, u8, u16, u8, &[u8])> = vec![
-        ("unreach ipv6 bgp-ls", unreach, 2, 71, v6_plain),
-        ("unreach ipv6 bgp-ls-vpn", unreach, 2, 72, v6_plain),
-        ("unreach ipv6 bgp-ls path id", unreach, 2, 71, v6_prefix),
-        ("unreach ipv4 mpls-label", unreach, 1, 4, v4_plain),
-        ("unreach ipv4 multicast", unreach, 1, 2, v4_plain),
-        ("reach ipv6 mpls-label", reach, 2, 4, &v6_reach_plain),
-        ("reach ipv4 multicast", reach, 1, 2, &v4_reach_plain),
+    // None of the families below was negotiated, so every UPDATE is dropped
+    // and none is accepted. The session stays up.
+    let test_cases = vec![
+        // Dropped: 2001:db8:1::/48 stays installed
+        (
+            "withdraw IPv6 BGP-LS",
+            withdraw(Afi::Ipv6, Safi::LinkState, "2001:db8:1::/48", None),
+        ),
+        // Dropped: 2001:db8:1::/48 stays installed
+        (
+            "withdraw IPv6 BGP-LS VPN",
+            withdraw(Afi::Ipv6, Safi::LinkStateVpn, "2001:db8:1::/48", None),
+        ),
+        // Dropped: 2001:db8:1::/48 stays installed, no reset on the path ID
+        (
+            "withdraw IPv6 BGP-LS with path ID",
+            withdraw(Afi::Ipv6, Safi::LinkState, "2001:db8:1::/48", Some(1)),
+        ),
+        // Dropped: 10.1.0.0/24 stays installed
+        (
+            "withdraw IPv4 labeled",
+            withdraw(Afi::Ipv4, Safi::MplsLabel, "10.1.0.0/24", None),
+        ),
+        // Dropped: 10.1.0.0/24 stays installed
+        (
+            "withdraw IPv4 multicast",
+            withdraw(Afi::Ipv4, Safi::Multicast, "10.1.0.0/24", None),
+        ),
+        // Dropped: 2001:db8:5::/48 is not installed
+        (
+            "announce IPv6 labeled",
+            announce(Afi::Ipv6, Safi::MplsLabel, "2001:db8:5::/48", None),
+        ),
+        // Dropped: 10.50.0.0/24 is not installed
+        (
+            "announce IPv4 multicast",
+            announce(Afi::Ipv4, Safi::Multicast, "10.50.0.0/24", None),
+        ),
     ];
-    for (name, type_code, afi, safi, rest) in test_cases {
-        let mp_attr = attr_mp(type_code, afi, safi, rest);
-        let attrs: Vec<&[u8]> = if type_code == reach {
-            vec![&path_attrs[0], &path_attrs[1], &mp_attr]
-        } else {
-            vec![&mp_attr]
-        };
-        let msg = build_raw_update(&[], &attrs, &[], None);
-        peer.send_raw(&msg).await;
+    for (name, update) in &test_cases {
+        peer.send_raw(update).await;
         assert!(
             verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await,
             "{name}: session reset"
@@ -2138,18 +2166,8 @@ async fn test_update_unnegotiated_afi_safi_discarded() {
     }
 
     // UPDATEs are processed in order: once 10.9.0.0/24 is in, the ones above are too
-    let msg = build_raw_update(
-        &[],
-        &[&path_attrs[0], &path_attrs[1], &next_hop],
-        &[0, 0, 0, 1, 24, 10, 9, 0],
-        None,
-    );
-    peer.send_raw(&msg).await;
-    let expected = vec![
-        "10.1.0.0/24".to_string(),
-        "10.9.0.0/24".to_string(),
-        "2001:db8:1::/48".to_string(),
-    ];
+    peer.send_raw(&announce(Afi::Ipv4, Safi::Unicast, "10.9.0.0/24", Some(1)))
+        .await;
     poll_until(
         || async {
             route_prefixes(&server)
@@ -2159,6 +2177,11 @@ async fn test_update_unnegotiated_afi_safi_discarded() {
         "10.9.0.0/24 not installed",
     )
     .await;
+    let expected = vec![
+        "10.1.0.0/24".to_string(),
+        "10.9.0.0/24".to_string(),
+        "2001:db8:1::/48".to_string(),
+    ];
     assert_eq!(route_prefixes(&server).await, expected);
     assert!(verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await);
 }

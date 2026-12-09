@@ -363,6 +363,16 @@ pub enum AddPathSend {
     All,
 }
 
+/// Families rogg has a RIB for. Others are rejected in config, so they are
+/// never offered in OPEN.
+pub fn is_supported_family(afi: Afi, safi: Safi) -> bool {
+    matches!(
+        (afi, safi),
+        (Afi::Ipv4 | Afi::Ipv6, Safi::Unicast)
+            | (Afi::LinkState, Safi::LinkState | Safi::LinkStateVpn)
+    )
+}
+
 /// Per address-family configuration. Enables the family on the peer and
 /// optionally attaches per-family overrides (max-prefix, add-path) and
 /// per-family policy attachments (import/export). Policies are scoped to
@@ -663,9 +673,16 @@ impl PeerConfig {
                 );
             }
         }
-        // Reject duplicate AFI/SAFI entries
+        // Reject duplicate and unsupported AFI/SAFI entries
         let mut seen = HashSet::new();
         for entry in &self.afi_safis {
+            if !is_supported_family(entry.afi, entry.safi) {
+                return Err(format!(
+                    "unsupported family: {} {}",
+                    entry.afi.as_config_str(),
+                    entry.safi.as_config_str()
+                ));
+            }
             if !seen.insert((entry.afi, entry.safi)) {
                 return Err(format!(
                     "duplicate afi-safis entry: {}/{}",
@@ -3174,6 +3191,29 @@ service bgp {
 
         let peer = PeerConfig::default();
         assert!(peer.validate().is_ok());
+    }
+
+    #[test]
+    fn test_validate_family() {
+        // (afi, safi, supported)
+        let cases = [
+            (Afi::Ipv4, Safi::Unicast, true),
+            (Afi::Ipv6, Safi::Unicast, true),
+            (Afi::LinkState, Safi::LinkState, true),
+            (Afi::LinkState, Safi::LinkStateVpn, true),
+            (Afi::Ipv4, Safi::Multicast, false),
+            (Afi::Ipv6, Safi::Multicast, false),
+            (Afi::Ipv4, Safi::MplsLabel, false),
+            (Afi::Ipv6, Safi::LinkState, false),
+            (Afi::LinkState, Safi::Unicast, false),
+        ];
+        for (afi, safi, supported) in cases {
+            let peer = PeerConfig {
+                afi_safis: vec![AfiSafiConfig::new(afi, safi)],
+                ..Default::default()
+            };
+            assert_eq!(peer.validate().is_ok(), supported, "{afi} {safi}");
+        }
     }
 
     #[test]
