@@ -1413,9 +1413,8 @@ fn attr_mp_reach_ipv6_with_link_local(
     attr
 }
 
-/// RFC 2545: 32-byte IPv6 next-hop (global + link-local) end-to-end.
-/// FakePeer1 (eBGP) sends UPDATE with 32-byte next-hop -> server stores link_local_next_hop
-/// in RIB -> server propagates to FakePeer2 (iBGP) -> verify 32-byte encoding on wire.
+/// Routes from an eBGP peer with a link-local next hop reach iBGP peers
+/// without the link-local, which is only valid on the eBGP peer's link.
 #[tokio::test]
 async fn test_ipv6_link_local_nexthop() {
     let server = start_test_server(bgp_config(
@@ -1482,56 +1481,86 @@ async fn test_ipv6_link_local_nexthop() {
     )
     .await;
 
-    // FakePeer1 sends UPDATE with 32-byte IPv6 next-hop: global 2001:db8::1 + link-local fe80::1
-    let global = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
-    let link_local = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
-    let mp_reach =
-        attr_mp_reach_ipv6_with_link_local(global, link_local, 32, &[0x20, 0x01, 0x0d, 0xb8]);
-    let update = build_raw_update(
-        &[],
-        &[
-            &attr_origin_igp(),
-            &attr_as_path_4byte(vec![65002]),
-            &mp_reach,
-        ],
-        &[],
-        None,
-    );
-    fake1.send_raw(&update).await;
+    // UPDATE for an IPv6 /32 with a 32-byte next hop: global + link-local.
+    let update = |prefix: &str, global: &str, link_local: &str| {
+        let prefix: IpNetwork = prefix.parse().unwrap();
+        let IpNetwork::V6(net) = prefix else {
+            panic!("expected IPv6 prefix");
+        };
+        let mp_reach = attr_mp_reach_ipv6_with_link_local(
+            global.parse().unwrap(),
+            link_local.parse().unwrap(),
+            32,
+            &net.address.octets()[..4],
+        );
+        build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_4byte(vec![65002]),
+                &mp_reach,
+            ],
+            &[],
+            None,
+        )
+    };
 
-    // Receive: verify server's RIB has the route with link-local next-hop
-    poll_rib(&[(
-        &server,
-        vec![expected_route(
-            "2001:db8::/32",
+    // fake1 sends next hop :: (no global) + fe80::1. fake2 gets nothing.
+    fake1
+        .send_raw(&update("2001:db9::/32", "::", "fe80::1"))
+        .await;
+    // fake1 sends next hop 2001:db8::1 + fe80::1. fake2 gets 2001:db8::1 only.
+    fake1
+        .send_raw(&update("2001:db8::/32", "2001:db8::1", "fe80::1"))
+        .await;
+
+    let received = fake2.read_update().await;
+    assert_eq!(
+        received.nlri_list(),
+        vec![Nlri {
+            prefix: "2001:db8::/32".parse().unwrap(),
+            path_id: None
+        }]
+    );
+    assert_eq!(
+        received.next_hop(),
+        Some(NextHopAddr::Ipv6("2001:db8::1".parse().unwrap()))
+    );
+
+    // Both routes are in the Loc-RIB with their received next hops, but only
+    // 2001:db8::/32 is in the Adj-RIB-Out toward the iBGP peer.
+    let expected = |prefix: &str, next_hop: &str| {
+        expected_route(
+            prefix,
             PathParams {
-                next_hop: "2001:db8::1".to_string(),
+                next_hop: next_hop.to_string(),
                 link_local_next_hop: Some("fe80::1".to_string()),
                 peer_address: "127.0.0.2".to_string(),
                 as_path: vec![as_sequence(vec![65002])],
                 local_pref: Some(100),
                 ..Default::default()
             },
-        )],
+        )
+    };
+    poll_rib(&[(
+        &server,
+        vec![
+            expected("2001:db8::/32", "2001:db8::1"),
+            expected("2001:db9::/32", "::"),
+        ],
     )])
     .await;
-
-    // Send: verify FakePeer2 receives 32-byte next-hop on the wire
-    let received = fake2.read_update().await;
-    let mp_reach_attr = received
-        .path_attributes()
-        .iter()
-        .find_map(|attr| match &attr.value {
-            PathAttrValue::MpReachNlri(mp) => Some(mp),
-            _ => None,
+    let adj_out = server
+        .client
+        .list_routes(ListRoutesRequest {
+            rib_type: Some(RibType::AdjOut as i32),
+            peer_address: Some("127.0.0.3".to_string()),
+            ..Default::default()
         })
-        .expect("expected MP_REACH_NLRI in propagated UPDATE");
-
-    assert_eq!(
-        mp_reach_attr.next_hop,
-        NextHopAddr::Ipv6WithLinkLocal(global, link_local),
-        "iBGP propagation should preserve 32-byte next-hop with link-local"
-    );
+        .await
+        .unwrap();
+    assert_eq!(adj_out.len(), 1);
+    assert!(route_has_prefix(&adj_out[0], "2001:db8::/32"));
 }
 
 #[tokio::test]
