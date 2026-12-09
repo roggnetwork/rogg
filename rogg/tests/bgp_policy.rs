@@ -24,8 +24,8 @@ use rogg::bgp::grpc::proto::{
     extended_community::{Community, Opaque},
     ActionsConfig, AddLsRouteRequest, AddRouteRequest, ConditionsConfig, DefinedSetConfig,
     ExtendedCommunity, ExtendedCommunitySetData, ListRoutesRequest, LsAttribute, LsNlri,
-    LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId, MatchSetRef, RibType, Route,
-    RpkiValidation, StatementConfig,
+    LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId, MatchSetRef, ResetType, RibType,
+    Route, RpkiValidation, StatementConfig,
 };
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::community;
@@ -972,7 +972,8 @@ async fn test_default_export_policy() {
 }
 
 /// RFC 8212: spoke announces a route. Hub should accept from iBGP spoke (accept-all fallback)
-/// but reject from eBGP spoke (reject-all fallback).
+/// but reject from eBGP spoke (reject-all fallback). The fallback stays after a policy is
+/// assigned at runtime.
 #[tokio::test]
 async fn test_default_import_policy() {
     let (hub, [ebgp_spoke, ibgp_spoke]) =
@@ -980,6 +981,31 @@ async fn test_default_import_policy() {
 
     // eBGP spoke needs explicit export policy to send routes (its default is reject-all).
     apply_export_accept_all(&ebgp_spoke, &hub.address.to_string()).await;
+
+    // Hub rejects one iBGP route and decides nothing on the rest.
+    hub.client
+        .add_policy(
+            "reject-one".to_string(),
+            vec![StatementConfig {
+                conditions: Some(ConditionsConfig {
+                    prefix: Some("10.3.0.0/24".to_string()),
+                    ..Default::default()
+                }),
+                actions: Some(ActionsConfig {
+                    reject: Some(true),
+                    ..Default::default()
+                }),
+            }],
+        )
+        .await
+        .unwrap();
+    apply_policy_to_common_families(
+        &hub,
+        &ibgp_spoke.address.to_string(),
+        "import",
+        "reject-one",
+    )
+    .await;
 
     // Both spokes announce a route
     announce_route(
@@ -992,15 +1018,17 @@ async fn test_default_import_policy() {
     )
     .await;
 
-    announce_route(
-        &ibgp_spoke,
-        RouteParams::Ip(Box::new(IpRouteParams {
-            prefix: "10.2.0.0/24".to_string(),
-            next_hop: "192.168.3.1".to_string(),
-            ..Default::default()
-        })),
-    )
-    .await;
+    for prefix in ["10.2.0.0/24", "10.3.0.0/24"] {
+        announce_route(
+            &ibgp_spoke,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: prefix.to_string(),
+                next_hop: "192.168.3.1".to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+    }
 
     // Hub should have iBGP spoke's route (accept-all import fallback)
     poll_until(
@@ -1009,11 +1037,97 @@ async fn test_default_import_policy() {
     )
     .await;
 
-    // Hub should NOT have eBGP spoke's route (reject-all import, RFC 8212)
+    // Hub should NOT have eBGP spoke's route (reject-all import, RFC 8212),
+    // nor the iBGP route its assigned policy rejects.
     poll_while(
-        || async { !has_route(&hub, "10.1.0.0/24").await },
+        || async { !has_route(&hub, "10.1.0.0/24").await && !has_route(&hub, "10.3.0.0/24").await },
         Duration::from_millis(500),
-        "eBGP spoke route should be rejected by default import policy (RFC 8212)",
+        "eBGP spoke route and 10.3.0.0/24 should be rejected",
     )
     .await;
+}
+
+/// AddPolicy with the name of an assigned policy applies the new statements on
+/// the next soft reset. RemovePolicy refuses an assigned policy.
+#[tokio::test]
+async fn test_add_policy_same_name() {
+    for direction in ["export", "import"] {
+        let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+        let server1_addr = server1.address.to_string();
+        let server2_addr = server2.address.to_string();
+        let (target, peer_addr, reset_type) = if direction == "export" {
+            apply_import_accept_all(&server2, &server1_addr).await;
+            (&server1, &server2_addr, ResetType::SoftOut)
+        } else {
+            apply_export_accept_all(&server1, &server2_addr).await;
+            (&server2, &server1_addr, ResetType::SoftIn)
+        };
+
+        apply_export_prefix_reject_policy(target, peer_addr, "filter", vec![("10.1.0.0/24", None)])
+            .await;
+        apply_policy_to_common_families(target, peer_addr, direction, "filter").await;
+        for prefix in ["10.1.0.0/24", "10.2.0.0/24"] {
+            announce_route(
+                &server1,
+                RouteParams::Ip(Box::new(IpRouteParams {
+                    prefix: prefix.to_string(),
+                    next_hop: "192.168.1.1".to_string(),
+                    ..Default::default()
+                })),
+            )
+            .await;
+        }
+        poll_until(
+            || async {
+                has_route(&server2, "10.2.0.0/24").await
+                    && !has_route(&server2, "10.1.0.0/24").await
+            },
+            &format!("{direction}: original policy should apply"),
+        )
+        .await;
+
+        // AddPolicy with the same name, now rejecting the other prefix.
+        target
+            .client
+            .add_policy(
+                "filter".to_string(),
+                vec![
+                    StatementConfig {
+                        conditions: Some(ConditionsConfig {
+                            prefix: Some("10.2.0.0/24".to_string()),
+                            ..Default::default()
+                        }),
+                        actions: Some(ActionsConfig {
+                            reject: Some(true),
+                            ..Default::default()
+                        }),
+                    },
+                    StatementConfig {
+                        conditions: None,
+                        actions: Some(ActionsConfig {
+                            accept: Some(true),
+                            ..Default::default()
+                        }),
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        target
+            .client
+            .reset_peer(peer_addr.clone(), reset_type, None, None)
+            .await
+            .unwrap();
+        poll_until(
+            || async {
+                has_route(&server2, "10.1.0.0/24").await
+                    && !has_route(&server2, "10.2.0.0/24").await
+            },
+            &format!("{direction}: replaced policy should apply"),
+        )
+        .await;
+
+        let result = target.client.remove_policy("filter".to_string()).await;
+        assert!(result.is_err(), "{direction}: policy is still assigned");
+    }
 }

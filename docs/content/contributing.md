@@ -77,12 +77,19 @@ instead and it takes about ten seconds. Add this to `~/.profile` in the VM:
 if top=$(git rev-parse --show-toplevel 2>/dev/null); then
     export CARGO_TARGET_DIR=/dev/shm/target/$(basename "$top")
 fi
+
+# Drop RAM target dirs with no build (debug or release) in 2 days.
+for dir in /dev/shm/target/*/; do
+    [ -d "$dir" ] || continue
+    find "$dir" -maxdepth 2 -name .cargo-lock -mtime -2 | grep -q . || rm -rf "$dir"
+done
 ```
 
 Each checkout or worktree gets its own target dir, and the Mac keeps using
 `target/` in the checkout. Notes:
 
-- A target dir is 5-6 GB. `/dev/shm` is half the VM's RAM by default. Delete
-  target dirs under `/dev/shm/target` you no longer need.
+- A target dir is 5-6 GB. `/dev/shm` is half the VM's RAM by default. When
+  it fills up, builds fail with "No space left on device" or the linker is
+  killed. The loop above deletes target dirs not built in 2 days.
 - `/dev/shm` is emptied when the VM restarts, so the next build is a clean
   one (under a minute on 8 CPUs).

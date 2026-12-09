@@ -1536,6 +1536,11 @@ impl BgpServer {
                 } else {
                     self.config.policy_definitions.push(policy_def);
                 }
+                // Routes already exchanged are re-evaluated on the next soft reset.
+                let peer_ips: Vec<IpAddr> = self.peers.keys().copied().collect();
+                for peer_ip in peer_ips {
+                    self.refresh_peer_policies(peer_ip);
+                }
                 let _ = response.send(Ok(()));
             }
             Err(e) => {
@@ -1555,6 +1560,19 @@ impl BgpServer {
                 return;
             }
         };
+        let assigned_to = self.config.peers.iter().find(|peer| {
+            peer.afi_safis.iter().any(|family| {
+                family.import_policy.contains(&name) || family.export_policy.contains(&name)
+            })
+        });
+        if let Some(peer) = assigned_to {
+            let _ = response.send(Err(Error::FailedPrecondition(format!(
+                "cannot remove policy: assigned to peer {}",
+                peer.address
+            ))));
+            return;
+        }
+
         // Idempotent - succeed even if policy doesn't exist
         self.policy_ctx.policies.remove(&name);
         self.config.policy_definitions.retain(|p| p.name != name);
@@ -1606,32 +1624,17 @@ impl BgpServer {
             }
         };
 
-        // Resolve policy names to Policy objects.
-        let mut resolved_policies = Vec::new();
-        for name in &policy_names {
-            match self.policy_ctx.policies.get(name) {
-                Some(policy) => resolved_policies.push(policy.clone()),
-                None => {
-                    let _ =
-                        response.send(Err(Error::NotFound(format!("policy '{}' not found", name))));
-                    return;
-                }
-            }
+        if let Some(name) = policy_names
+            .iter()
+            .find(|name| !self.policy_ctx.policies.contains_key(*name))
+        {
+            let _ = response.send(Err(Error::NotFound(format!("policy '{}' not found", name))));
+            return;
         }
 
-        let Some(peer) = self.peers.get_mut(&peer_addr) else {
+        if !self.peers.contains_key(&peer_addr) {
             let _ = response.send(Err(Error::PeerNotFound(peer_addr)));
             return;
-        };
-
-        // Update resolved runtime policies for this family.
-        match direction {
-            PolicyDirection::Import => {
-                peer.import_policies.insert(family, resolved_policies);
-            }
-            PolicyDirection::Export => {
-                peer.export_policies.insert(family, resolved_policies);
-            }
         }
 
         // Persist the assignment in the peer's per-family config so it
@@ -1644,6 +1647,7 @@ impl BgpServer {
                 PolicyDirection::Export => entry.export_policy = policy_names,
             }
         }
+        self.refresh_peer_policies(peer_addr);
 
         let _ = response.send(Ok(()));
     }

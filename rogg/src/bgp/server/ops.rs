@@ -246,18 +246,27 @@ impl BgpServer {
     }
 
     fn handle_peer_handshake_complete(&mut self, peer_ip: IpAddr, asn: u32) {
-        let is_ebgp = asn != self.config.asn;
-        let Some(peer_config) = self.config.find_peer(peer_ip).cloned() else {
+        let Some(peer) = self.peers.get_mut(&peer_ip) else {
             return;
         };
+        peer.conn.asn = Some(asn);
+        self.refresh_peer_policies(peer_ip);
+        info!(%peer_ip, asn, "peer handshake complete");
+    }
 
-        let (import_policies, export_policies) = self.build_peer_policies(&peer_config, is_ebgp);
-
+    /// Rebuild a peer's import and export policies from its config.
+    pub(super) fn refresh_peer_policies(&mut self, peer_ip: IpAddr) {
+        let Some(asn) = self.peers.get(&peer_ip).and_then(|peer| peer.conn.asn) else {
+            return;
+        };
+        let Some(peer_config) = self.config.find_peer(peer_ip) else {
+            return;
+        };
+        let (import_policies, export_policies) =
+            self.build_peer_policies(peer_config, asn != self.config.asn);
         if let Some(peer) = self.peers.get_mut(&peer_ip) {
-            peer.conn.asn = Some(asn);
             peer.import_policies = import_policies;
             peer.export_policies = export_policies;
-            info!(%peer_ip, asn, "peer handshake complete");
         }
     }
 
