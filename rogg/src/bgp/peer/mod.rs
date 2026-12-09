@@ -806,7 +806,7 @@ impl Peer {
         self.conn_pending = None;
         self.conn_dialed = false;
         self.established_at = None;
-        // MRAI state belongs to the session (RFC 4271 Section 9.2.1.1).
+        // MRAI state belongs to the session (RFC 4271 Section 8.2.2).
         self.send_queue.clear();
         self.last_update_sent = None;
         self.fsm.timers.stop_hold_timer();
