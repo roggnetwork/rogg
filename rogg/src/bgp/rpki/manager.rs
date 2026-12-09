@@ -111,9 +111,21 @@ pub enum CacheEvent {
     Expired(SocketAddr),
 }
 
+/// How far a cache session got with its cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncState {
+    /// Spawned, no batch yet.
+    Connecting,
+    /// Delivered a batch since its last disconnect.
+    Synced,
+    /// Disconnected since its last batch. The task keeps retrying.
+    Down,
+}
+
 /// Handle to a running CacheSession task.
 struct CacheSessionHandle {
     config: RtrCacheConfig,
+    state: SyncState,
     shutdown_tx: oneshot::Sender<()>,
     /// Held to prevent the spawned task from being detached.
     _join_handle: JoinHandle<()>,
@@ -192,6 +204,7 @@ impl RtrManager {
                     }
                 }
             }
+            self.update_active_tiers();
         }
 
         // Shutdown all sessions
@@ -204,21 +217,12 @@ impl RtrManager {
 
     fn handle_add_cache(&mut self, config: RtrCacheConfig) {
         let addr = config.address;
-        if self.sessions.contains_key(&addr) {
+        if self.all_configs.contains_key(&addr) {
             warn!(%addr, "cache already exists, ignoring add");
             return;
         }
 
-        self.all_configs.insert(addr, config.clone());
-
-        // Only spawn if this cache is in the lowest preference tier
-        let lowest_configured = self.lowest_configured_preference();
-        if config.preference <= lowest_configured {
-            self.spawn_session(config);
-        } else {
-            info!(%addr, preference = config.preference, lowest = lowest_configured,
-                  "cache configured but not spawned (higher preference tier)");
-        }
+        self.all_configs.insert(addr, config);
     }
 
     fn handle_get_state(&self, response: oneshot::Sender<RpkiManagerState>) {
@@ -240,12 +244,10 @@ impl RtrManager {
     }
 
     fn handle_remove_cache(&mut self, addr: SocketAddr) {
-        // Shutdown session if running
         if let Some(handle) = self.sessions.remove(&addr) {
             let _ = handle.shutdown_tx.send(());
             info!(%addr, "cache session removed");
         }
-
         self.all_configs.remove(&addr);
 
         // Compute diff: VRPs unique to this cache become removals
@@ -259,6 +261,9 @@ impl RtrManager {
 
     fn handle_batch(&mut self, batch: VrpBatch) {
         let addr = batch.cache_addr;
+        if let Some(handle) = self.sessions.get_mut(&addr) {
+            handle.state = SyncState::Synced;
+        }
         info!(%addr, session_id = batch.session_id, serial = ?batch.serial,
               vrps = batch.vrps.len(), "received VRP batch");
 
@@ -286,37 +291,12 @@ impl RtrManager {
         if !added.is_empty() || !removed.is_empty() {
             self.send_vrp_update(added, removed);
         }
-
-        // Preference-based failover: if this cache recovered at a better preference,
-        // kill less-preferred tiers
-        if let Some(config) = self.session_config(addr) {
-            let pref = config.preference;
-            self.kill_less_preferred_tiers(pref);
-        }
     }
 
     fn handle_disconnected(&mut self, addr: SocketAddr) {
         info!(%addr, "cache session disconnected");
-
-        let pref = match self.session_config(addr) {
-            Some(config) => config.preference,
-            None => return,
-        };
-
-        // If no other cache at same preference tier is still connected,
-        // preemptively spawn the next tier
-        let same_tier_connected = self.sessions.keys().any(|other_addr| {
-            *other_addr != addr
-                && self
-                    .session_config(*other_addr)
-                    .is_some_and(|c| c.preference == pref)
-        });
-
-        if !same_tier_connected {
-            if let Some(next_pref) = self.next_preference_tier(pref) {
-                info!(current_pref = pref, next_pref, "spawning fallback tier");
-                self.spawn_preference_tier(next_pref);
-            }
+        if let Some(handle) = self.sessions.get_mut(&addr) {
+            handle.state = SyncState::Down;
         }
     }
 
@@ -336,54 +316,69 @@ impl RtrManager {
         }
     }
 
-    // -- Preference tier helpers --
+    // -- Preference tiers --
 
-    /// Lowest preference value among all configured caches.
-    fn lowest_configured_preference(&self) -> u8 {
-        self.all_configs
-            .values()
-            .map(|c| c.preference)
-            .min()
-            .unwrap_or(0)
-    }
+    /// Start the best tier, and each next tier while all caches of the ones
+    /// above are down. Stop tiers worse than the best synced one.
+    fn update_active_tiers(&mut self) {
+        let mut tiers: Vec<u8> = self.all_configs.values().map(|c| c.preference).collect();
+        tiers.sort_unstable();
+        tiers.dedup();
 
-    /// Next preference tier strictly greater than `current`.
-    fn next_preference_tier(&self, current: u8) -> Option<u8> {
-        self.all_configs
-            .values()
-            .map(|c| c.preference)
-            .filter(|p| *p > current)
-            .min()
-    }
+        let Some(&worst) = tiers.last() else {
+            return;
+        };
+        let run_up_to = tiers
+            .iter()
+            .copied()
+            .find(|pref| {
+                self.tier_states(*pref)
+                    .iter()
+                    .any(|state| *state != SyncState::Down)
+            })
+            .unwrap_or(worst);
+        let synced_tier = tiers
+            .iter()
+            .copied()
+            .find(|pref| self.tier_states(*pref).contains(&SyncState::Synced));
 
-    /// Spawn sessions for all caches at the given preference level.
-    fn spawn_preference_tier(&mut self, pref: u8) {
-        let configs: Vec<RtrCacheConfig> = self
+        let to_spawn: Vec<RtrCacheConfig> = self
             .all_configs
             .values()
-            .filter(|c| c.preference == pref)
+            .filter(|c| c.preference <= run_up_to && !self.sessions.contains_key(&c.address))
             .cloned()
             .collect();
+        for config in to_spawn {
+            self.spawn_session(config);
+        }
 
-        for config in configs {
-            if !self.sessions.contains_key(&config.address) {
-                self.spawn_session(config);
-            }
+        if let Some(pref) = synced_tier {
+            self.stop_tiers_worse_than(pref);
         }
     }
 
-    /// Kill sessions at preference tiers strictly greater than `pref`,
-    /// remove their VRPs, and send diff to server.
-    fn kill_less_preferred_tiers(&mut self, pref: u8) {
+    /// Sync states of the caches at `pref`. A cache with no session yet
+    /// counts as connecting, since update_active_tiers starts it.
+    fn tier_states(&self, pref: u8) -> Vec<SyncState> {
+        self.all_configs
+            .values()
+            .filter(|c| c.preference == pref)
+            .map(|c| {
+                self.sessions
+                    .get(&c.address)
+                    .map_or(SyncState::Connecting, |handle| handle.state)
+            })
+            .collect()
+    }
+
+    /// Stop sessions at tiers worse than `pref`, remove their VRPs, and send
+    /// the diff to the server.
+    fn stop_tiers_worse_than(&mut self, pref: u8) {
         let addrs_to_kill: Vec<SocketAddr> = self
             .sessions
-            .keys()
-            .filter(|addr| {
-                self.all_configs
-                    .get(addr)
-                    .is_some_and(|c| c.preference > pref)
-            })
-            .copied()
+            .iter()
+            .filter(|(_, handle)| handle.config.preference > pref)
+            .map(|(addr, _)| *addr)
             .collect();
 
         if addrs_to_kill.is_empty() {
@@ -422,18 +417,12 @@ impl RtrManager {
             addr,
             CacheSessionHandle {
                 config,
+                state: SyncState::Connecting,
                 shutdown_tx,
                 _join_handle: join_handle,
             },
         );
         info!(%addr, "spawned cache session");
-    }
-
-    fn session_config(&self, addr: SocketAddr) -> Option<RtrCacheConfig> {
-        self.sessions
-            .get(&addr)
-            .map(|h| h.config.clone())
-            .or_else(|| self.all_configs.get(&addr).cloned())
     }
 
     // -- VRP diff helpers --
@@ -572,40 +561,16 @@ mod tests {
         drop(rpki_tx);
     }
 
-    // Test preference tier logic
+    // A second add for a configured address is ignored
     #[test]
-    fn test_preference_tier_helpers() {
+    fn test_add_cache_ignores_duplicate() {
         let (_, command_rx) = mpsc::unbounded_channel();
         let (server_tx, _) = mpsc::unbounded_channel();
         let mut manager = RtrManager::new(command_rx, server_tx);
 
-        manager.all_configs.insert(addr(8282), config(8282, 0));
-        manager.all_configs.insert(addr(8283), config(8283, 0));
-        manager.all_configs.insert(addr(8284), config(8284, 1));
-        manager.all_configs.insert(addr(8285), config(8285, 2));
-
-        assert_eq!(manager.lowest_configured_preference(), 0);
-        assert_eq!(manager.next_preference_tier(0), Some(1));
-        assert_eq!(manager.next_preference_tier(1), Some(2));
-        assert_eq!(manager.next_preference_tier(2), None);
-    }
-
-    // Test that handle_add_cache only spawns lowest preference tier
-    #[tokio::test]
-    async fn test_add_cache_preference_gating() {
-        let (_, command_rx) = mpsc::unbounded_channel();
-        let (server_tx, _) = mpsc::unbounded_channel();
-        let mut manager = RtrManager::new(command_rx, server_tx);
-
-        // Add pref=0 cache -- should spawn
+        manager.handle_add_cache(config(8282, 1));
         manager.handle_add_cache(config(8282, 0));
-        assert!(manager.sessions.contains_key(&addr(8282)));
-
-        // Add pref=1 cache -- should NOT spawn (higher than lowest)
-        manager.handle_add_cache(config(8283, 1));
-        assert!(!manager.sessions.contains_key(&addr(8283)));
-        // But it should be in all_configs
-        assert_eq!(manager.all_configs.len(), 2);
+        assert_eq!(manager.all_configs[&addr(8282)].preference, 1);
     }
 
     // Test expired handling clears VRPs and sends diff
