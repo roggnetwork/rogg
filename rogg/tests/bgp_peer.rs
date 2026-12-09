@@ -23,6 +23,7 @@ use rogg::bgp::grpc::proto::{
 };
 use rogg::bgp::wire::community;
 use rogg::bgp::wire::msg_notification::{BgpError, OpenMessageError};
+use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use std::net::Ipv4Addr;
 use tokio::io::AsyncWriteExt;
@@ -2588,4 +2589,117 @@ async fn test_bare_open_ignores_peer_capabilities() {
         .flat_map(|segment| segment.asn_list)
         .collect();
     assert_eq!(asns, vec![65001]);
+}
+
+/// RFC 4724 Section 4.2: a family negotiated but absent from the peer's GR
+/// capability is removed when the session drops; the GR family stays stale.
+#[tokio::test]
+async fn test_gr_non_gr_family_removed_on_disconnect() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                passive_mode: Some(true),
+                graceful_restart: Some(GracefulRestartConfig {
+                    enabled: Some(true),
+                    restart_time_secs: Some(60),
+                }),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+    // Peer negotiates IPv4 + IPv6 unicast but lists only IPv4 in its GR capability
+    let mut fake = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+            build_gr_capability(60, false),
+        ]),
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_import_accept_all(&server, "127.0.0.2").await;
+
+    let v4_update = build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &attr_as_path_empty(),
+            &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
+            &attr_local_pref(100),
+        ],
+        &[24, 10, 0, 0],
+        None,
+    );
+    let mut mp_value = vec![0, 2, 1, 16];
+    mp_value.extend_from_slice(
+        &"2001:db8::2"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets(),
+    );
+    mp_value.push(0);
+    mp_value.extend_from_slice(&[32, 0x20, 0x01, 0x0d, 0xb8]);
+    let mp_reach = build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_REACH_NLRI,
+        mp_value.len() as u8,
+        &mp_value,
+    );
+    let v6_update = build_raw_update(
+        &[],
+        &[&attr_origin_igp(), &attr_as_path_empty(), &mp_reach],
+        &[],
+        None,
+    );
+    fake.send_raw(&v4_update).await;
+    fake.send_raw(&v6_update).await;
+
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| {
+                    routes.iter().any(|r| route_has_prefix(r, "10.0.0.0/24"))
+                        && routes.iter().any(|r| route_has_prefix(r, "2001:db8::/32"))
+                })
+        },
+        "Timeout waiting for both routes to be installed",
+    )
+    .await;
+
+    drop(fake);
+
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| !routes.iter().any(|r| route_has_prefix(r, "2001:db8::/32")))
+        },
+        "Timeout waiting for the non-GR family route to be removed",
+    )
+    .await;
+
+    let routes = server
+        .client
+        .list_routes(ListRoutesRequest::default())
+        .await
+        .unwrap();
+    assert!(
+        routes.iter().any(|r| route_has_prefix(r, "10.0.0.0/24")),
+        "GR family route must be retained as stale"
+    );
 }
