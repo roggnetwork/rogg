@@ -14,22 +14,22 @@
 
 // Loc-RIB against a model. Peers send batches of announcements and
 // withdrawals (some rejected by import policy) and go down; after each step
-// the Loc-RIB must hold exactly the model's paths, pick a best path no other
-// path beats, and report every change, or peers aren't told. At the end the
-// best paths must not depend on the order routes arrived in, and the
-// best-path comparison must be a total order (Vec::sort_by needs one).
+// the Loc-RIB must hold exactly the model's paths, pick a best path that an
+// RFC 4271 Section 9.1.2.2 model picks too, and report every change, or peers
+// aren't told. At the end the best paths must not depend on the order routes
+// arrived in.
 #![no_main]
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rogg::bgp::peer::PendingRoute;
 use rogg::bgp::rib::rib_loc::{LocRib, LocRibConfig, RouteDelta};
-use rogg::bgp::rib::{Path, PathAttrs, RouteKey, RoutePath, RouteSource};
+use rogg::bgp::rib::{Path, PathAttrs, RouteKey, RoutePath, RouteSource, DEFAULT_LOCAL_PREF};
 use rogg::bgp::wire::msg_update_types::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
 use rogg::bgp::RpkiValidation;
 use rogg::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use rogg_fuzz::check;
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -182,6 +182,48 @@ fn peer_of(path: &Path) -> Option<u8> {
     (0..PEERS).find(|&peer| path.is_from_peer(peer_ip(peer)))
 }
 
+/// (peer index, remote path ID) of a Loc-RIB path.
+fn slot_of(path: &Path) -> (u8, Option<u32>) {
+    (peer_of(path).unwrap_or(u8::MAX), path.remote_path_id)
+}
+
+/// AS_SEQUENCE counts each ASN, AS_SET counts as 1, confederation
+/// segments don't count (RFC 5065).
+fn as_path_len(path: &Path) -> usize {
+    path.as_path()
+        .iter()
+        .map(|segment| match segment.segment_type {
+            AsPathSegmentType::AsSequence => segment.asn_list.len(),
+            AsPathSegmentType::AsSet => 1,
+            AsPathSegmentType::AsConfedSequence | AsPathSegmentType::AsConfedSet => 0,
+        })
+        .sum()
+}
+
+/// First ASN of the first AS_SEQUENCE.
+fn neighbor_as(path: &Path) -> Option<u32> {
+    path.as_path()
+        .iter()
+        .find(|segment| {
+            segment.segment_type == AsPathSegmentType::AsSequence && !segment.asn_list.is_empty()
+        })
+        .and_then(|segment| segment.asn_list.first().copied())
+}
+
+fn bgp_id(path: &Path) -> Ipv4Addr {
+    match path.source() {
+        RouteSource::Ebgp { bgp_id, .. } | RouteSource::Ibgp { bgp_id, .. } => bgp_id,
+        RouteSource::Local => Ipv4Addr::UNSPECIFIED,
+    }
+}
+
+/// Keep the paths with the lowest `key`.
+fn keep_min<K: Ord>(paths: &mut Vec<(u8, Option<u32>, &Path)>, key: impl Fn(&Path) -> K) {
+    if let Some(min) = paths.iter().map(|(_, _, path)| key(path)).min() {
+        paths.retain(|(_, _, path)| key(path) == min);
+    }
+}
+
 /// A path's identity for comparing best paths: who sent it, and what.
 fn identity(path: &Path) -> Identity {
     (peer_of(path), path.remote_path_id, (*path.attrs).clone())
@@ -197,6 +239,40 @@ impl Model {
         self.paths.retain(|&(p, q, id), _| {
             !(p == prefix && q == peer && (path_id.is_none() || id == path_id))
         });
+    }
+
+    /// RFC 4271 Section 9.1.2.2 as elimination, plus RFC 9494 (LLGR_STALE
+    /// last) and RFC 4456 Section 9. Returns every equally good best path.
+    fn best_slots(&self, prefix: u8) -> BTreeSet<(u8, Option<u32>)> {
+        let mut paths: Vec<_> = self
+            .paths
+            .iter()
+            .filter(|(slot, _)| slot.0 == prefix)
+            .map(|(&(_, peer, id), path)| (peer, id, path))
+            .collect();
+        keep_min(&mut paths, |path| path.communities().contains(&LLGR_STALE));
+        keep_min(&mut paths, |path| {
+            Reverse(path.local_pref().unwrap_or(DEFAULT_LOCAL_PREF))
+        });
+        keep_min(&mut paths, as_path_len);
+        keep_min(&mut paths, |path| path.origin() as u8);
+        let all = paths.clone();
+        paths.retain(|(_, _, path)| {
+            let med = path.med().unwrap_or(0);
+            !all.iter().any(|(_, _, other)| {
+                neighbor_as(other) == neighbor_as(path) && other.med().unwrap_or(0) < med
+            })
+        });
+        keep_min(&mut paths, |path| {
+            matches!(path.source(), RouteSource::Ibgp { .. })
+        });
+        keep_min(&mut paths, |path| path.cluster_list().len());
+        keep_min(&mut paths, |path| match path.source() {
+            RouteSource::Ibgp { bgp_id, .. } => path.originator_id().unwrap_or(bgp_id),
+            _ => Ipv4Addr::UNSPECIFIED,
+        });
+        keep_min(&mut paths, bgp_id);
+        paths.into_iter().map(|(peer, id, _)| (peer, id)).collect()
     }
 
     fn slots(&self, prefix: u8) -> BTreeSet<(u8, Option<u32>)> {
@@ -265,15 +341,13 @@ fn check_rib(
             want.len()
         );
         if let Some(best) = best {
-            for other in &paths {
-                check!(
-                    "rib-best",
-                    best.best_path_cmp(other) != Ordering::Less,
-                    "step {step}, {key:?}: best path {:?} loses to {:?}",
-                    identity(best),
-                    identity(other)
-                );
-            }
+            let winners = model.best_slots(index);
+            check!(
+                "rib-best",
+                winners.contains(&slot_of(best)),
+                "step {step}, {key:?}: best path {:?} is not one of the RFC best {winners:?}",
+                identity(best)
+            );
         }
         if before[index as usize] != after[index as usize] {
             check!(
@@ -310,7 +384,7 @@ fn check_rib(
     );
 }
 
-fn check_order(model: &Model, rib: &LocRib) {
+fn check_order(model: &Model) {
     let mut reversed: LocRib = LocRib::new(LocRibConfig::default());
     for (&(index, peer, _), path) in model.paths.iter().rev() {
         let route = PendingRoute::Announce(RoutePath {
@@ -321,53 +395,14 @@ fn check_order(model: &Model, rib: &LocRib) {
     }
     for index in 0..6 {
         let key = prefix(index);
-        // Equally good paths may come out in either order; a strictly
-        // better one may not.
-        if let (Some(forward), Some(backward)) =
-            (rib.get_best_path(&key), reversed.get_best_path(&key))
-        {
+        if let Some(best) = reversed.get_best_path(&key) {
+            let winners = model.best_slots(index);
             check!(
                 "rib-order",
-                forward.best_path_cmp(backward) == Ordering::Equal,
-                "{key:?}: best path depends on arrival order: {:?} vs {:?}",
-                identity(forward),
-                identity(backward)
+                winners.contains(&slot_of(best)),
+                "{key:?}: best path depends on arrival order: {:?} is not one of {winners:?}",
+                identity(best)
             );
-        }
-    }
-}
-
-fn check_total_order(model: &Model) {
-    for index in 0..6 {
-        let paths: Vec<&Path> = model
-            .paths
-            .iter()
-            .filter(|(slot, _)| slot.0 == index)
-            .map(|(_, path)| path)
-            .collect();
-        for a in &paths {
-            for b in &paths {
-                check!(
-                    "rib-cmp:antisymmetric",
-                    a.best_path_cmp(b) == b.best_path_cmp(a).reverse(),
-                    "cmp({:?}, {:?}) is not the reverse of cmp(b, a)",
-                    identity(a),
-                    identity(b)
-                );
-                for c in &paths {
-                    let (ab, bc, ac) = (a.best_path_cmp(b), b.best_path_cmp(c), a.best_path_cmp(c));
-                    let ordered = ab != Ordering::Less && bc != Ordering::Less;
-                    let strict = ab == Ordering::Greater || bc == Ordering::Greater;
-                    check!(
-                        "rib-cmp:transitive",
-                        !ordered || (ac != Ordering::Less && (!strict || ac == Ordering::Greater)),
-                        "a >= b >= c ({ab:?}, {bc:?}) but cmp(a, c) is {ac:?}:\na = {:?}\nb = {:?}\nc = {:?}",
-                        identity(a),
-                        identity(b),
-                        identity(c)
-                    );
-                }
-            }
         }
     }
 }
@@ -417,6 +452,5 @@ fuzz_target!(|ops: Vec<Op>| {
         };
         check_rib(&rib, &model, &before, &changed, &delta, step);
     }
-    check_total_order(&model);
-    check_order(&model, &rib);
+    check_order(&model);
 });

@@ -196,7 +196,7 @@ warm.
 |---|---|---|
 | `bgp_message` | format flags, message type, body | no panic; serialize -> parse -> serialize is stable; an UPDATE keeps its routes and attributes; unicast NLRI match an independent decoder; other SAFIs never become unicast routes; no message grows past 4096 bytes |
 | `bgp_diff` | same as `bgp_message`, UPDATEs | rogg against bgpkit-parser: no session reset over an UPDATE both decoders read cleanly; same unicast routes and attributes |
-| `rib` | `arbitrary` ops: peer updates, peer down | Loc-RIB against a model: paths, best path, path IDs, counts, `RouteDelta`; best path independent of arrival order; `best_path_cmp` is a total order |
+| `rib` | `arbitrary` ops: peer updates, peer down | Loc-RIB against a model: paths, best path (against an RFC 4271 Section 9.1.2.2 elimination model), path IDs, counts, `RouteDelta`; best path independent of arrival order |
 | `session` | OPEN capability flags, then messages | an in-process server and a raw TCP peer: no task panics; a second peer is never reset and only gets valid UPDATEs (own AS first, no iBGP-only attributes, Partial bit on forwarded unknown attributes); no routes outlive the session |
 | `rtr_message` | an RTR PDU | no panic; serialize -> parse round trip |
 | `conf_parse` | rogg.conf text | no panic; print -> parse round trip; the printed config builds when the original does |

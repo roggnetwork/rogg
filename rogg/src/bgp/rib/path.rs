@@ -23,6 +23,7 @@ use crate::bgp::wire::msg_update::{
 };
 use crate::bgp::wire::msg_update_types::{AsPath, LargeCommunity, AS_TRANS};
 use crate::bgp::wire::multiprotocol::AfiSafi;
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -322,9 +323,9 @@ impl Path {
 }
 
 impl Path {
-    /// Compare paths for BGP best path selection per RFC 4271 Section 9.1.2.2
-    /// Returns Ordering::Greater if self is better (higher preference)
-    pub fn best_path_cmp(&self, other: &Self) -> std::cmp::Ordering {
+    /// Compare two paths per RFC 4271 Section 9.1.2.2. Greater means self is
+    /// better. Not a total order across neighbor ASes: use rank_paths.
+    fn best_path_cmp(&self, other: &Self) -> Ordering {
         // RFC 9494: LLGR_STALE routes are least preferred
         let self_llgr = self.attrs.communities.contains(&LLGR_STALE);
         let other_llgr = other.attrs.communities.contains(&LLGR_STALE);
@@ -434,6 +435,41 @@ impl Path {
     }
 }
 
+/// Order paths best first per RFC 4271 Section 9.1.2.2. MED ranks paths only
+/// from the same neighbor AS, so sorting all paths with best_path_cmp is not a
+/// total order. Sort each neighbor AS's paths, then repeatedly take the best of
+/// their heads, which never compare MED. Each pick is the RFC best of the rest.
+pub fn rank_paths<P: Borrow<Path>>(paths: &mut Vec<P>) {
+    let mut by_neighbor_as: Vec<(Option<u32>, Vec<P>)> = Vec::new();
+    for path in paths.drain(..) {
+        let neighbor = path.borrow().neighboring_as();
+        match by_neighbor_as.iter_mut().find(|(asn, _)| *asn == neighbor) {
+            Some((_, same_as)) => same_as.push(path),
+            None => by_neighbor_as.push((neighbor, vec![path])),
+        }
+    }
+    // Worst first, so each neighbor AS's best path is at the end.
+    for (_, same_as) in by_neighbor_as.iter_mut() {
+        same_as.sort_by(|worse, better| worse.borrow().best_path_cmp(better.borrow()));
+    }
+    loop {
+        let mut best: Option<(usize, &Path)> = None;
+        for (idx, (_, same_as)) in by_neighbor_as.iter().enumerate() {
+            let Some(head) = same_as.last().map(Borrow::borrow) else {
+                continue;
+            };
+            if best.is_none_or(|(_, best_head)| head.best_path_cmp(best_head) == Ordering::Greater)
+            {
+                best = Some((idx, head));
+            }
+        }
+        let Some((idx, _)) = best else { break };
+        if let Some(path) = by_neighbor_as[idx].1.pop() {
+            paths.push(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +514,70 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
             }),
+        }
+    }
+
+    #[test]
+    fn test_rank_paths() {
+        // (name, paths as (bgp_id, neighbor_as, med, local_pref), expected bgp_ids)
+        let tests = [
+            (
+                "MED within neighbor AS, then BGP ID across",
+                vec![(3, 100, 10, 100), (1, 100, 20, 100), (2, 200, 0, 100)],
+                vec![2, 3, 1],
+            ),
+            (
+                "MED not compared across neighbor ASes",
+                vec![(1, 100, 100, 100), (2, 200, 0, 100)],
+                vec![1, 2],
+            ),
+            (
+                "LOCAL_PREF before MED",
+                vec![(1, 100, 10, 100), (2, 100, 50, 200)],
+                vec![2, 1],
+            ),
+            (
+                "each neighbor AS ranked by MED",
+                vec![
+                    (1, 100, 30, 100),
+                    (2, 200, 20, 100),
+                    (3, 100, 10, 100),
+                    (4, 200, 5, 100),
+                ],
+                vec![3, 1, 4, 2],
+            ),
+            ("no paths", vec![], vec![]),
+        ];
+
+        for (name, specs, expected) in tests {
+            let paths: Vec<Path> = specs
+                .into_iter()
+                .map(|(bgp_id, asn, med, local_pref)| {
+                    let mut path = make_base_path();
+                    let attrs = path.attrs_mut();
+                    attrs.source = RouteSource::Ebgp {
+                        peer_ip: test_ip(bgp_id),
+                        bgp_id: test_bgp_id(bgp_id),
+                    };
+                    attrs.as_path[0].asn_list = vec![asn];
+                    attrs.med = Some(med);
+                    attrs.local_pref = Some(local_pref);
+                    path
+                })
+                .collect();
+            let mut reversed = paths.clone();
+            reversed.reverse();
+            for mut input in [paths, reversed] {
+                rank_paths(&mut input);
+                let ranked: Vec<u8> = input
+                    .iter()
+                    .filter_map(|path| match path.source() {
+                        RouteSource::Ebgp { bgp_id, .. } => Some(bgp_id.octets()[3]),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(ranked, expected, "test case: {name}");
+            }
         }
     }
 

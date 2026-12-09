@@ -15,7 +15,7 @@
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use rogg::bgp::rib::{Path, PathAttrs, RouteSource};
+use rogg::bgp::rib::{rank_paths, Path, PathAttrs, RouteSource};
 use rogg::bgp::rpki::vrp::RpkiValidation;
 use rogg::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
 use rogg::net::{IpNetwork, Ipv4Net};
@@ -207,7 +207,7 @@ pub fn calculate_expected_best_paths(peer_route_sets: &[PeerRouteSet]) -> HashMa
     let mut best_paths = HashMap::new();
     for (prefix, peer_routes) in routes_by_prefix {
         // Convert all routes to Path objects
-        let paths: Vec<Path> = peer_routes
+        let mut paths: Vec<Path> = peer_routes
             .iter()
             .map(|(peer_idx, route)| {
                 let peer_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1 + *peer_idx as u8));
@@ -218,7 +218,8 @@ pub fn calculate_expected_best_paths(peer_route_sets: &[PeerRouteSet]) -> HashMa
             .collect();
 
         // Select best path using BGP best path selection
-        if let Some(best) = paths.into_iter().max_by(|a, b| a.best_path_cmp(b)) {
+        rank_paths(&mut paths);
+        if let Some(best) = paths.into_iter().next() {
             best_paths.insert(prefix, best);
         }
     }

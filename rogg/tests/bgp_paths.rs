@@ -1020,6 +1020,111 @@ async fn test_med_comparison_restricted_to_same_as() {
 }
 
 #[tokio::test]
+async fn test_med_best_path_independent_of_arrival_order() {
+    // RFC 4271 Section 9.1.2.2(c): S2 loses on MED to S1 (same AS), then S3
+    // beats S1 on BGP ID. S3 must win whatever the arrival order.
+    //
+    //   S1(AS65001, MED=10, id 3.3.3.3) ---\
+    //   S2(AS65001, MED=20, id 1.1.1.1) ----+--- S4(AS65004)
+    //   S3(AS65002, MED=0,  id 2.2.2.2) ---/
+    let server1 = start_test_server(bgp_config(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(3, 3, 3, 3),
+        90,
+    ))
+    .await;
+    let server2 = start_test_server(bgp_config(
+        65001,
+        "127.0.0.2:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        90,
+    ))
+    .await;
+    let server3 = start_test_server(bgp_config(
+        65002,
+        "127.0.0.3:0",
+        Ipv4Addr::new(2, 2, 2, 2),
+        90,
+    ))
+    .await;
+    let server4 = start_test_server(bgp_config(
+        65004,
+        "127.0.0.4:0",
+        Ipv4Addr::new(4, 4, 4, 4),
+        90,
+    ))
+    .await;
+
+    for server in [&server1, &server2, &server3] {
+        server.add_peer(&server4).await;
+        server4.add_peer(server).await;
+        apply_permit_all_routes(server, &server4).await;
+    }
+    poll_until(
+        || async {
+            verify_peers(
+                &server4,
+                vec![
+                    server1.to_peer(BgpState::Established),
+                    server2.to_peer(BgpState::Established),
+                    server3.to_peer(BgpState::Established),
+                ],
+            )
+            .await
+        },
+        "Timeout waiting for peers to establish",
+    )
+    .await;
+
+    let s1_route = expected_route(
+        "10.0.0.0/24",
+        PathParams {
+            as_path: vec![as_sequence(vec![65001])],
+            med: Some(10),
+            ..PathParams::from_peer(&server1)
+        },
+    );
+    // Announce S1, S2, then S3, waiting for each to reach S4.
+    for (server, med) in [(&server1, 10), (&server2, 20)] {
+        announce_route(
+            server,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: "10.0.0.0/24".to_string(),
+                next_hop: "192.168.1.1".to_string(),
+                med: Some(med),
+                ..Default::default()
+            })),
+        )
+        .await;
+        poll_rib(&[(&server4, vec![s1_route.clone()])]).await;
+    }
+    announce_route(
+        &server3,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.0.0.0/24".to_string(),
+            next_hop: "192.168.3.1".to_string(),
+            med: Some(0),
+            ..Default::default()
+        })),
+    )
+    .await;
+
+    poll_rib(&[(
+        &server4,
+        vec![expected_route(
+            "10.0.0.0/24",
+            PathParams {
+                as_path: vec![as_sequence(vec![65002])],
+                med: Some(0),
+                ..PathParams::from_peer(&server3)
+            },
+        )],
+    )])
+    .await;
+}
+
+#[tokio::test]
 async fn test_normal_community_propagation() {
     let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
 

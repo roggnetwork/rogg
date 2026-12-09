@@ -37,7 +37,7 @@ pub use crate::conf::fs::SnapshotInfo;
 pub use peer::{BgpState, PeerStatistics};
 pub use policy::sets::DefinedSetType;
 pub use policy::PolicyResult;
-pub use rib::{Path, PathAttrs, Route, RouteKey, RouteSource};
+pub use rib::{rank_paths, Path, PathAttrs, Route, RouteKey, RouteSource};
 pub use rpki::manager::RpkiCacheState;
 pub use rpki::vrp::{RpkiValidation, Vrp};
 pub use server::ops_mgmt::PolicyInfoResponse;
