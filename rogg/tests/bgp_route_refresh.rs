@@ -20,6 +20,7 @@ pub use utils::*;
 use rogg::bgp::grpc::proto::ResetType;
 use rogg::bgp::wire::msg::BgpMessage;
 use rogg::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
+use rogg::conf::bgp::PeerConfig as ConfPeerConfig;
 use std::net::Ipv4Addr;
 
 /// Create server with a passive peer and connect FakePeer with basic route refresh.
@@ -273,6 +274,62 @@ async fn test_sender_wraps_with_borr_eorr() {
         "Expected EoRR, got {:?}",
         msg
     );
+}
+
+/// RFC 7313 Section 4: with MRAI set, the queued UPDATEs of a resend must go
+/// out before EoRR.
+#[tokio::test]
+async fn test_eorr_after_mrai_queued_updates() {
+    let mut config = test_config(65001, 1);
+    config
+        .insert_peer(ConfPeerConfig {
+            address: "127.0.0.2".to_string(),
+            passive_mode: true,
+            min_route_advertisement_interval_secs: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    let server = start_test_server(config).await;
+    let mut fake = FakePeer::connect_and_handshake_enhanced_rr(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_permit_all(&server, "127.0.0.2").await;
+
+    // The second route waits in the MRAI queue
+    for prefix in ["10.0.0.0/24", "10.0.1.0/24"] {
+        announce_route(
+            &server,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: prefix.to_string(),
+                next_hop: "127.0.0.2".to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+    }
+
+    fake.send_raw(&build_raw_route_refresh(1, 0, 1)).await;
+
+    let mut updates_after_borr = 0;
+    let mut seen_borr = false;
+    loop {
+        match fake.read_message().await {
+            BgpMessage::RouteRefresh(rr) if rr.subtype == RouteRefreshSubtype::BoRR => {
+                seen_borr = true;
+            }
+            BgpMessage::RouteRefresh(rr) if rr.subtype == RouteRefreshSubtype::EoRR => break,
+            BgpMessage::Update(_) if seen_borr => updates_after_borr += 1,
+            _ => {}
+        }
+    }
+    assert!(seen_borr, "expected BoRR before EoRR");
+    // Both routes share attributes, so the resend is one UPDATE
+    assert_eq!(updates_after_borr, 1, "resent UPDATE must precede EoRR");
 }
 
 /// RFC 7313: Stale TTL timer sweeps stale routes when EoRR is not received.

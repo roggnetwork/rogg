@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::fsm::FsmEvent;
-use super::{BgpOpenParams, PeerCapabilities, PendingRoute};
+use super::{BgpOpenParams, PeerCapabilities, PendingRoute, QueuedMessage};
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::metrics;
 use crate::bgp::server::ops::ServerOp;
@@ -29,7 +29,9 @@ use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::LlgrConfig;
 use crate::telemetry::Unit;
 use std::io;
+use std::mem;
 use std::net::Ipv4Addr;
+use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 
 use crate::conf::bgp::{AddPathSend, PeerConfig};
@@ -698,6 +700,34 @@ impl Peer {
         self.statistics.update_sent += 1;
         // RFC 4271 Section 4.4: sending an UPDATE restarts the KeepaliveTimer
         self.fsm.timers.reset_keepalive_timer();
+        Ok(())
+    }
+
+    pub(super) async fn send_route_refresh(&mut self, bytes: Vec<u8>) -> Result<(), io::Error> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
+        conn.tx.write_all(&bytes).await?;
+        self.statistics.route_refresh_sent += 1;
+        Ok(())
+    }
+
+    /// Send the queue in order. Only the MRAI timer calls this.
+    pub(super) async fn flush_send_queue(&mut self) -> Result<(), io::Error> {
+        let mut sent_update = false;
+        for msg in mem::take(&mut self.send_queue) {
+            match msg {
+                QueuedMessage::Update(bytes) => {
+                    self.send_update(bytes).await?;
+                    sent_update = true;
+                }
+                QueuedMessage::RouteRefresh(bytes) => self.send_route_refresh(bytes).await?,
+            }
+        }
+        if sent_update {
+            self.last_update_sent = Some(Instant::now());
+        }
         Ok(())
     }
 }
