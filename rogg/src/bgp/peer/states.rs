@@ -687,7 +687,7 @@ pub(super) mod tests {
             established_at: None,
             mrai_interval: Duration::from_secs(0),
             last_update_sent: None,
-            pending_updates: Vec::new(),
+            send_queue: Vec::new(),
             sent_open: None,
             received_open: None,
             capabilities: PeerCapabilities::default(),

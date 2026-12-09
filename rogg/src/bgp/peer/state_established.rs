@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::fsm::{BgpState, FsmEvent};
-use super::{Peer, PeerError, PeerOp};
+use super::{Peer, PeerError, PeerOp, QueuedMessage};
 use crate::bgp::log::{debug, error, info, warn};
 use crate::bgp::metrics;
 use crate::bgp::types::PeerDownReason;
@@ -22,7 +22,6 @@ use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMes
 use crate::bgp::wire::msg_route_refresh::{RouteRefreshMessage, RouteRefreshSubtype};
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::telemetry::Unit;
-use std::mem;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
@@ -125,9 +124,12 @@ impl Peer {
                 }
             };
 
-            // Calculate next MRAI send time for pending updates
-            let next_send_time = if !self.pending_updates.is_empty() {
-                self.last_update_sent.map(|t| t + self.mrai_interval)
+            // RFC 4271 Section 9.2.1.1: send the queue once MRAI allows
+            let next_send_time = if !self.send_queue.is_empty() {
+                Some(
+                    self.last_update_sent
+                        .map_or_else(Instant::now, |t| t + self.mrai_interval),
+                )
             } else {
                 None
             };
@@ -191,22 +193,7 @@ impl Peer {
                 Some(msg) = self.peer_rx.recv() => {
                     match msg {
                         PeerOp::SendUpdate(update_bytes) => {
-                            // RFC 4271 9.2.1.1: MRAI rate limiting
-                            let can_send = self.mrai_interval.is_zero() ||
-                                self.last_update_sent.is_none_or(|t| t.elapsed() >= self.mrai_interval);
-
-                            if can_send {
-                                // Send immediately
-                                if let Err(e) = self.send_update(update_bytes).await {
-                                    error!(peer_ip = %peer_ip, error = %e, "failed to send UPDATE");
-                                    self.disconnect(true, PeerDownReason::LocalNoNotification(FsmEvent::BgpUpdateReceived));
-                                    return false;
-                                }
-                                self.last_update_sent = Some(Instant::now());
-                            } else {
-                                // Queue for later
-                                self.pending_updates.push(update_bytes);
-                            }
+                            self.send_queue.push(QueuedMessage::Update(update_bytes));
                         }
                         PeerOp::GetStatistics(response) => {
                             let _ = response.send(self.statistics.clone());
@@ -246,22 +233,9 @@ impl Peer {
                                 safi,
                                 subtype,
                             };
-                            if let Some(conn) = &mut self.conn {
-                                if let Err(e) = conn.tx.write_all(&refresh_msg.serialize()).await {
-                                    error!(peer_ip = %peer_ip,
-                                           afi = ?afi,
-                                           safi = ?safi,
-                                           error = %e,
-                                           "failed to send ROUTE_REFRESH");
-                                } else {
-                                    self.statistics.route_refresh_sent += 1;
-                                    info!(peer_ip = %peer_ip,
-                                          afi = ?afi,
-                                          safi = ?safi,
-                                          subtype = ?subtype,
-                                          "sent ROUTE_REFRESH");
-                                }
-                            }
+                            info!(peer_ip = %peer_ip, ?afi, ?safi, ?subtype, "queued ROUTE_REFRESH");
+                            self.send_queue
+                                .push(QueuedMessage::RouteRefresh(refresh_msg.serialize()));
                         }
                         PeerOp::HardReset => {
                             info!(peer_ip = %peer_ip, "hard reset requested");
@@ -339,8 +313,8 @@ impl Peer {
                                 if all_complete {
                                     // Send EOR markers for all negotiated AFI/SAFIs
                                     let afi_safis: Vec<_> = gr_state.afi_safis.iter().copied().collect();
-                                    if let Err(e) = self.send_eor_markers(&afi_safis).await {
-                                        error!(peer_ip = %peer_ip, error = %e, "failed to send EOR markers");
+                                    if let Err(e) = self.queue_eor_markers(&afi_safis) {
+                                        error!(peer_ip = %peer_ip, error = %e, "failed to queue EOR markers");
                                     }
                                 }
                             }
@@ -382,17 +356,13 @@ impl Peer {
                     self.flush_pending_routes();
                 }
 
-                // MRAI timer - send pending updates when timer expires
+                // MRAI timer - send the queue
                 _ = sleep_future, if next_send_time.is_some() => {
-                    let updates = mem::take(&mut self.pending_updates);
-                    for update in updates {
-                        if let Err(e) = self.send_update(update).await {
-                            error!(peer_ip = %peer_ip, error = %e, "failed to send queued UPDATE");
-                            self.disconnect(true, PeerDownReason::LocalNoNotification(FsmEvent::BgpUpdateReceived));
-                            return false;
-                        }
+                    if let Err(e) = self.flush_send_queue().await {
+                        error!(peer_ip = %peer_ip, error = %e, "failed to send queued messages");
+                        self.disconnect(true, PeerDownReason::LocalNoNotification(FsmEvent::BgpUpdateReceived));
+                        return false;
                     }
-                    self.last_update_sent = Some(Instant::now());
                 }
             }
 

@@ -37,7 +37,6 @@ use std::time::{Duration, Instant};
 
 use crate::bgp::metrics;
 use crate::telemetry::{MetricRecord, Unit, Value};
-use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -289,6 +288,13 @@ pub struct LocalConfig {
     pub llgr: Option<LlgrConfig>,
 }
 
+/// A serialized message in the outbound queue.
+#[derive(Debug)]
+enum QueuedMessage {
+    Update(Vec<u8>),
+    RouteRefresh(Vec<u8>),
+}
+
 /// A pending route announcement or withdrawal awaiting flush to server.
 #[derive(Debug, Clone)]
 pub enum PendingRoute {
@@ -530,8 +536,9 @@ pub struct Peer {
     established_at: Option<Instant>,
     /// RFC 4271 9.2.1.1: Last time we sent an UPDATE
     last_update_sent: Option<Instant>,
-    /// Queued serialized UPDATE messages waiting for MRAI timer
-    pending_updates: Vec<Vec<u8>>,
+    /// UPDATEs and ROUTE-REFRESHes, sent in order by the MRAI timer so none
+    /// overtakes another
+    send_queue: Vec<QueuedMessage>,
     /// MinRouteAdvertisementIntervalTimer from config
     mrai_interval: Duration,
     /// OPEN message sent to peer (for BMP PeerUp)
@@ -576,7 +583,7 @@ impl Peer {
                 config.min_route_advertisement_interval_secs.unwrap_or(0),
             ),
             last_update_sent: None,
-            pending_updates: Vec::new(),
+            send_queue: Vec::new(),
             peer_rx,
             server_tx,
             local_config,
@@ -800,7 +807,7 @@ impl Peer {
         self.conn_dialed = false;
         self.established_at = None;
         // MRAI state belongs to the session (RFC 4271 Section 9.2.1.1).
-        self.pending_updates.clear();
+        self.send_queue.clear();
         self.last_update_sent = None;
         self.fsm.timers.stop_hold_timer();
         self.fsm.timers.stop_keepalive_timer();
@@ -926,12 +933,7 @@ impl Peer {
     /// RFC 4724: "The End-of-RIB marker MUST be sent by a BGP speaker to its peer once
     /// it completes the initial routing update for an address family after the BGP session
     /// is established." This helps routing convergence in general, not just for GR.
-    async fn send_eor_markers(&mut self, afi_safis: &[AfiSafi]) -> Result<(), io::Error> {
-        let conn = self
-            .conn
-            .as_mut()
-            .ok_or_else(|| io::Error::new(std::io::ErrorKind::NotConnected, "no TCP connection"))?;
-
+    fn queue_eor_markers(&mut self, afi_safis: &[AfiSafi]) -> Result<(), io::Error> {
         let gr_state = self
             .gr_state
             .as_mut()
@@ -952,10 +954,10 @@ impl Peer {
             let format = self.capabilities.send_format(self.session_type);
             let eor_msg = UpdateMessage::new_eor(afi_safi.afi, afi_safi.safi, format);
 
-            // Send EOR
-            conn.tx.write_all(&eor_msg.serialize()).await?;
+            self.send_queue
+                .push(QueuedMessage::Update(eor_msg.serialize()));
             gr_state.eor_sent.insert(*afi_safi);
-            info!(peer_ip = %self.addr, %afi_safi, "sent End-of-RIB marker");
+            info!(peer_ip = %self.addr, %afi_safi, "queued End-of-RIB marker");
         }
 
         Ok(())
@@ -1147,7 +1149,7 @@ pub mod test_helpers {
             established_at: None,
             mrai_interval: Duration::from_secs(0),
             last_update_sent: None,
-            pending_updates: Vec::new(),
+            send_queue: Vec::new(),
             sent_open: None,
             received_open: None,
             capabilities: PeerCapabilities::default(),
