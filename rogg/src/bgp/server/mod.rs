@@ -381,6 +381,8 @@ pub struct PeerInfo {
     pub llgr_timers: ServerOpTimers<AfiSafi>,
     /// RFC 7313: Running enhanced route refresh stale timers per AFI/SAFI
     pub rr_stale_timers: ServerOpTimers<AfiSafi>,
+    /// Start of the last route refresh resend per AFI/SAFI.
+    pub last_resend: HashMap<AfiSafi, Instant>,
     /// Identity of the BMP session if a PeerUp has been emitted for it.
     /// Reused for the matching PeerDown for exactly-once PeerUp/PeerDown.
     pub bmp_session: Option<BmpPeerIdentity>,
@@ -462,6 +464,7 @@ impl PeerInfo {
             disabled_afi_safi: HashSet::new(),
             llgr_timers: ServerOpTimers::new(),
             rr_stale_timers: ServerOpTimers::new(),
+            last_resend: HashMap::new(),
             bmp_session: None,
         }
     }

@@ -646,6 +646,7 @@ impl Peer {
                     peer_ip: self.addr,
                     afi,
                     safi,
+                    received_at: Instant::now(),
                 });
             }
             RouteRefreshSubtype::BoRR => {
