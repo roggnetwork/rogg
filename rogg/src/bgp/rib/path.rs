@@ -19,7 +19,8 @@ use crate::bgp::wire::community::LLGR_STALE;
 use crate::bgp::wire::merge_as_paths;
 use crate::bgp::wire::msg::AfiSafiMask;
 use crate::bgp::wire::msg_update::{
-    Aggregator, AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, PathAttribute, UpdateMessage,
+    Aggregator, AsPathSegment, AsPathSegmentType, NextHopAddr, NlriField, Origin, PathAttribute,
+    UpdateMessage,
 };
 use crate::bgp::wire::msg_update_types::{AsPath, LargeCommunity, AS_TRANS};
 use crate::bgp::wire::multiprotocol::AfiSafi;
@@ -182,16 +183,20 @@ impl Path {
 }
 
 impl Path {
-    /// Create a Path from an UPDATE message. Returns None if required attributes are missing.
-    /// peer_supports_4byte_asn: Whether the peer that sent this UPDATE supports 4-byte ASN
+    /// Path for the routes in `field` of an UPDATE. Returns None if required
+    /// attributes are missing.
     pub fn from_update_msg(
         update_msg: &UpdateMessage,
+        field: NlriField,
         source: RouteSource,
         peer_supports_4byte_asn: bool,
     ) -> Option<Self> {
+        let next_hop = match field {
+            NlriField::Classic => update_msg.next_hop_attr()?,
+            NlriField::MpReach => update_msg.mp_reach_next_hop()?,
+        };
         let origin = update_msg.origin()?;
         let as_path_segments = update_msg.as_path()?;
-        let next_hop = update_msg.next_hop()?;
 
         let as_path =
             Self::merge_as4_path_if_needed(update_msg, as_path_segments, peer_supports_4byte_asn);
@@ -875,7 +880,7 @@ mod tests {
         };
         let prefix: IpNetwork = "10.0.0.0/24".parse().unwrap();
         let update = UpdateMessage::new(&path, vec![prefix], DEFAULT_FORMAT);
-        let path = Path::from_update_msg(&update, source, false);
+        let path = Path::from_update_msg(&update, NlriField::Classic, source, false);
         assert!(path.is_some());
         let path = path.unwrap();
         assert_eq!(path.origin(), Origin::IGP);
@@ -889,7 +894,7 @@ mod tests {
 
         // Missing required attrs -> None
         let empty_update = UpdateMessage::new_withdraw(vec![], DEFAULT_FORMAT);
-        assert!(Path::from_update_msg(&empty_update, source, false).is_none());
+        assert!(Path::from_update_msg(&empty_update, NlriField::Classic, source, false).is_none());
     }
 
     #[test]

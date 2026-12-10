@@ -14,7 +14,7 @@
 
 use crate::bgp::log::{info, warn};
 use crate::bgp::rib::{Path, RouteKey, RoutePath, RouteSource};
-use crate::bgp::wire::msg_update::UpdateMessage;
+use crate::bgp::wire::msg_update::{NlriField, UpdateMessage};
 use std::sync::Arc;
 
 use super::{Peer, RouteChanges, SessionType, Withdrawal};
@@ -62,23 +62,39 @@ impl Peer {
         let Some(peer_bgp_id) = self.bgp_id else {
             return vec![];
         };
-
         let session_type = self.session_type.unwrap_or(SessionType::Ebgp);
         let source =
             RouteSource::from_session(session_type, self.addr, peer_bgp_id, self.config.rr_client);
 
-        let peer_supports_4byte_asn = self.capabilities.four_octet_asn.is_some();
-        let nlri_list = update_msg.nlri_list();
+        [NlriField::Classic, NlriField::MpReach]
+            .into_iter()
+            .flat_map(|field| self.received_routes(update_msg, field, source))
+            .collect()
+    }
 
-        let Some(path) = Path::from_update_msg(update_msg, source, peer_supports_4byte_asn) else {
-            if !nlri_list.is_empty() {
-                warn!(peer_ip = %self.addr, "UPDATE has NLRI but missing required attributes, skipping announcements");
-            }
+    /// Routes in `field` of the UPDATE.
+    fn received_routes(
+        &self,
+        update_msg: &UpdateMessage,
+        field: NlriField,
+        source: RouteSource,
+    ) -> Vec<RoutePath> {
+        let (nlri, ls_nlri) = match field {
+            NlriField::Classic => (update_msg.classic_nlri().to_vec(), vec![]),
+            NlriField::MpReach => (update_msg.mp_reach_nlri(), update_msg.ls_nlri_list()),
+        };
+        if nlri.is_empty() && ls_nlri.is_empty() {
+            return vec![];
+        }
+        let peer_supports_4byte_asn = self.capabilities.four_octet_asn.is_some();
+        let Some(path) = Path::from_update_msg(update_msg, field, source, peer_supports_4byte_asn)
+        else {
+            warn!(peer_ip = %self.addr, "UPDATE has NLRI but missing required attributes, skipping announcements");
             return vec![];
         };
 
         let mut announced = Vec::new();
-        for entry in &nlri_list {
+        for entry in &nlri {
             let mut path_clone = path.clone();
             path_clone.remote_path_id = entry.path_id;
             let path_arc = Arc::new(path_clone);
@@ -88,18 +104,13 @@ impl Peer {
                 path: path_arc,
             });
         }
-
-        // BGP-LS NLRIs share the same Path (same attributes in the UPDATE).
-        // All NLRIs in a single UPDATE share the same path attributes (RFC 4271 Section 4.3).
-        for ls_nlri in update_msg.ls_nlri_list() {
-            let path_arc = Arc::new(path.clone());
+        for ls_nlri in ls_nlri {
             info!(nlri_type = ls_nlri.nlri_type, peer_ip = %self.addr, "announcing LS route");
             announced.push(RoutePath {
                 key: RouteKey::LinkState(Box::new(ls_nlri)),
-                path: path_arc,
+                path: Arc::new(path.clone()),
             });
         }
-
         announced
     }
 }
