@@ -71,7 +71,8 @@ no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
   [docs/content/metrics.md](docs/content/metrics.md), [docs/content/library.md](docs/content/library.md).
 
 Read the relevant one before changing that area. Update it when you change
-behavior it describes.
+behavior it describes. In `docs/`, write what a human would write: short,
+plain, and without every detail.
 
 ## Commands
 
