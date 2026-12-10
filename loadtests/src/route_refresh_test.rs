@@ -14,14 +14,12 @@
 
 //! Load tests for ROUTE-REFRESH and BoRR/EoRR floods.
 
-use crate::load_test::{
-    create_load_test_policies, establish_upstream_peers, BgpClient, BgpdProcess, ROUTES_PER_UPDATE,
+use crate::utils::{
+    announce, create_load_test_policies, establish_upstream_peers, wait_for_routes, BgpClient,
+    BgpdProcess,
 };
-use crate::sender::SenderConnection;
 use crate::{create_update_message, generate_test_routes};
-use rogg::bgp::grpc::proto::{
-    AddPeerRequest, GetServerInfoRequest, SessionConfig, SetPolicyAssignmentRequest,
-};
+use rogg::bgp::grpc::proto::{AddPeerRequest, SessionConfig, SetPolicyAssignmentRequest};
 use rogg::bgp::wire::msg::{
     read_bgp_message, read_bgp_message_bytes, AfiSafiMask, BgpMessage, Message, MessageFormat,
 };
@@ -30,12 +28,11 @@ use rogg::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use rogg::bgp::wire::msg_update_types::Origin;
 use rogg::net::IpNetwork;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::TcpSocket;
 use tokio::sync::mpsc;
-use tokio::time::sleep;
 
 const TABLE_ROUTES: usize = 200_000;
 const REQUESTS: usize = 100;
@@ -80,37 +77,6 @@ const EORR: [u8; 23] = [
     0, 23, 5, // length, ROUTE-REFRESH
     0, 1, 2, 1, // AFI 1, EoRR, SAFI 1
 ];
-
-/// Announce `prefixes` from the upstream peer.
-async fn announce(upstream: &mut SenderConnection, prefixes: &[IpNetwork]) {
-    for chunk in prefixes.chunks(ROUTES_PER_UPDATE) {
-        let msg = create_update_message(
-            chunk.to_vec(),
-            upstream.next_hop,
-            vec![upstream.local_asn],
-            Origin::IGP,
-            None,
-            None,
-            vec![],
-        );
-        upstream.stream.write_all(&msg).await.unwrap();
-    }
-}
-
-/// Wait until the Loc-RIB holds `count` routes.
-async fn wait_for_routes(client: &mut BgpClient, count: usize) {
-    loop {
-        let info = client
-            .get_server_info(GetServerInfoRequest {})
-            .await
-            .unwrap()
-            .into_inner();
-        if info.num_routes == count as u64 {
-            return;
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-}
 
 /// UPDATE from the flooder for `prefix`.
 fn flooder_update(prefix: IpNetwork) -> Vec<u8> {

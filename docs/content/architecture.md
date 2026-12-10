@@ -34,6 +34,14 @@ The daemon is a set of tasks that send each other messages:
   lives as long as the peer is configured and reconnects after failures.
 - **A BMP task** sends events to one monitoring collector.
 
+Each peer has 4 route update permits. Every `PeerUpdate` it sends to the
+server takes one, and the permit goes back when the server drops the op.
+With no permit free, the peer task stops reading its connection, so TCP
+flow control slows down a peer that sends faster than the server keeps
+up, and other peers' routes wait behind at most 4 of its updates.
+Keepalives and timers keep running, and messages left unread still count
+as received for the hold timer.
+
 ## Routes
 
 ### Terms
