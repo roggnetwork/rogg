@@ -377,3 +377,48 @@ async fn test_eorr_sweeps_all_routes() {
     // All routes should be purged
     poll_route_withdrawal(&[&server]).await;
 }
+
+/// RFC 7313 Section 4: an UPDATE received just before BoRR belongs to the
+/// old set, so BoRR marks it stale and EoRR purges it if not re-advertised.
+#[tokio::test]
+async fn test_update_before_borr_marked_stale() {
+    let (server, mut fake) = setup_enhanced_rr_peers().await;
+
+    fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+
+    let update = |nlri: &[u8]| {
+        build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_empty(),
+                &attr_next_hop(fake.address.parse().unwrap()),
+                &attr_local_pref(100),
+            ],
+            nlri,
+            None,
+        )
+    };
+    // One write: UPDATE 10.0.2.0/24, BoRR, UPDATE 10.0.1.0/24, EoRR, then
+    // 10.0.3.0/24 so we know when the server has processed the EoRR.
+    let mut bytes = update(&[24, 10, 0, 2]);
+    bytes.extend(build_raw_route_refresh(1, 1, 1));
+    bytes.extend(update(&[24, 10, 0, 1]));
+    bytes.extend(build_raw_route_refresh(1, 2, 1));
+    bytes.extend(update(&[24, 10, 0, 3]));
+    fake.send_raw(&bytes).await;
+
+    poll_until(
+        || async { has_route(&server, "10.0.3.0/24").await },
+        "Timeout waiting for 10.0.3.0/24",
+    )
+    .await;
+    assert!(
+        !has_route(&server, "10.0.2.0/24").await,
+        "10.0.2.0/24 sent before BoRR should be purged by EoRR"
+    );
+    assert!(
+        has_route(&server, "10.0.1.0/24").await,
+        "10.0.1.0/24 should survive EoRR"
+    );
+}
