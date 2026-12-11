@@ -22,7 +22,7 @@ use std::net::Ipv4Addr;
 use rogg::bgp::grpc::proto::{
     remove_route_request, AfiSafiConfig, BgpState, ListRoutesRequest, LsAttribute, LsLinkAttribute,
     LsLinkDescriptor, LsNlri, LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsPrefixAttribute,
-    LsPrefixDescriptor, LsProtocolId, RemoveRouteRequest, Route, SessionConfig,
+    LsPrefixDescriptor, LsProtocolId, LsTlv, RemoveRouteRequest, Route, SessionConfig,
 };
 
 fn ls_peer_config() -> PeerConfig {
@@ -217,40 +217,58 @@ async fn test_ls_capability_negotiation_and_filtering() {
 async fn test_ls_route_withdrawal() {
     let (server1, server2) = setup_two_peered_servers(ls_peer_config()).await;
 
-    let nlri = make_ls_node_nlri(65002, &[10, 0, 0, 2]);
+    let mut prefix_with_unknown = make_ls_prefix_v4_nlri(65002, &[10, 0, 0, 2], &[24, 10, 99, 1]);
+    if let Some(desc) = prefix_with_unknown.prefix_descriptors.as_mut() {
+        desc.unknown = vec![
+            LsTlv {
+                r#type: 1540,
+                value: vec![],
+            },
+            LsTlv {
+                r#type: 28161,
+                value: vec![0x00, 0x2a],
+            },
+        ];
+    }
 
-    announce_route(
-        &server2,
-        RouteParams::Ls(Box::new(LsRouteParams {
-            nlri: Some(nlri.clone()),
-            attribute: Some(make_ls_node_attr("router2")),
-            next_hop: Some(server2.address.to_string()),
-        })),
-    )
-    .await;
+    let cases = [
+        ("node", make_ls_node_nlri(65002, &[10, 0, 0, 2])),
+        ("prefix with unknown TLVs", prefix_with_unknown),
+    ];
+    for (name, nlri) in cases {
+        announce_route(
+            &server2,
+            RouteParams::Ls(Box::new(LsRouteParams {
+                nlri: Some(nlri.clone()),
+                attribute: Some(make_ls_node_attr("router2")),
+                next_hop: Some(server2.address.to_string()),
+            })),
+        )
+        .await;
 
-    poll_route_exists(
-        &server1,
-        expected_route(
-            nlri.clone(),
-            ls_path_params(&server2, make_ls_node_attr("router2")),
-        ),
-    )
-    .await;
+        poll_route_exists(
+            &server1,
+            expected_route(
+                nlri.clone(),
+                ls_path_params(&server2, make_ls_node_attr("router2")),
+            ),
+        )
+        .await;
 
-    server2
-        .client
-        .remove_route(RemoveRouteRequest {
-            key: Some(remove_route_request::Key::LsNlri(Box::new(nlri))),
-        })
-        .await
-        .unwrap();
+        server2
+            .client
+            .remove_route(RemoveRouteRequest {
+                key: Some(remove_route_request::Key::LsNlri(Box::new(nlri))),
+            })
+            .await
+            .unwrap();
 
-    poll_until(
-        || async { get_ls_routes(&server1).await.is_empty() },
-        "Timeout waiting for LS route withdrawal",
-    )
-    .await;
+        poll_until(
+            || async { get_ls_routes(&server1).await.is_empty() },
+            &format!("{name}: LS route not withdrawn"),
+        )
+        .await;
+    }
 }
 
 /// Inject Node, Link, and PrefixV4 NLRIs. All three should propagate.

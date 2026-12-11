@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp::wire::multiprotocol::Safi;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use super::bgpls::{LsTlv, LsTlvType};
@@ -396,7 +396,8 @@ fn parse_ls_nlri_descriptors(
 ) -> Result<LsDescriptors, LsNlriError> {
     let tlvs = parse_tlv_list(bytes)?;
     validate_tlv_ordering(&tlvs)?;
-    let mut tlv_map: HashMap<u16, Vec<LsTlv>> = HashMap::new();
+    // Type order is wire order, so unknown TLVs keep it.
+    let mut tlv_map: BTreeMap<u16, Vec<LsTlv>> = BTreeMap::new();
     for tlv in tlvs {
         tlv_map.entry(tlv.tlv_type).or_default().push(tlv);
     }
@@ -572,7 +573,7 @@ fn parse_node_descriptor(bytes: &[u8]) -> Result<NodeDescriptor, LsNlriError> {
 
 /// Parse Link Descriptor TLVs (RFC 9552 Table 4).
 fn parse_link_descriptor(
-    tlv_map: &HashMap<u16, Vec<LsTlv>>,
+    tlv_map: &BTreeMap<u16, Vec<LsTlv>>,
 ) -> Result<LinkDescriptor, LsNlriError> {
     let mut desc = LinkDescriptor::default();
 
@@ -666,7 +667,7 @@ fn parse_link_descriptor(
 
 /// Parse Prefix Descriptor TLVs (RFC 9552 Table 5).
 fn parse_prefix_descriptor(
-    tlv_map: &HashMap<u16, Vec<LsTlv>>,
+    tlv_map: &BTreeMap<u16, Vec<LsTlv>>,
 ) -> Result<PrefixDescriptor, LsNlriError> {
     let mut desc = PrefixDescriptor::default();
 
@@ -1190,34 +1191,51 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_link_descriptor_tlv_preserved() {
-        let entry = build_ls_nlri(
-            LsNlriType::Link,
-            LsProtocolId::OspfV2,
-            1,
-            LsDescriptors::Link {
-                local_node: sample_node(65001, &[10, 0, 0, 1]),
-                remote_node: sample_node(65002, &[10, 0, 0, 2]),
-                link_descriptors: LinkDescriptor {
-                    unknown: vec![LsTlv {
-                        tlv_type: 9999,
-                        value: vec![0x01, 0x02, 0x03],
-                    }],
-                    ..Default::default()
-                },
+    fn test_unknown_descriptor_tlvs_preserved() {
+        let unknown = vec![
+            LsTlv {
+                tlv_type: 1540,
+                value: vec![],
             },
-            None,
-        );
-        let parsed = round_trip(std::slice::from_ref(&entry));
-        match &unwrap_body(&parsed[0]).descriptors {
-            LsDescriptors::Link {
-                link_descriptors, ..
-            } => {
-                assert_eq!(link_descriptors.unknown.len(), 1);
-                assert_eq!(link_descriptors.unknown[0].tlv_type, 9999);
-            }
-            _ => panic!("expected Link"),
-        }
+            LsTlv {
+                tlv_type: 28161,
+                value: vec![0x00, 0x2a],
+            },
+        ];
+        let entries = vec![
+            build_ls_nlri(
+                LsNlriType::Link,
+                LsProtocolId::OspfV2,
+                1,
+                LsDescriptors::Link {
+                    local_node: sample_node(65001, &[10, 0, 0, 1]),
+                    remote_node: sample_node(65002, &[10, 0, 0, 2]),
+                    link_descriptors: LinkDescriptor {
+                        unknown: unknown.clone(),
+                        ..Default::default()
+                    },
+                },
+                None,
+            ),
+            build_ls_nlri(
+                LsNlriType::PrefixV4,
+                LsProtocolId::IsIsL2,
+                1,
+                LsDescriptors::PrefixV4 {
+                    local_node: sample_node(65010, &[1, 1, 1, 1]),
+                    prefix_descriptors: PrefixDescriptor {
+                        ip_reachability: Some(vec![24, 10, 99, 1]),
+                        unknown,
+                        ..Default::default()
+                    },
+                },
+                None,
+            ),
+        ];
+        let bytes = write_ls_nlri_list(&entries);
+        let parsed = parse_ls_nlri_list(&bytes, Safi::LinkState).unwrap();
+        assert_eq!(parsed, entries);
+        assert_eq!(write_ls_nlri_list(&parsed), bytes);
     }
 
     #[test]
