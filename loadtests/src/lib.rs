@@ -18,6 +18,8 @@ pub mod sender;
 
 #[cfg(test)]
 mod load_test;
+#[cfg(test)]
+mod route_refresh_test;
 
 // Re-export for convenience
 pub use route_generator::calculate_expected_best_paths;

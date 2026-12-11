@@ -81,6 +81,7 @@ pub enum ServerOp {
         peer_ip: IpAddr,
         afi: Afi,
         safi: Safi,
+        received_at: Instant,
     },
     /// RFC 7313: Beginning of Route Refresh from peer
     RouteRefreshBoRR {
@@ -181,8 +182,14 @@ impl BgpServer {
                     peer.admin_state = state;
                 }
             }
-            ServerOp::RouteRefresh { peer_ip, afi, safi } => {
-                self.handle_route_refresh(peer_ip, afi, safi).await;
+            ServerOp::RouteRefresh {
+                peer_ip,
+                afi,
+                safi,
+                received_at,
+            } => {
+                self.handle_route_refresh(peer_ip, afi, safi, received_at)
+                    .await;
             }
             ServerOp::RouteRefreshBoRR { peer_ip, afi, safi } => {
                 self.handle_route_refresh_borr(peer_ip, afi, safi).await;
@@ -669,9 +676,30 @@ impl BgpServer {
         info!(%peer_ip, "max prefix terminate: session torn down");
     }
 
-    async fn handle_route_refresh(&mut self, peer_ip: IpAddr, afi: Afi, safi: Safi) {
-        info!(%peer_ip, ?afi, ?safi, "processing ROUTE_REFRESH");
+    async fn handle_route_refresh(
+        &mut self,
+        peer_ip: IpAddr,
+        afi: Afi,
+        safi: Safi,
+        received_at: Instant,
+    ) {
+        let Some(peer_info) = self.peers.get_mut(&peer_ip) else {
+            return;
+        };
+        // A resend that started after the request was received answers it
+        let afi_safi = AfiSafi::new(afi, safi);
+        if peer_info
+            .last_resend
+            .get(&afi_safi)
+            .is_some_and(|started| received_at < *started)
+        {
+            debug!(%peer_ip, %afi_safi, "ROUTE_REFRESH already answered by a later resend");
+            return;
+        }
         let start = Instant::now();
+        peer_info.last_resend.insert(afi_safi, start);
+
+        info!(%peer_ip, ?afi, ?safi, "processing ROUTE_REFRESH");
 
         let enhanced = self
             .peers

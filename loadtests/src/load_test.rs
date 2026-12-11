@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 use tonic::transport::Channel;
 
-type BgpClient = BgpServiceClient<Channel>;
+pub(crate) type BgpClient = BgpServiceClient<Channel>;
 
 // Memory cap for rogg-bgpd in load tests.
 const BGPD_AS_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
@@ -54,13 +54,13 @@ const CONVERGENCE_TIMEOUT_SECS: u64 = 600;
 const CONVERGENCE_POLL_INTERVAL_SECS: u64 = 10;
 
 // Shared configuration
-const ROUTES_PER_UPDATE: usize = 100; // Routes per BGP UPDATE message
+pub(crate) const ROUTES_PER_UPDATE: usize = 100; // Routes per BGP UPDATE message
 const ROUTE_GEN_SEED: u64 = 12345; // Reproducible route generation
 
 // === Helper Functions ===
 
 /// Create policies for eBGP load testing (RFC 8212 requires explicit policies).
-async fn create_load_test_policies(client: &mut BgpClient) {
+pub(crate) async fn create_load_test_policies(client: &mut BgpClient) {
     tracing::info!("Creating load test policies...");
     client
         .add_policy(rogg::bgp::grpc::proto::AddPolicyRequest {
@@ -169,7 +169,7 @@ async fn verify_peers_established(client: &mut BgpClient, description: &str) {
 }
 
 /// Establish upstream peer connections with reject-all export policy
-async fn establish_upstream_peers(
+pub(crate) async fn establish_upstream_peers(
     bgp_addr: &str,
     client: &mut BgpClient,
     num_peers: usize,
@@ -447,16 +447,16 @@ fn bgpd_bin() -> std::io::Result<PathBuf> {
 }
 
 /// Helper to spawn rogg-bgpd binary with a config file
-struct BgpdProcess {
+pub(crate) struct BgpdProcess {
     process: Child,
     _config_file: tempfile::NamedTempFile,
     _runtime_dir: tempfile::TempDir,
-    bgp_port: u16,
+    pub(crate) bgp_port: u16,
     grpc_addr: String,
 }
 
 impl BgpdProcess {
-    async fn spawn(asn: u16, router_id: Ipv4Addr) -> std::io::Result<Self> {
+    pub(crate) async fn spawn(asn: u16, router_id: Ipv4Addr) -> std::io::Result<Self> {
         // Create temporary config file
         use std::io::Write;
         let mut config_file = tempfile::NamedTempFile::new()?;
@@ -524,7 +524,7 @@ impl BgpdProcess {
         })
     }
 
-    async fn connect_grpc(&mut self) -> Result<BgpClient, Box<dyn std::error::Error>> {
+    pub(crate) async fn connect_grpc(&mut self) -> Result<BgpClient, Box<dyn std::error::Error>> {
         // Try to connect to gRPC with retries
         for _ in 0..10 {
             match BgpClient::connect(self.grpc_addr.clone()).await {
@@ -545,7 +545,7 @@ impl BgpdProcess {
         Err("Failed to connect to gRPC".into())
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
