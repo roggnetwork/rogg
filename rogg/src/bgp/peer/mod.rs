@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use crate::bgp::metrics;
 use crate::telemetry::{MetricRecord, Unit, Value};
+use collision::PendingConn;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle;
@@ -336,6 +337,7 @@ impl PendingRoute {
 /// (announced routes, withdrawn routes)
 pub(super) type RouteChanges = (Vec<RoutePath>, Vec<Withdrawal>);
 
+mod collision;
 mod fsm;
 mod incoming;
 mod messages;
@@ -467,6 +469,8 @@ pub struct PeerStatistics {
 struct TcpConnection {
     tx: OwnedWriteHalf,
     msg_rx: mpsc::Receiver<Result<Vec<u8>, ParserError>>,
+    /// OPEN we sent on this connection.
+    sent_open: Option<OpenMessage>,
     read_task: JoinHandle<()>,
 }
 
@@ -510,6 +514,7 @@ impl TcpConnection {
         TcpConnection {
             tx,
             msg_rx,
+            sent_open: None,
             read_task,
         }
     }
@@ -527,10 +532,8 @@ pub struct Peer {
     pub config: PeerConfig,
     /// TCP connection - None when disconnected (Idle/Connect/Active states)
     conn: Option<TcpConnection>,
-    /// Second connection during a collision (RFC 4271 6.8): the accepted
-    /// connection held while `conn` is one we dialed. The peer's first OPEN on
-    /// either connection resolves it. None outside a collision.
-    conn_pending: Option<TcpConnection>,
+    /// A second connection from the peer, held next to `conn` (collision.rs).
+    conn_pending: Option<PendingConn>,
     /// True if `conn` was initiated by us (dialed), false if accepted.
     conn_dialed: bool,
     peer_rx: mpsc::UnboundedReceiver<PeerOp>,
@@ -1058,14 +1061,8 @@ impl Peer {
                     self.track_received_message(&message);
                     match message {
                         BgpMessage::Open(open) => {
-                            if self.conn_pending.is_some() {
-                                if self.local_wins_collision(&open) {
-                                    self.resolve_collision_dialed_wins();
-                                } else {
-                                    // The OPEN arrived on the losing connection; discard it.
-                                    self.adopt_pending_after_collision_loss(None).await;
-                                    return;
-                                }
+                            if self.on_conn_open(&open).await {
+                                return;
                             }
                             self.process_delay_open(open).await;
                         }
@@ -1085,7 +1082,7 @@ impl Peer {
                 }
             },
             Some(Err(e)) => {
-                if self.promote_pending_after_conn_loss().await {
+                if self.on_conn_lost().await {
                     return;
                 }
                 // Header validation error from read task
@@ -1094,7 +1091,7 @@ impl Peer {
                 self.try_process_event(&event).await;
             }
             None => {
-                if self.promote_pending_after_conn_loss().await {
+                if self.on_conn_lost().await {
                     return;
                 }
                 // Read task exited without error - connection failure

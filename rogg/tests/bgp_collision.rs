@@ -745,49 +745,60 @@ async fn gr_handshake(fake: &mut FakePeer, server: &TestServer) {
     poll_peer_state(server, BgpState::Established).await;
 }
 
-/// GR adoption edge cases beyond the basic reconnect (covered in peer.rs):
-/// an extra connection during the re-handshake is dropped without disturbing
-/// it, and an adopted connection dying before OPEN recovers via Active.
+/// A new connection while Established with GR is adopted only after the peer
+/// completes OPEN + KEEPALIVE on it. One that closes first, e.g. the losing
+/// connection of a simultaneous dial arriving late, leaves the session alone.
 #[tokio::test]
-async fn test_gr_adoption_extra_conn_and_death_recovery() {
+async fn test_gr_reconnect_candidate() {
     let server = setup_server_with_passive_peer().await;
 
     let mut fake = FakePeer::connect(None, &server).await;
     fake.asn = 65002;
     gr_handshake(&mut fake, &server).await;
 
-    // Adoption: old session closes without NOTIFICATION; a third connection
-    // during the re-handshake is dropped.
-    let new_stream = fake.connect_to(&server).await;
-    poll_peer_state(&server, BgpState::OpenSent).await;
+    let cease = NotificationMessage::new(
+        BgpError::Cease(CeaseSubcode::ConnectionCollisionResolution),
+        vec![],
+    );
+    // (name, send OPEN and then this NOTIFICATION; None closes before OPEN)
+    let cases = [
+        ("closed before OPEN", None),
+        ("OPEN then collision Cease", Some(cease)),
+    ];
+    for (name, notif) in cases {
+        let mut candidate = fake.connect_again(&server).await;
+        candidate.read_open().await;
+        if let Some(notif) = notif {
+            candidate
+                .send_open_with_gr(65002, Ipv4Addr::new(2, 2, 2, 2), 300, 120, false)
+                .await;
+            candidate.send_raw(&notif.serialize()).await;
+            assert_conn_closed(candidate.stream.as_mut().unwrap()).await;
+        }
+        drop(candidate);
+        poll_while(
+            || async {
+                server
+                    .client
+                    .get_peers()
+                    .await
+                    .is_ok_and(|peers| peers[0].state == BgpState::Established as i32)
+            },
+            Duration::from_secs(1),
+            &format!("{name}: session left Established"),
+        )
+        .await;
+    }
+
+    // A real restart: the old session closes without NOTIFICATION.
+    let mut restarted = fake.connect_again(&server).await;
+    restarted.read_open().await;
+    restarted
+        .send_open_with_gr(65002, Ipv4Addr::new(2, 2, 2, 2), 300, 120, true)
+        .await;
+    restarted.send_keepalive().await;
+    restarted.read_keepalive().await;
     let mut old = fake.stream.take().unwrap();
     assert_closed_without_notification(&mut old).await;
-    fake.stream = Some(new_stream);
-
-    let mut extra = fake.connect_to(&server).await;
-    assert_conn_closed(&mut extra).await;
-
-    gr_handshake(&mut fake, &server).await;
-
-    // Adopted connection dies before OPEN: OpenSent -> TcpConnectionFails ->
-    // Active, where a fresh inbound connection restarts the handshake.
-    let new_stream = fake.connect_to(&server).await;
-    poll_peer_state(&server, BgpState::OpenSent).await;
-    let mut old = fake.stream.take().unwrap();
-    assert_closed_without_notification(&mut old).await;
-    drop(new_stream);
-    poll_until(
-        || async {
-            server
-                .client
-                .get_peers()
-                .await
-                .is_ok_and(|peers| peers.len() == 1 && peers[0].state != BgpState::OpenSent as i32)
-        },
-        "peer stuck in OpenSent after adopted connection died",
-    )
-    .await;
-
-    fake.stream = Some(fake.connect_to(&server).await);
-    gr_handshake(&mut fake, &server).await;
+    poll_peer_state(&server, BgpState::Established).await;
 }
