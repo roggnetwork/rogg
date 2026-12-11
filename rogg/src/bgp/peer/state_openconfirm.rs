@@ -66,6 +66,7 @@ impl Peer {
                 self.fsm.timers.reset_hold_timer();
                 self.established_at = Some(Instant::now());
                 self.convergence_reported.clear();
+                self.cancel_gr_restart_timer();
                 self.metric(
                     metrics::SESSION_ESTABLISHED_COUNT,
                     1,
@@ -116,10 +117,14 @@ mod tests {
     use super::*;
     use crate::bgp::peer::states::tests::create_test_peer_with_state;
     use crate::bgp::peer::BgpOpenParams;
+    use crate::bgp::peer::GracefulRestartState;
     use crate::bgp::peer::PeerCapabilities;
     use crate::bgp::wire::msg_notification::{
         BgpError, CeaseSubcode, NotificationMessage, UpdateMessageError,
     };
+    use std::collections::{HashMap, HashSet};
+    use std::future::pending;
+    use tokio::task::yield_now;
 
     #[tokio::test]
     async fn test_openconfirm_ignores_start_events() {
@@ -557,6 +562,16 @@ mod tests {
         let mut peer = create_test_peer_with_state(BgpState::OpenConfirm).await;
         peer.fsm.timers.start_hold_timer();
         peer.fsm.timers.start_keepalive_timer();
+        let timer = tokio::spawn(pending::<()>());
+        let timer_abort = timer.abort_handle();
+        peer.gr_state = Some(GracefulRestartState {
+            in_restart: HashMap::new(),
+            restart_timer: Some(timer),
+            eor_received: HashSet::new(),
+            afi_safis: HashSet::new(),
+            eor_sent: HashSet::new(),
+            loc_rib_received: HashMap::new(),
+        });
 
         peer.process_event(&FsmEvent::BgpKeepaliveReceived)
             .await
@@ -564,6 +579,10 @@ mod tests {
 
         assert_eq!(peer.state(), BgpState::Established);
         assert!(peer.established_at.is_some());
+        // RFC 4724 Section 4.2
+        assert!(peer.gr_state.unwrap().restart_timer.is_none());
+        yield_now().await;
+        assert!(timer_abort.is_finished());
     }
 
     #[tokio::test]
