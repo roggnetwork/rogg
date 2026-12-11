@@ -835,20 +835,20 @@ fn select_paths_for_export(
     }
 }
 
-/// Build withdrawal NLRIs for stale paths.
+/// Build withdrawal NLRIs for withdrawn paths.
 /// ADD-PATH mode: one withdrawal per path_id. Normal mode: one withdrawal if all paths removed.
 fn build_withdrawals_for_route(
     route_key: &RouteKey,
-    stale_paths: &[Arc<Path>],
+    withdrawn_paths: &[Arc<Path>],
     export_paths: &[RoutePath],
     send_add_path: bool,
 ) -> Vec<Withdrawal> {
     if send_add_path {
-        stale_paths
+        withdrawn_paths
             .iter()
             .filter_map(|path| path.local_path_id.map(|pid| (route_key.clone(), Some(pid))))
             .collect()
-    } else if export_paths.is_empty() && !stale_paths.is_empty() {
+    } else if export_paths.is_empty() && !withdrawn_paths.is_empty() {
         vec![(route_key.clone(), None)]
     } else {
         vec![]
@@ -905,16 +905,16 @@ pub fn propagate_routes_to_peer(
                     !encoded.skipped.contains(&(route.key.clone(), path_id))
                 });
             }
-            let stale_paths = adj_rib_out.stale_paths(route_key, &export_paths);
+            let withdrawn_paths = adj_rib_out.withdrawn_paths(route_key, &export_paths);
 
             withdrawals.extend(build_withdrawals_for_route(
                 route_key,
-                &stale_paths,
+                &withdrawn_paths,
                 &export_paths,
                 send_add_path,
             ));
 
-            for path in &stale_paths {
+            for path in &withdrawn_paths {
                 if let Some(pid) = path.local_path_id {
                     adj_rib_out.remove_path(route_key, pid);
                 }

@@ -21,6 +21,7 @@ use crate::bgp::wire::bgpls_nlri::LsNlri;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use std::collections::HashMap;
+use std::iter;
 
 pub(crate) struct FamilyTables<V> {
     ipv4_unicast: HashMap<Ipv4Net, V>,
@@ -173,6 +174,30 @@ impl<V> FamilyTables<V> {
                     .filter(move |_| link_state)
                     .map(|(nlri, val)| (RouteKey::LinkState(Box::new(nlri.clone())), val)),
             )
+    }
+
+    /// Mutable values of one family.
+    pub fn values_mut(&mut self, family: AfiSafi) -> Box<dyn Iterator<Item = &mut V> + '_> {
+        match (family.afi, family.safi) {
+            (Afi::Ipv4, Safi::Unicast) => Box::new(self.ipv4_unicast.values_mut()),
+            (Afi::Ipv6, Safi::Unicast) => Box::new(self.ipv6_unicast.values_mut()),
+            (Afi::LinkState, Safi::LinkState | Safi::LinkStateVpn) => {
+                Box::new(self.link_state.values_mut())
+            }
+            _ => Box::new(iter::empty()),
+        }
+    }
+
+    /// Keep only the values of one family for which `keep` returns true.
+    pub fn retain_family(&mut self, family: AfiSafi, mut keep: impl FnMut(&mut V) -> bool) {
+        match (family.afi, family.safi) {
+            (Afi::Ipv4, Safi::Unicast) => self.ipv4_unicast.retain(|_, val| keep(val)),
+            (Afi::Ipv6, Safi::Unicast) => self.ipv6_unicast.retain(|_, val| keep(val)),
+            (Afi::LinkState, Safi::LinkState | Safi::LinkStateVpn) => {
+                self.link_state.retain(|_, val| keep(val))
+            }
+            _ => {}
+        }
     }
 
     /// Drain one family, reconstructing each entry's RouteKey.

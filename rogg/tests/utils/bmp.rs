@@ -434,9 +434,24 @@ impl FakeBmpServer {
         }
     }
 
-    pub async fn assert_statistics(&mut self, expected: &ExpectedStatistics) {
-        let msg = self.read_statistics().await;
-        assert_bmp_statistics_msg(&msg, expected);
+    /// Read until a Statistics Report matches, skipping Route Monitoring and
+    /// earlier reports.
+    pub async fn wait_for_statistics(&mut self, expected: &ExpectedStatistics) {
+        loop {
+            let (msg_type, body) = self.read_message().await;
+            if msg_type == BmpMessageType::RouteMonitoring.as_u8() {
+                continue;
+            }
+            assert_eq!(
+                msg_type,
+                BmpMessageType::StatisticsReport.as_u8(),
+                "Expected Statistics Report or Route Monitoring message"
+            );
+            let msg = self.parse_statistics_from_body(&body);
+            if validate_bmp_statistics_msg(&msg, expected) {
+                return;
+            }
+        }
     }
 
     /// Read and validate messages in any order

@@ -382,13 +382,11 @@ impl BgpServer {
             .into_iter()
             .filter(|afi_safi| gr_afi_safis.contains(afi_safi) && !llgr_families.contains(afi_safi))
             .collect();
-        let delta = self
-            .loc_rib
-            .remove_peer_routes_stale(peer_ip, &previously_stale);
+        let delta = self.sweep_stale_routes(peer_ip, &previously_stale);
         self.propagate_routes(delta).await;
 
         for afi_safi in &gr_afi_safis {
-            let count = self.loc_rib.mark_peer_routes_stale(peer_ip, *afi_safi);
+            let count = self.mark_stale_routes(peer_ip, *afi_safi);
             debug!(%peer_ip, %afi_safi, count, "marked routes as stale");
         }
 
@@ -560,7 +558,7 @@ impl BgpServer {
             .partition(|afi_safi| llgr_map.contains_key(afi_safi));
 
         // GR-only: sweep stale routes immediately. LLGR: transition and schedule expiry.
-        let mut delta = self.loc_rib.remove_peer_routes_stale(peer_ip, &gr);
+        let mut delta = self.sweep_stale_routes(peer_ip, &gr);
         delta.extend(self.loc_rib.apply_llgr(peer_ip, &llgr));
 
         if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
@@ -582,8 +580,24 @@ impl BgpServer {
             peer_info.llgr_timers.cancel(&afi_safi);
         }
 
-        let delta = self.loc_rib.remove_peer_routes_stale(peer_ip, &[afi_safi]);
+        let delta = self.sweep_stale_routes(peer_ip, &[afi_safi]);
         self.propagate_routes(delta).await;
+    }
+
+    /// Mark the peer's paths for the AFI/SAFI stale in Loc-RIB and Adj-RIB-In.
+    fn mark_stale_routes(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) -> usize {
+        if let Some(peer) = self.peers.get_mut(&peer_ip) {
+            peer.adj_rib_in.mark_stale(afi_safi);
+        }
+        self.loc_rib.mark_peer_routes_stale(peer_ip, afi_safi)
+    }
+
+    /// Remove the peer's stale paths for the AFI/SAFIs from Loc-RIB and Adj-RIB-In.
+    fn sweep_stale_routes(&mut self, peer_ip: IpAddr, afi_safis: &[AfiSafi]) -> RouteDelta {
+        if let Some(peer) = self.peers.get_mut(&peer_ip) {
+            peer.adj_rib_in.sweep_stale(afi_safis);
+        }
+        self.loc_rib.remove_peer_routes_stale(peer_ip, afi_safis)
     }
 
     /// Sweep stale routes on reconnect (GR + LLGR) and propagate.
@@ -601,7 +615,7 @@ impl BgpServer {
             Some(cap) => cap.filter_stale(stale),
             None => stale.into_iter().collect(),
         };
-        self.loc_rib.remove_peer_routes_stale(peer_ip, &to_clear)
+        self.sweep_stale_routes(peer_ip, &to_clear)
     }
 
     /// RFC 9494 Section 4.2: Abort LLGR timers and sweep stale routes where
@@ -618,7 +632,7 @@ impl BgpServer {
         for afi_safi in &to_clear {
             peer_info.llgr_timers.cancel(afi_safi);
         }
-        self.loc_rib.remove_peer_routes_stale(peer_ip, &to_clear)
+        self.sweep_stale_routes(peer_ip, &to_clear)
     }
 
     /// Server-initiated session teardown for max-prefix exceeded.
@@ -749,7 +763,7 @@ impl BgpServer {
     /// RFC 7313: Mark all routes from peer as stale for the given AFI/SAFI.
     async fn handle_route_refresh_borr(&mut self, peer_ip: IpAddr, afi: Afi, safi: Safi) {
         let afi_safi = AfiSafi::new(afi, safi);
-        let count = self.loc_rib.mark_peer_routes_stale(peer_ip, afi_safi);
+        let count = self.mark_stale_routes(peer_ip, afi_safi);
         info!(%peer_ip, ?afi, ?safi, count, "BoRR: marked routes stale (RFC 7313)");
 
         if let Some(ttl) = self.config.enhanced_rr_stale_ttl {
@@ -770,7 +784,7 @@ impl BgpServer {
         if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
             peer_info.rr_stale_timers.cancel(&afi_safi);
         }
-        let delta = self.loc_rib.remove_peer_routes_stale(peer_ip, &[afi_safi]);
+        let delta = self.sweep_stale_routes(peer_ip, &[afi_safi]);
         let removed = delta.changed.len();
         if removed > 0 {
             info!(%peer_ip, ?afi, ?safi, removed, "EoRR: purged stale routes (RFC 7313)");
@@ -783,7 +797,7 @@ impl BgpServer {
     /// RFC 7313: Stale TTL expired without receiving EoRR. Sweep remaining stale routes.
     async fn handle_enhanced_rr_stale_expired(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) {
         info!(%peer_ip, %afi_safi, "enhanced RR stale TTL expired (RFC 7313)");
-        let delta = self.loc_rib.remove_peer_routes_stale(peer_ip, &[afi_safi]);
+        let delta = self.sweep_stale_routes(peer_ip, &[afi_safi]);
         self.propagate_routes(delta).await;
     }
 

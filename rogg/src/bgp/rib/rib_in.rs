@@ -106,6 +106,25 @@ impl AdjRibIn {
         self.tables.clear_family(afi_safi)
     }
 
+    /// Mark every path of the family stale.
+    pub fn mark_stale(&mut self, afi_safi: AfiSafi) {
+        for route in self.tables.values_mut(afi_safi) {
+            for path in &mut route.paths {
+                Arc::make_mut(path).stale = true;
+            }
+        }
+    }
+
+    /// Remove the stale paths of the given families.
+    pub fn sweep_stale(&mut self, afi_safis: &[AfiSafi]) {
+        for afi_safi in afi_safis {
+            self.tables.retain_family(*afi_safi, |route| {
+                route.paths.retain(|path| !path.stale);
+                !route.paths.is_empty()
+            });
+        }
+    }
+
     /// Drain all routes for a specific AFI/SAFI, returning them as (prefix, path_id) withdrawals.
     pub fn drain_afi_safi(&mut self, afi_safi: AfiSafi) -> Vec<(IpNetwork, Option<u32>)> {
         if !matches!(
@@ -145,6 +164,27 @@ mod tests {
 
     fn prefix_key(prefix: IpNetwork) -> RouteKey {
         RouteKey::Prefix(prefix)
+    }
+
+    #[test]
+    fn test_sweep_stale_keeps_paths_sent_again() {
+        let mut rib_in = AdjRibIn::new();
+        let kept = prefix_key(create_test_prefix());
+        let gone = prefix_key(IpNetwork::V4(Ipv4Net {
+            address: Ipv4Addr::new(10, 66, 0, 0),
+            prefix_length: 24,
+        }));
+        let path = create_test_path(test_peer_ip(), test_bgp_id());
+        rib_in.add_route(kept.clone(), path.clone());
+        rib_in.add_route(gone.clone(), path.clone());
+
+        let v4 = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        rib_in.mark_stale(v4);
+        rib_in.add_route(kept.clone(), path);
+        rib_in.sweep_stale(&[v4]);
+
+        assert!(rib_in.get_route(&kept).is_some());
+        assert!(rib_in.get_route(&gone).is_none());
     }
 
     #[test]
