@@ -523,13 +523,8 @@ async fn test_bmp_statistics() {
     )
     .await;
 
-    // Read route monitoring messages
-    let _rm1 = bmp_server.read_route_monitoring().await;
-    let _rm2 = bmp_server.read_route_monitoring().await;
-
-    // Wait for statistics message (should arrive within ~1-2 seconds)
     bmp_server
-        .assert_statistics(&ExpectedStatistics {
+        .wait_for_statistics(&ExpectedStatistics {
             peer_addr: server2.address,
             peer_as: server2.asn,
             peer_bgp_id: u32::from(server2.client.router_id),
