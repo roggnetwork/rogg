@@ -704,6 +704,12 @@ impl Peer {
     /// the server drops the routes GR would have kept.
     fn set_manually_stopped(&mut self) {
         self.manually_stopped = true;
+        self.cancel_gr_restart_timer();
+    }
+
+    /// Abort the GR restart timer. Stale routes then wait for End-of-RIB
+    /// (RFC 4724 Section 4.2).
+    pub(super) fn cancel_gr_restart_timer(&mut self) {
         if let Some(timer) = self
             .gr_state
             .as_mut()
