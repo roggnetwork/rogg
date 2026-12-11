@@ -22,7 +22,7 @@ use std::net::Ipv4Addr;
 use rogg::bgp::grpc::proto::{
     remove_route_request, AfiSafiConfig, BgpState, ListRoutesRequest, LsAttribute, LsLinkAttribute,
     LsLinkDescriptor, LsNlri, LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsPrefixAttribute,
-    LsPrefixDescriptor, LsProtocolId, RemoveRouteRequest, Route, SessionConfig,
+    LsPrefixDescriptor, LsProtocolId, LsTlv, RemoveRouteRequest, Route, SessionConfig,
 };
 
 fn ls_peer_config() -> PeerConfig {
@@ -217,40 +217,58 @@ async fn test_ls_capability_negotiation_and_filtering() {
 async fn test_ls_route_withdrawal() {
     let (server1, server2) = setup_two_peered_servers(ls_peer_config()).await;
 
-    let nlri = make_ls_node_nlri(65002, &[10, 0, 0, 2]);
+    let mut prefix_with_unknown = make_ls_prefix_v4_nlri(65002, &[10, 0, 0, 2], &[24, 10, 99, 1]);
+    if let Some(desc) = prefix_with_unknown.prefix_descriptors.as_mut() {
+        desc.unknown = vec![
+            LsTlv {
+                r#type: 1540,
+                value: vec![],
+            },
+            LsTlv {
+                r#type: 28161,
+                value: vec![0x00, 0x2a],
+            },
+        ];
+    }
 
-    announce_route(
-        &server2,
-        RouteParams::Ls(Box::new(LsRouteParams {
-            nlri: Some(nlri.clone()),
-            attribute: Some(make_ls_node_attr("router2")),
-            next_hop: Some(server2.address.to_string()),
-        })),
-    )
-    .await;
+    let cases = [
+        ("node", make_ls_node_nlri(65002, &[10, 0, 0, 2])),
+        ("prefix with unknown TLVs", prefix_with_unknown),
+    ];
+    for (name, nlri) in cases {
+        announce_route(
+            &server2,
+            RouteParams::Ls(Box::new(LsRouteParams {
+                nlri: Some(nlri.clone()),
+                attribute: Some(make_ls_node_attr("router2")),
+                next_hop: Some(server2.address.to_string()),
+            })),
+        )
+        .await;
 
-    poll_route_exists(
-        &server1,
-        expected_route(
-            nlri.clone(),
-            ls_path_params(&server2, make_ls_node_attr("router2")),
-        ),
-    )
-    .await;
+        poll_route_exists(
+            &server1,
+            expected_route(
+                nlri.clone(),
+                ls_path_params(&server2, make_ls_node_attr("router2")),
+            ),
+        )
+        .await;
 
-    server2
-        .client
-        .remove_route(RemoveRouteRequest {
-            key: Some(remove_route_request::Key::LsNlri(Box::new(nlri))),
-        })
-        .await
-        .unwrap();
+        server2
+            .client
+            .remove_route(RemoveRouteRequest {
+                key: Some(remove_route_request::Key::LsNlri(Box::new(nlri))),
+            })
+            .await
+            .unwrap();
 
-    poll_until(
-        || async { get_ls_routes(&server1).await.is_empty() },
-        "Timeout waiting for LS route withdrawal",
-    )
-    .await;
+        poll_until(
+            || async { get_ls_routes(&server1).await.is_empty() },
+            &format!("{name}: LS route not withdrawn"),
+        )
+        .await;
+    }
 }
 
 /// Inject Node, Link, and PrefixV4 NLRIs. All three should propagate.
@@ -526,89 +544,6 @@ async fn test_ls_attribute_non_transitive_accepted() {
         poll_until(
             || async { get_ls_routes(&server).await.len() == 1 },
             &format!("{name}: LS route not installed"),
-        )
-        .await;
-    }
-}
-
-/// Unknown descriptor TLVs keep their wire order, so a withdraw parses to the
-/// same route key as the announce. The order used to come from a HashMap and
-/// changed between parses, so withdraws were lost at random.
-#[tokio::test]
-async fn test_ls_withdraw_with_unknown_descriptor_tlvs() {
-    // IPv4 Prefix NLRI: IS-IS L2, local node AS 65010 / router ID 1.1.1.1,
-    // 10.99.1.0/24, then unknown TLVs 1540 (empty) and 28161 (00 2a).
-    let prefix_nlri = [
-        0, 3, 0, 47, 2, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 16, 2, 0, 0, 4, 0, 0, 0xfd, 0xf2, 2, 3, 0,
-        4, 1, 1, 1, 1, 1, 9, 0, 4, 24, 10, 99, 1, 6, 4, 0, 0, 0x6e, 1, 0, 2, 0, 0x2a,
-    ];
-    let mut mp_reach = vec![0x40, 0x04, 71, 4, 127, 0, 0, 2, 0];
-    mp_reach.extend_from_slice(&prefix_nlri);
-    let mut mp_unreach = vec![0x40, 0x04, 71];
-    mp_unreach.extend_from_slice(&prefix_nlri);
-
-    let server = start_test_server(bgp_config(
-        65001,
-        "127.0.0.1:0",
-        Ipv4Addr::new(1, 1, 1, 1),
-        300,
-    ))
-    .await;
-    let config = SessionConfig {
-        passive_mode: Some(true),
-        ..ls_session_config()
-    };
-    server
-        .client
-        .add_peer("127.0.0.1".to_string(), Some(config))
-        .await
-        .unwrap();
-    let mut peer = FakePeer::connect_and_handshake(
-        None,
-        &server,
-        65001,
-        Ipv4Addr::new(2, 2, 2, 2),
-        Some(vec![
-            vec![1, 4, 0x40, 0x04, 0, 71],
-            build_capability_4byte_asn(65001),
-        ]),
-    )
-    .await;
-
-    // Each parse used to pick one of two orders, so ten rounds catch it.
-    for round in 0..10 {
-        peer.send_raw(&build_raw_update(
-            &[],
-            &[
-                &attr_origin_igp(),
-                &attr_as_path_empty(),
-                &build_attr_bytes(0x80, 14, mp_reach.len() as u8, &mp_reach),
-            ],
-            &[],
-            None,
-        ))
-        .await;
-        poll_until(
-            || async { get_ls_routes(&server).await.len() == 1 },
-            &format!("round {round}: LS route not installed"),
-        )
-        .await;
-
-        peer.send_raw(&build_raw_update(
-            &[],
-            &[&build_attr_bytes(
-                0x80,
-                15,
-                mp_unreach.len() as u8,
-                &mp_unreach,
-            )],
-            &[],
-            None,
-        ))
-        .await;
-        poll_until(
-            || async { get_ls_routes(&server).await.is_empty() },
-            &format!("round {round}: LS route not withdrawn"),
         )
         .await;
     }

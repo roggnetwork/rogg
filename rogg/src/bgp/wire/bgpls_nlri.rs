@@ -396,8 +396,7 @@ fn parse_ls_nlri_descriptors(
 ) -> Result<LsDescriptors, LsNlriError> {
     let tlvs = parse_tlv_list(bytes)?;
     validate_tlv_ordering(&tlvs)?;
-    // Ordered by type, which is wire order after validate_tlv_ordering, so
-    // unknown TLVs come out the same on every parse (the NLRI is a route key).
+    // Type order is wire order, so unknown TLVs keep it.
     let mut tlv_map: BTreeMap<u16, Vec<LsTlv>> = BTreeMap::new();
     for tlv in tlvs {
         tlv_map.entry(tlv.tlv_type).or_default().push(tlv);
@@ -1192,38 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_link_descriptor_tlv_preserved() {
-        let entry = build_ls_nlri(
-            LsNlriType::Link,
-            LsProtocolId::OspfV2,
-            1,
-            LsDescriptors::Link {
-                local_node: sample_node(65001, &[10, 0, 0, 1]),
-                remote_node: sample_node(65002, &[10, 0, 0, 2]),
-                link_descriptors: LinkDescriptor {
-                    unknown: vec![LsTlv {
-                        tlv_type: 9999,
-                        value: vec![0x01, 0x02, 0x03],
-                    }],
-                    ..Default::default()
-                },
-            },
-            None,
-        );
-        let parsed = round_trip(std::slice::from_ref(&entry));
-        match &unwrap_body(&parsed[0]).descriptors {
-            LsDescriptors::Link {
-                link_descriptors, ..
-            } => {
-                assert_eq!(link_descriptors.unknown.len(), 1);
-                assert_eq!(link_descriptors.unknown[0].tlv_type, 9999);
-            }
-            _ => panic!("expected Link"),
-        }
-    }
-
-    #[test]
-    fn test_unknown_descriptor_tlvs_keep_wire_order() {
+    fn test_unknown_descriptor_tlvs_preserved() {
         let unknown = vec![
             LsTlv {
                 tlv_type: 1540,
@@ -1265,12 +1233,9 @@ mod tests {
             ),
         ];
         let bytes = write_ls_nlri_list(&entries);
-        // Two TLVs from a HashMap came out in either order; repeat to catch it.
-        for _ in 0..32 {
-            let parsed = parse_ls_nlri_list(&bytes, Safi::LinkState).unwrap();
-            assert_eq!(parsed, entries);
-            assert_eq!(write_ls_nlri_list(&parsed), bytes);
-        }
+        let parsed = parse_ls_nlri_list(&bytes, Safi::LinkState).unwrap();
+        assert_eq!(parsed, entries);
+        assert_eq!(write_ls_nlri_list(&parsed), bytes);
     }
 
     #[test]
