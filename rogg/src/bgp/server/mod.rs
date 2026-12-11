@@ -276,6 +276,8 @@ pub struct ConnectionState {
     /// When this connection entered its current state. None until the first
     /// state change.
     pub state_changed_at: Option<Instant>,
+    /// The peer task's session number.
+    pub session: u64,
 }
 
 impl ConnectionState {
@@ -1362,8 +1364,19 @@ impl BgpServer {
 mod tests {
     use super::*;
     use crate::bgp::policy::{Policy, DEFAULT_DENY_ALL, DEFAULT_PERMIT_ALL};
+    use crate::bgp::wire::multiprotocol::{Afi, Safi};
     use crate::conf::testutil::TempDir;
     use std::net::Ipv4Addr;
+
+    async fn add_local_route(server: &mut BgpServer, prefix: &str) {
+        let prefix = IpNetwork::from_str(prefix).unwrap();
+        let next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1));
+        let delta = server
+            .rib
+            .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
+            .unwrap();
+        server.propagate_routes(delta).await;
+    }
 
     fn peer_info() -> PeerInfo {
         let (peer_tx, _peer_rx) = mpsc::unbounded_channel();
@@ -1485,6 +1498,58 @@ mod tests {
             let names: Vec<&str> = resolved.iter().map(|p| p.name.as_str()).collect();
             assert_eq!(names, tc.expected_names, "failed: {}", tc.desc);
         }
+    }
+
+    #[tokio::test]
+    async fn test_peer_ops_tagged_with_session() {
+        let peer_ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let mut config = BgpConfig::new(65000, Ipv4Addr::new(1, 1, 1, 1))
+            .with_listen_addr("127.0.0.1:0".parse().unwrap());
+        config.peers.push(PeerConfig {
+            address: peer_ip.to_string(),
+            ..Default::default()
+        });
+        let mut server = BgpServer::from_config(config).unwrap();
+        let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
+        let mut peer = PeerInfo::new(false, peer_tx);
+        peer.conn.asn = Some(65000);
+        peer.conn.capabilities = Some(PeerCapabilities::default());
+        server.peers.insert(peer_ip, peer);
+        server.refresh_peer_policies(peer_ip);
+        let afi_safi = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+
+        // Idle: nothing sent
+        add_local_route(&mut server, "10.1.0.0/24").await;
+        // Resends 10.1.0.0/24, then LocalRibSent
+        server
+            .handle_server_op(ServerOp::PeerStateChanged {
+                peer_ip,
+                state: BgpState::Established,
+                session: 7,
+            })
+            .await;
+        add_local_route(&mut server, "10.2.0.0/24").await;
+        server
+            .handle_server_op(ServerOp::LocalRibSent { peer_ip, afi_safi })
+            .await;
+
+        let mut ops = Vec::new();
+        while let Ok(op) = peer_rx.try_recv() {
+            match op {
+                PeerOp::SendUpdate { session, .. } => ops.push(("update", session)),
+                PeerOp::LocalRibSent { session, .. } => ops.push(("loc-rib sent", session)),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            ops,
+            [
+                ("update", 7),
+                ("loc-rib sent", 7),
+                ("update", 7),
+                ("loc-rib sent", 7)
+            ]
+        );
     }
 
     #[test]
