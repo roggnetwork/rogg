@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp::rib::family_tables::FamilyTables;
-use crate::bgp::rib::{Path, Route, RouteKey};
+use crate::bgp::rib::{Path, Route, RouteKey, RoutePath};
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,13 +72,8 @@ impl AdjRibOut {
             .unwrap_or_default()
     }
 
-    /// Get paths that are in adj-rib-out but not in the active set.
-    /// Used to identify stale routes that need to be withdrawn.
-    pub fn stale_paths(
-        &self,
-        key: &RouteKey,
-        active: &[crate::bgp::rib::RoutePath],
-    ) -> Vec<Arc<Path>> {
+    /// Paths in adj-rib-out that are not in the active set.
+    pub fn withdrawn_paths(&self, key: &RouteKey, active: &[RoutePath]) -> Vec<Arc<Path>> {
         let Some(paths) = self.tables.get(key) else {
             return vec![];
         };
@@ -203,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn test_stale_paths() {
+    fn test_withdrawn_paths() {
         let key = route_key_v4("10.0.0.0/24");
 
         struct Case {
@@ -227,13 +222,13 @@ mod tests {
                 expected: vec![],
             },
             Case {
-                name: "some paths stale",
+                name: "some paths withdrawn",
                 in_rib: vec![1, 2, 3],
                 active: vec![2],
                 expected: vec![1, 3],
             },
             Case {
-                name: "all paths stale",
+                name: "all paths withdrawn",
                 in_rib: vec![1, 2],
                 active: vec![],
                 expected: vec![1, 2],
@@ -251,26 +246,26 @@ mod tests {
             for id in &tc.in_rib {
                 rib.insert(key.clone(), make_path(*id));
             }
-            let active: Vec<crate::bgp::rib::RoutePath> = tc
+            let active: Vec<RoutePath> = tc
                 .active
                 .iter()
-                .map(|id| crate::bgp::rib::RoutePath {
+                .map(|id| RoutePath {
                     key: key.clone(),
                     path: make_path(*id),
                 })
                 .collect();
 
-            let mut stale_ids: Vec<u32> = rib
-                .stale_paths(&key, &active)
+            let mut withdrawn_ids: Vec<u32> = rib
+                .withdrawn_paths(&key, &active)
                 .iter()
                 .filter_map(|p| p.local_path_id)
                 .collect();
-            stale_ids.sort_unstable();
+            withdrawn_ids.sort_unstable();
 
             let mut expected = tc.expected.clone();
             expected.sort_unstable();
 
-            assert_eq!(stale_ids, expected, "case: {}", tc.name);
+            assert_eq!(withdrawn_ids, expected, "case: {}", tc.name);
         }
     }
 
