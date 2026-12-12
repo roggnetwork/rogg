@@ -20,7 +20,9 @@ use crate::bgp::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
 use crate::bgp::policy::{AfiSafiPolicies, PolicyResult};
 use crate::bgp::rpki::vrp::{Vrp, VrpTable};
 use crate::bgp::table::rib_loc::RouteDelta;
-use crate::bgp::table::{Path, PathAttrs, RouteKey, DEFAULT_LOCAL_PREF};
+use crate::bgp::table::{
+    filter_and_mark_llgr_stale, Path, PathAttrs, RouteKey, DEFAULT_LOCAL_PREF,
+};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::community;
 use crate::bgp::wire::ext_community::is_rpki_state_community;
@@ -934,7 +936,8 @@ impl BgpServer {
     }
 
     /// Re-run import policy on one peer's adj-rib-in, on the routes at
-    /// `keys` or on all of them.
+    /// `keys` or on all of them. Stale paths of families in the LLGR phase
+    /// get the LLGR treatment again (RFC 9494 Section 4.2).
     pub(super) fn reapply_import_policy(
         &mut self,
         peer_ip: IpAddr,
@@ -950,6 +953,7 @@ impl BgpServer {
             return RouteDelta::new();
         };
         let import_policies = &peer.import_policies;
+        let llgr_families: HashSet<AfiSafi> = peer.llgr_timers.keys().into_iter().collect();
         // adj-rib-in holds paths as received: repeat the UPDATE-time checks.
         self.rib.reimport(
             peer_ip,
@@ -958,7 +962,15 @@ impl BgpServer {
                 checks.withdraw_invalid(routes);
                 checks.scrub(routes);
             },
-            |route_key, path| apply_import(vrp_table, local_asn, import_policies, route_key, path),
+            |route_key, path| {
+                if !apply_import(vrp_table, local_asn, import_policies, route_key, path) {
+                    return false;
+                }
+                if path.stale && llgr_families.contains(&route_key.afi_safi()) {
+                    return filter_and_mark_llgr_stale(path);
+                }
+                true
+            },
         )
     }
 

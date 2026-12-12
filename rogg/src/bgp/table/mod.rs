@@ -44,6 +44,7 @@ pub use path::{rank_paths, Path, PathAttrs, DEFAULT_LOCAL_PREF};
 pub use rib::Rib;
 pub use rib_loc::RouteDelta;
 pub use rib_out::AdjRibOut;
+pub(crate) use stale::filter_and_mark_llgr_stale;
 pub use types::{
     split_withdrawals, PeerPaths, Route, RouteKey, RoutePath, RouteSource, Withdrawal,
 };

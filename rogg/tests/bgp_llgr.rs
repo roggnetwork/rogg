@@ -18,11 +18,16 @@ mod utils;
 pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
-    AfiSafi as ProtoAfiSafi, BgpState, GracefulRestartConfig, ListRoutesRequest,
-    LlgrConfig as ProtoLlgrConfig, RibType, SessionConfig,
+    ActionsConfig, AfiSafi as ProtoAfiSafi, BgpState, ConditionsConfig, GracefulRestartConfig,
+    ListRoutesRequest, LlgrConfig as ProtoLlgrConfig, RibType, RpkiValidation, SessionConfig,
+    StatementConfig,
 };
+use rogg::bgp::rpki::vrp::Vrp;
+use rogg::conf::bgp::RpkiCacheConfig;
+use rogg::net::{IpNetwork, Ipv4Net};
 use std::net::Ipv4Addr;
 use std::time::Instant;
+use utils::rtr::FakeTcpCache;
 
 const LLGR_STALE: u32 = 0xFFFF0006;
 const NO_LLGR: u32 = 0xFFFF0007;
@@ -36,6 +41,17 @@ async fn setup_llgr_server(
     peer_ip: &str,
 ) -> TestServer {
     let server = start_test_server(test_config(65001, 1)).await;
+    add_llgr_peer(&server, gr_restart_time, llgr, peer_ip).await;
+    server
+}
+
+/// Helper: add a passive peer configured for GR + LLGR.
+async fn add_llgr_peer(
+    server: &TestServer,
+    gr_restart_time: u16,
+    llgr: Option<ProtoLlgrConfig>,
+    peer_ip: &str,
+) {
     server
         .client
         .add_peer(
@@ -53,7 +69,6 @@ async fn setup_llgr_server(
         )
         .await
         .unwrap();
-    server
 }
 
 /// Helper: LLGR config for a single unicast family (AFI 1 = IPv4, 2 = IPv6).
@@ -921,4 +936,117 @@ async fn test_failed_reconnect_drops_gr_stale_routes() {
         .await
         .unwrap();
     assert!(adj_in.is_empty());
+}
+
+/// RFC 9494 Section 4.2: an RPKI update during the LLGR phase keeps stale
+/// paths LLGR_STALE and doesn't bring back a path that import policy tagged
+/// NO_LLGR.
+#[tokio::test]
+async fn test_llgr_survives_vrp_update() {
+    let mut cache = FakeTcpCache::listen().await;
+    let mut config = test_config(65001, 1);
+    config.rpki_caches = vec![RpkiCacheConfig {
+        addr: cache.addr(),
+        ..Default::default()
+    }];
+    let server = start_test_server(config).await;
+    cache.accept().await;
+    cache.read_reset_query().await;
+    cache.send_vrps(&[]).await;
+
+    add_llgr_peer(&server, 1, llgr_config(1, 600), "127.0.0.2").await;
+    let mut fake = FakePeer::connect_and_handshake_llgr(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        1,
+        600,
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    server
+        .client
+        .add_policy(
+            "tag-no-llgr".to_string(),
+            vec![
+                StatementConfig {
+                    conditions: Some(ConditionsConfig {
+                        prefix: Some("10.2.0.0/24".to_string()),
+                        ..Default::default()
+                    }),
+                    actions: Some(ActionsConfig {
+                        accept: Some(true),
+                        add_communities: vec![NO_LLGR.to_string()],
+                        ..Default::default()
+                    }),
+                },
+                StatementConfig {
+                    conditions: None,
+                    actions: Some(ActionsConfig {
+                        accept: Some(true),
+                        ..Default::default()
+                    }),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    apply_policy_to_common_families(&server, "127.0.0.2", "import", "tag-no-llgr").await;
+
+    fake.send_raw(&build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &attr_as_path_2byte(vec![65002]),
+            &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
+        ],
+        &[24, 10, 0, 0, 24, 10, 2, 0],
+        None,
+    ))
+    .await;
+    let list = || async {
+        server
+            .client
+            .list_routes(ListRoutesRequest::default())
+            .await
+            .unwrap_or_default()
+    };
+    poll_until(
+        || async { list().await.len() == 2 },
+        "Timeout waiting for routes",
+    )
+    .await;
+
+    // GR expires after 1 s: 10.0.0.0/24 gets LLGR_STALE, 10.2.0.0/24 goes.
+    drop(fake);
+    poll_llgr_stale(&server, "10.0.0.0/24").await;
+    assert_eq!(list().await.len(), 1);
+
+    let vrp = Vrp {
+        prefix: IpNetwork::V4(Ipv4Net {
+            addr: Ipv4Addr::new(10, 0, 0, 0),
+            prefix_length: 8,
+        }),
+        max_length: 24,
+        origin_as: 65002,
+    };
+    cache.send_notify().await;
+    cache.read_serial_query().await;
+    cache.send_vrps(&[vrp]).await;
+    poll_until(
+        || async {
+            list().await.iter().any(|route| {
+                route_has_prefix(route, "10.0.0.0/24")
+                    && route.paths[0].rpki_validation == RpkiValidation::RpkiValid as i32
+            })
+        },
+        "Timeout waiting for the VRP update",
+    )
+    .await;
+
+    let routes = list().await;
+    assert_eq!(routes.len(), 1);
+    assert!(route_has_prefix(&routes[0], "10.0.0.0/24"));
+    assert!(routes[0].paths[0].communities.contains(&LLGR_STALE));
 }
