@@ -44,13 +44,14 @@ cargo run -p rogg --example add_peer -- <peer-ip> <peer-asn>
 The handle covers what `ggsh` and the gRPC API do:
 
 - Peers: `add_peer`, `remove_peer`, `enable_peer`, `disable_peer`, `reset_peer`, `peers`, `peer`.
-- Routes: `add_route`, `remove_route`, `routes`.
+- Routes: `add_route`, `add_routes`, `remove_route`, `remove_routes`, `routes`.
 - Policy: `add_defined_set`, `add_policy`, `set_policy_assignment`.
 - RPKI: `add_rpki_cache`, `rpki_validation`.
 - BMP: `add_bmp_server`.
-- `server_info`, `running_config`.
+- `server_info`.
+- Config: `config` returns the running config text and its version, `apply_config` replaces it.
 
-A server started from code has no config file, so `save_config` and `rollback_config` return `Error::NoConfigFile`.
+A server started from code has no config file: config changes apply in memory only. With a config file (`BgpServer::new`), every call that changes config, such as `add_peer` or `add_policy`, saves the `service bgp` block to `rogg.conf`.
 
 ## Metrics
 
