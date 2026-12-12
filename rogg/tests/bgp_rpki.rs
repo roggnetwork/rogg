@@ -17,7 +17,7 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
     extended_community::{Community, Opaque},
-    ExtendedCommunity, Route, RpkiValidation, SessionConfig,
+    ExtendedCommunity, ListRoutesRequest, Route, RpkiValidation, SessionConfig,
 };
 use rogg::bgp::rpki::rtr::ErrorCode;
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
@@ -992,4 +992,65 @@ async fn test_rpki_ipv6_validation() {
         ],
     )])
     .await;
+}
+
+/// A VRP change that re-runs import on a refresh-stale route (RFC 7313) keeps
+/// it stale, so EoRR still removes it.
+#[tokio::test]
+async fn test_rpki_reevaluation_keeps_route_stale() {
+    let mut cache = FakeTcpCache::listen().await;
+    let mut config = test_config(65001, 1);
+    config.rpki_caches = vec![RpkiCacheConfig {
+        address: cache.address(),
+        ..Default::default()
+    }];
+    add_passive_peer(&mut config, "127.0.0.2");
+    let server = start_test_server(config).await;
+    cache.accept().await;
+    cache.read_reset_query().await;
+    cache.send_vrps(&[]).await;
+
+    let mut fake = FakePeer::connect_and_handshake_enhanced_rr(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_import_accept_all(&server, "127.0.0.2").await;
+    fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+
+    // BoRR, then a route sent after it shows the BoRR was processed.
+    fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await;
+    fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 2], "10.0.2.0/24").await;
+
+    cache.send_notify().await;
+    cache.read_serial_query().await;
+    // Empty AS_PATH: the origin is the local AS.
+    cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65001)]).await;
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .unwrap()
+                .iter()
+                .find(|route| route_has_prefix(route, "10.0.1.0/24"))
+                .is_some_and(|route| {
+                    route.paths[0].rpki_validation == RpkiValidation::RpkiValid as i32
+                })
+        },
+        "Timeout waiting for 10.0.1.0/24 to become RPKI valid",
+    )
+    .await;
+
+    fake.send_raw(&build_raw_route_refresh(1, 2, 1)).await;
+    poll_until(
+        || async { !has_route(&server, "10.0.1.0/24").await },
+        "EoRR did not remove the re-evaluated stale route",
+    )
+    .await;
+    assert!(has_route(&server, "10.0.2.0/24").await);
 }

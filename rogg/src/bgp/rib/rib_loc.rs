@@ -14,17 +14,17 @@
 
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::peer::PendingRoute;
+use crate::bgp::rib::family_tables::PrefixTables;
 use crate::bgp::rib::path_id::{BitmapPathIdAllocator, PathIdAllocator};
-use crate::bgp::rib::stale::{apply_stale_to_route, mark_stale, StaleStrategy};
+use crate::bgp::rib::stale::transition_to_llgr;
 use crate::bgp::rib::types::RouteKey;
 use crate::bgp::rib::{
-    rank_paths, Path, PathAttrs, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
+    rank_paths, Path, PathAttrs, PeerPaths, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
 };
 use crate::bgp::rpki::vrp::RpkiValidation;
-use crate::bgp::table::PrefixMap;
-use crate::bgp::wire::bgpls_nlri::LsNlri;
-use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
-use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
+use crate::bgp::rpki::vrp::Vrp;
+use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};
+use crate::net::IpNetwork;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -83,11 +83,8 @@ pub struct LocRibConfig {
 /// Contains the best paths selected after applying import policies
 /// and the BGP best path selection algorithm.
 pub struct LocRib<A: PathIdAllocator = BitmapPathIdAllocator> {
-    // Per-AFI/SAFI tables (HashMap + trie for subtree/covering queries)
-    ipv4_unicast: PrefixMap<Ipv4Net, Route>,
-    ipv6_unicast: PrefixMap<Ipv6Net, Route>,
-    // BGP-LS table (RFC 9552): all LS NLRI types in one table
-    link_state: HashMap<LsNlri, Route>,
+    /// Routes per family. Prefix families keep a trie for subtree queries.
+    tables: PrefixTables<Route>,
 
     /// ADD-PATH local path ID allocator (RFC 7911)
     path_ids: A,
@@ -99,7 +96,7 @@ pub struct LocRib<A: PathIdAllocator = BitmapPathIdAllocator> {
 
 /// Insert or update a path in a route's path list.
 /// - If a matching path exists and attrs differ, replace it (inheriting local_path_id).
-/// - If attrs match but local metadata differs (rpki_state, stale), update in place
+/// - If attrs match but rpki_state differs, update in place
 ///   to preserve Arc identity (ADD-PATH propagation relies on ptr_eq).
 /// - If no match, allocate a fresh local_path_id and append.
 fn upsert_path_in_route<A: PathIdAllocator>(
@@ -113,9 +110,6 @@ fn upsert_path_in_route<A: PathIdAllocator>(
             // Arc identity (ADD-PATH relies on ptr_eq for propagation).
             if existing.rpki_state != path.rpki_state {
                 Arc::make_mut(existing).rpki_state = path.rpki_state;
-            }
-            if existing.stale {
-                Arc::make_mut(existing).stale = false;
             }
         }
         Some(existing) => {
@@ -149,86 +143,46 @@ fn remove_paths_from_route(route: &mut Route, should_remove: impl Fn(&Path) -> b
 }
 
 impl<A: PathIdAllocator> LocRib<A> {
-    fn get_route_mut(&mut self, key: &RouteKey) -> Option<&mut Route> {
-        match key {
-            RouteKey::Prefix(IpNetwork::V4(net)) => self.ipv4_unicast.get_mut(net),
-            RouteKey::Prefix(IpNetwork::V6(net)) => self.ipv6_unicast.get_mut(net),
-            RouteKey::LinkState(nlri) => self.link_state.get_mut(nlri),
-        }
-    }
-
     /// Remove paths matching a predicate and clean up empty entries.
     fn remove_paths(&mut self, key: &RouteKey, should_remove: impl Fn(&Path) -> bool) -> Vec<u32> {
-        let Some(route) = self.get_route_mut(key) else {
+        let Some(route) = self.tables.get_mut(key) else {
             return Vec::new();
         };
         let freed = remove_paths_from_route(route, should_remove);
         if route.paths.is_empty() {
-            self.remove_route_entry(key);
+            self.tables.remove(key);
         }
         freed
     }
 
-    fn remove_route_entry(&mut self, key: &RouteKey) {
-        match key {
-            RouteKey::Prefix(IpNetwork::V4(net)) => {
-                self.ipv4_unicast.remove(net);
-            }
-            RouteKey::Prefix(IpNetwork::V6(net)) => {
-                self.ipv6_unicast.remove(net);
-            }
-            RouteKey::LinkState(nlri) => {
-                self.link_state.remove(nlri);
-            }
-        }
-    }
-
     /// Insert or update a path. Returns false if rejected due to max_ls_entries limit.
     fn upsert_path(&mut self, key: RouteKey, path: Arc<Path>) -> bool {
-        let route = match &key {
-            RouteKey::Prefix(IpNetwork::V4(net)) => self
-                .ipv4_unicast
-                .get_or_insert(*net, Route { key, paths: vec![] }),
-            RouteKey::Prefix(IpNetwork::V6(net)) => self
-                .ipv6_unicast
-                .get_or_insert(*net, Route { key, paths: vec![] }),
-            RouteKey::LinkState(nlri) => {
-                if self.config.max_ls_entries > 0
-                    && !self.link_state.contains_key(nlri)
-                    && self.link_state.len() >= self.config.max_ls_entries as usize
-                {
-                    return false;
-                }
-                self.link_state
-                    .entry((**nlri).clone())
-                    .or_insert_with(|| Route { key, paths: vec![] })
+        if let RouteKey::LinkState(nlri) = &key {
+            let limit = self.config.max_ls_entries as usize;
+            if limit > 0
+                && !self.tables.contains_key(&key)
+                && self
+                    .tables
+                    .family_count(&AfiSafi::new(Afi::LinkState, nlri.safi()))
+                    >= limit
+            {
+                return false;
             }
-        };
+        }
+        let route = self.tables.get_or_insert_with(&key, || Route {
+            key: key.clone(),
+            paths: vec![],
+        });
         upsert_path_in_route(route, path, &mut self.path_ids);
         true
     }
 
     fn get_peer_route_keys(&self, peer_ip: IpAddr) -> Vec<RouteKey> {
-        let has_peer = |route: &Route| route.paths.iter().any(|p| p.is_from_peer(peer_ip));
-        let mut keys = Vec::new();
-
-        for (prefix, route) in self.ipv4_unicast.iter() {
-            if has_peer(route) {
-                keys.push(RouteKey::Prefix(IpNetwork::V4(*prefix)));
-            }
-        }
-        for (prefix, route) in self.ipv6_unicast.iter() {
-            if has_peer(route) {
-                keys.push(RouteKey::Prefix(IpNetwork::V6(*prefix)));
-            }
-        }
-        for (nlri, route) in self.link_state.iter() {
-            if has_peer(route) {
-                keys.push(RouteKey::LinkState(Box::new(nlri.clone())));
-            }
-        }
-
-        keys
+        self.tables
+            .values(None)
+            .filter(|route| route.paths.iter().any(|p| p.is_from_peer(peer_ip)))
+            .map(|route| route.key.clone())
+            .collect()
     }
 
     /// Remove paths from a specific peer for a given route key.
@@ -250,27 +204,12 @@ impl<A: PathIdAllocator> LocRib<A> {
     }
 
     pub fn get_routes(&self, afi_safi: Option<AfiSafi>) -> Vec<&Route> {
-        match afi_safi {
-            Some(af) => match (af.afi, af.safi) {
-                (Afi::Ipv4, Safi::Unicast) => self.ipv4_unicast.values().collect(),
-                (Afi::Ipv6, Safi::Unicast) => self.ipv6_unicast.values().collect(),
-                (Afi::LinkState, Safi::LinkState | Safi::LinkStateVpn) => {
-                    self.link_state.values().collect()
-                }
-                _ => vec![],
-            },
-            None => self
-                .ipv4_unicast
-                .values()
-                .chain(self.ipv6_unicast.values())
-                .chain(self.link_state.values())
-                .collect(),
-        }
+        self.tables.values(afi_safi).collect()
     }
 
     /// Update Loc-RIB from ordered pending routes.
     /// Routes are processed in order to preserve causality across coalesced updates.
-    pub fn apply_peer_update<F>(
+    pub(super) fn apply_peer_update<F>(
         &mut self,
         peer_ip: IpAddr,
         pending_routes: &[PendingRoute],
@@ -345,9 +284,7 @@ impl Default for LocRib {
 impl LocRib {
     pub fn new(config: LocRibConfig) -> Self {
         LocRib {
-            ipv4_unicast: PrefixMap::new(),
-            ipv6_unicast: PrefixMap::new(),
-            link_state: HashMap::new(),
+            tables: PrefixTables::new(),
             path_ids: BitmapPathIdAllocator::new(),
             config,
         }
@@ -357,9 +294,7 @@ impl LocRib {
 impl<A: PathIdAllocator> LocRib<A> {
     pub fn with_path_ids(path_ids: A) -> Self {
         LocRib {
-            ipv4_unicast: PrefixMap::new(),
-            ipv6_unicast: PrefixMap::new(),
-            link_state: HashMap::new(),
+            tables: PrefixTables::new(),
             path_ids,
             config: LocRibConfig::default(),
         }
@@ -367,7 +302,7 @@ impl<A: PathIdAllocator> LocRib<A> {
 
     /// Add a locally originated route.
     /// Returns Err if the route was rejected (e.g. max LS entries reached).
-    pub fn add_local_route(
+    pub(super) fn add_local_route(
         &mut self,
         key: RouteKey,
         path_attrs: PathAttrs,
@@ -401,7 +336,7 @@ impl<A: PathIdAllocator> LocRib<A> {
     }
 
     /// Remove a locally originated route
-    pub fn remove_local_route(&mut self, key: &RouteKey) -> RouteDelta {
+    pub(super) fn remove_local_route(&mut self, key: &RouteKey) -> RouteDelta {
         info!(key = ?key, "removing local route from Loc-RIB");
 
         let key = key.clone();
@@ -424,12 +359,12 @@ impl<A: PathIdAllocator> LocRib<A> {
 
     /// Remove all routes from a peer. Returns a RouteDelta with best_changed
     /// (prefixes where best path changed) and changed (all affected prefixes).
-    pub fn remove_routes_from_peer(&mut self, peer_ip: IpAddr) -> RouteDelta {
+    pub(super) fn remove_routes_from_peer(&mut self, peer_ip: IpAddr) -> RouteDelta {
         self.retain_peer_routes(peer_ip, &[])
     }
 
     /// Keep a peer's routes only in the `keep` families; remove the rest.
-    pub fn retain_peer_routes(&mut self, peer_ip: IpAddr, keep: &[AfiSafi]) -> RouteDelta {
+    pub(super) fn retain_peer_routes(&mut self, peer_ip: IpAddr, keep: &[AfiSafi]) -> RouteDelta {
         let changed: Vec<RouteKey> = self
             .get_peer_route_keys(peer_ip)
             .into_iter()
@@ -461,34 +396,19 @@ impl<A: PathIdAllocator> LocRib<A> {
     }
 
     pub fn routes_len(&self) -> usize {
-        self.ipv4_unicast.len() + self.ipv6_unicast.len() + self.link_state.len()
+        self.tables.len()
     }
 
     pub fn paths_len(&self) -> usize {
-        self.ipv4_unicast
-            .values()
-            .chain(self.ipv6_unicast.values())
-            .chain(self.link_state.values())
+        self.tables
+            .values(None)
             .map(|route| route.paths.len())
             .sum()
     }
 
     /// Route count per address family this table holds. Zero counts included.
     pub fn family_counts(&self) -> [(AfiSafi, usize); 3] {
-        [
-            (
-                AfiSafi::new(Afi::Ipv4, Safi::Unicast),
-                self.ipv4_unicast.len(),
-            ),
-            (
-                AfiSafi::new(Afi::Ipv6, Safi::Unicast),
-                self.ipv6_unicast.len(),
-            ),
-            (
-                AfiSafi::new(Afi::LinkState, Safi::LinkState),
-                self.link_state.len(),
-            ),
-        ]
+        self.tables.family_counts()
     }
 
     /// Returns true if the best path for a route key differs from the old snapshot.
@@ -500,39 +420,19 @@ impl<A: PathIdAllocator> LocRib<A> {
         }
     }
 
-    fn get_route(&self, prefix: &IpNetwork) -> Option<&Route> {
-        match prefix {
-            IpNetwork::V4(v4) => self.ipv4_unicast.get(v4),
-            IpNetwork::V6(v6) => self.ipv6_unicast.get(v6),
-        }
-    }
-
     pub fn get_best_path(&self, key: &RouteKey) -> Option<&Arc<Path>> {
-        match key {
-            RouteKey::Prefix(prefix) => self.get_route(prefix).and_then(|r| r.paths.first()),
-            RouteKey::LinkState(nlri) => self.link_state.get(nlri).and_then(|r| r.paths.first()),
-        }
+        self.tables.get(key).and_then(|route| route.paths.first())
     }
 
     pub fn get_all_paths(&self, key: &RouteKey) -> Vec<Arc<Path>> {
-        match key {
-            RouteKey::Prefix(prefix) => self
-                .get_route(prefix)
-                .map(|r| r.paths.clone())
-                .unwrap_or_default(),
-            RouteKey::LinkState(nlri) => self
-                .link_state
-                .get(nlri)
-                .map(|r| r.paths.clone())
-                .unwrap_or_default(),
-        }
+        self.tables
+            .get(key)
+            .map(|route| route.paths.clone())
+            .unwrap_or_default()
     }
 
     pub fn has_route(&self, key: &RouteKey) -> bool {
-        match key {
-            RouteKey::Prefix(prefix) => self.get_route(prefix).is_some(),
-            RouteKey::LinkState(nlri) => self.link_state.contains_key(nlri),
-        }
+        self.tables.contains_key(key)
     }
 
     /// Get paths for an AFI/SAFI. If `all_paths` is true, returns every path
@@ -563,119 +463,60 @@ impl<A: PathIdAllocator> LocRib<A> {
         }
     }
 
-    /// Mark all paths from a peer for a specific AFI/SAFI as stale (RFC 4724 Graceful Restart).
-    /// Sets `stale = true` on each matching path. New/replacement paths arrive with
-    /// `stale = false`, so upsert_path naturally clears staleness.
-    /// Returns the count of paths marked as stale.
-    pub fn mark_peer_routes_stale(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) -> usize {
-        let count = match (afi_safi.afi, afi_safi.safi) {
-            (Afi::Ipv4, Safi::Unicast) => mark_stale(self.ipv4_unicast.values_mut(), peer_ip),
-            (Afi::Ipv6, Safi::Unicast) => mark_stale(self.ipv6_unicast.values_mut(), peer_ip),
-            (Afi::LinkState, Safi::LinkState | Safi::LinkStateVpn) => {
-                mark_stale(self.link_state.values_mut(), peer_ip)
-            }
-            _ => 0,
-        };
-
-        if count > 0 {
-            info!(peer_ip = %peer_ip, afi_safi = %afi_safi, count = count,
-                  "marked paths as stale");
-        }
-        count
+    /// Remove the peer's paths at `paths`.
+    pub(super) fn remove_peer_paths(&mut self, peer_ip: IpAddr, paths: &[PeerPaths]) -> RouteDelta {
+        self.edit_peer_paths(peer_ip, paths, |_| false)
     }
 
-    /// Handle stale routes for the given AFI/SAFIs using the specified strategy.
-    /// Used by both LLGR transition and GR sweep.
-    fn handle_stale(
+    /// RFC 9494: move the peer's paths at `paths` to the LLGR phase.
+    pub(super) fn apply_llgr(&mut self, peer_ip: IpAddr, paths: &[PeerPaths]) -> RouteDelta {
+        self.edit_peer_paths(peer_ip, paths, transition_to_llgr)
+    }
+
+    /// Keep the peer's paths at `paths` for which `keep` returns true.
+    fn edit_peer_paths(
         &mut self,
         peer_ip: IpAddr,
-        afi_safis: &[AfiSafi],
-        strategy: &StaleStrategy,
+        paths: &[PeerPaths],
+        keep: impl Fn(&mut Arc<Path>) -> bool,
     ) -> RouteDelta {
         let mut delta = RouteDelta::new();
-
-        for afi_safi in afi_safis {
-            let keys: Vec<RouteKey> = self
-                .get_routes(Some(*afi_safi))
-                .iter()
-                .filter(|r| r.paths.iter().any(|p| p.is_from_peer(peer_ip) && p.stale))
-                .map(|r| r.key.clone())
-                .collect();
-
-            for key in keys {
-                let route = match &key {
-                    RouteKey::Prefix(IpNetwork::V4(net)) => self.ipv4_unicast.get_mut(net),
-                    RouteKey::Prefix(IpNetwork::V6(net)) => self.ipv6_unicast.get_mut(net),
-                    RouteKey::LinkState(nlri) => self.link_state.get_mut(nlri),
-                };
-                let Some(route) = route else {
-                    continue;
-                };
-                let old_best = apply_stale_to_route(route, peer_ip, &mut self.path_ids, strategy);
-                let Some(old_best) = old_best else {
-                    continue;
-                };
-                let is_empty = self.get_route_mut(&key).is_none_or(|r| r.paths.is_empty());
-                if is_empty {
-                    self.remove_route_entry(&key);
+        for (key, remote_path_ids) in paths {
+            let Some(route) = self.tables.get_mut(key) else {
+                continue;
+            };
+            let old_best = route.paths.first().map(Arc::clone);
+            let mut visited = false;
+            let mut freed = Vec::new();
+            route.paths.retain_mut(|path| {
+                if !path.is_from_peer(peer_ip) || !remote_path_ids.contains(&path.remote_path_id) {
+                    return true;
                 }
-                delta.changed.push(key.clone());
-                if self.best_path_changed(&key, Some(&old_best)) {
-                    delta.best_changed.push(key);
+                visited = true;
+                if keep(path) {
+                    return true;
                 }
+                freed.extend(path.local_path_id);
+                false
+            });
+            if !visited {
+                continue;
+            }
+            rank_paths(&mut route.paths);
+            if route.paths.is_empty() {
+                self.tables.remove(key);
+            }
+            self.path_ids.free_all(freed);
+            delta.changed.push(key.clone());
+            if self.best_path_changed(key, old_best.as_ref()) {
+                delta.best_changed.push(key.clone());
             }
         }
-
         delta
     }
 
-    /// RFC 9494: Transition stale paths from GR to LLGR phase for the given AFI/SAFIs.
-    /// - Removes paths carrying NO_LLGR community (not retained during LLGR)
-    /// - Adds LLGR_STALE community to remaining stale paths
-    /// - Recomputes best path (LLGR_STALE routes are deprioritized)
-    pub fn apply_llgr(&mut self, peer_ip: IpAddr, afi_safis: &[AfiSafi]) -> RouteDelta {
-        self.handle_stale(peer_ip, afi_safis, &StaleStrategy::TransitionToLlgr)
-    }
-
-    /// Remove all stale paths from a peer for the given AFI/SAFIs.
-    /// Removes paths where `path.is_from_peer(peer_ip) && path.stale`.
-    pub fn remove_peer_routes_stale(
-        &mut self,
-        peer_ip: IpAddr,
-        afi_safis: &[AfiSafi],
-    ) -> RouteDelta {
-        self.handle_stale(peer_ip, afi_safis, &StaleStrategy::Sweep)
-    }
-
-    /// Get all AFI/SAFIs that have stale paths for a peer
-    pub fn stale_afi_safis(&self, peer_ip: IpAddr) -> HashSet<AfiSafi> {
-        let has_stale = |route: &Route| {
-            route
-                .paths
-                .iter()
-                .any(|p| p.is_from_peer(peer_ip) && p.stale)
-        };
-        let mut result = HashSet::new();
-        if self.ipv4_unicast.values().any(has_stale) {
-            result.insert(AfiSafi::new(Afi::Ipv4, Safi::Unicast));
-        }
-        if self.ipv6_unicast.values().any(has_stale) {
-            result.insert(AfiSafi::new(Afi::Ipv6, Safi::Unicast));
-        }
-        for (nlri, route) in &self.link_state {
-            if has_stale(route) {
-                result.insert(AfiSafi::new(Afi::LinkState, nlri.safi()));
-            }
-        }
-        result
-    }
-
     /// Find all route prefixes in the RIB affected by VRP additions and removals.
-    pub fn affected_prefixes(
-        &self,
-        added: &[crate::bgp::rpki::vrp::Vrp],
-        removed: &[crate::bgp::rpki::vrp::Vrp],
-    ) -> HashSet<IpNetwork> {
+    pub fn affected_prefixes(&self, added: &[Vrp], removed: &[Vrp]) -> HashSet<IpNetwork> {
         let mut affected = HashSet::new();
         for vrp in added.iter().chain(removed) {
             for prefix in self.subtree_prefixes(&vrp.prefix) {
@@ -687,20 +528,7 @@ impl<A: PathIdAllocator> LocRib<A> {
 
     /// Find all prefixes in the RIB that are subnets of (or equal to) the given prefix.
     pub fn subtree_prefixes(&self, prefix: &IpNetwork) -> Vec<IpNetwork> {
-        match prefix {
-            IpNetwork::V4(v4) => self
-                .ipv4_unicast
-                .subtree(v4)
-                .into_iter()
-                .map(|k| IpNetwork::V4(*k))
-                .collect(),
-            IpNetwork::V6(v6) => self
-                .ipv6_unicast
-                .subtree(v6)
-                .into_iter()
-                .map(|k| IpNetwork::V6(*k))
-                .collect(),
-        }
+        self.tables.subtree(prefix)
     }
 }
 
@@ -708,7 +536,10 @@ impl<A: PathIdAllocator> LocRib<A> {
 mod tests {
     use super::*;
     use crate::bgp::test_helpers::*;
+    use crate::bgp::wire::bgpls_nlri::LsNlri;
+    use crate::bgp::wire::community;
     use crate::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
+    use crate::bgp::wire::multiprotocol::Safi;
     use crate::net::{Ipv4Net, Ipv6Net};
     use std::net::Ipv6Addr;
 
@@ -1399,122 +1230,45 @@ mod tests {
     }
 
     #[test]
-    fn test_stale_cleared_on_replacement() {
+    fn test_edit_peer_paths() {
+        // Only the given peer paths change. Another peer's path stays.
         let mut loc_rib = LocRib::default();
         let peer_ip = test_peer_ip();
-        let prefix = create_test_prefix();
-        let ipv4_uni = AfiSafi {
-            afi: Afi::Ipv4,
-            safi: Safi::Unicast,
+        let key = |octet: u8| {
+            RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
+                address: Ipv4Addr::new(10, 0, octet, 0),
+                prefix_length: 24,
+            }))
         };
-
-        // Add a route, then mark it stale (simulating GR)
-        loc_rib.upsert_path(
-            RouteKey::Prefix(prefix),
-            create_test_path(peer_ip, test_bgp_id()),
-        );
-        loc_rib.mark_peer_routes_stale(peer_ip, ipv4_uni);
-        assert!(!loc_rib.stale_afi_safis(peer_ip).is_empty());
-
-        // Verify the path is marked stale
-        assert!(
-            loc_rib
-                .get_best_path(&RouteKey::Prefix(prefix))
-                .unwrap()
-                .stale
-        );
-
-        // Peer reconnects and re-sends the same route (new path has stale=false)
-        let refreshed_path = create_test_path_with(peer_ip, test_bgp_id(), |p| {
-            p.attrs_mut().med = Some(50);
-        });
-        loc_rib.apply_peer_update(
-            peer_ip,
-            &[PendingRoute::Announce(RoutePath {
-                key: RouteKey::Prefix(prefix),
-                path: refreshed_path,
-            })],
-            |_, _| true,
-        );
-
-        // Replacement path should not be stale
-        assert!(
-            !loc_rib
-                .get_best_path(&RouteKey::Prefix(prefix))
-                .unwrap()
-                .stale
-        );
-
-        // EOR sweep should NOT remove the refreshed path
-        let delta = loc_rib.remove_peer_routes_stale(peer_ip, &[ipv4_uni]);
-        assert!(!delta.has_changes(), "no paths should be removed");
-        assert!(
-            loc_rib.get_best_path(&RouteKey::Prefix(prefix)).is_some(),
-            "refreshed path should survive EOR sweep"
-        );
-    }
-
-    #[test]
-    fn test_stale_addpath_partial_resend() {
-        // Two paths from same peer via ADD-PATH. Peer restarts, only re-sends one.
-        // Sweep should remove the stale path but keep the refreshed one.
-        let mut loc_rib = LocRib::default();
-        let peer_ip = test_peer_ip();
-        let prefix = create_test_prefix();
-        let ipv4_uni = AfiSafi {
-            afi: Afi::Ipv4,
-            safi: Safi::Unicast,
+        let path = |remote_path_id: Option<u32>, communities: Vec<u32>| {
+            create_test_path_with(peer_ip, test_bgp_id(), |p| {
+                p.remote_path_id = remote_path_id;
+                p.attrs_mut().communities = communities;
+            })
         };
+        loc_rib.upsert_path(key(1), path(Some(1), vec![]));
+        loc_rib.upsert_path(key(1), path(Some(2), vec![]));
+        loc_rib.upsert_path(key(1), create_test_path(test_peer_ip2(), test_bgp_id2()));
+        loc_rib.upsert_path(key(2), path(None, vec![community::NO_LLGR]));
 
-        // Two paths from same peer with different remote_path_ids
-        let path1 = create_test_path_with(peer_ip, test_bgp_id(), |p| {
-            p.remote_path_id = Some(1);
-        });
-        let path2 = create_test_path_with(peer_ip, test_bgp_id(), |p| {
-            p.remote_path_id = Some(2);
-            p.attrs_mut().med = Some(50);
-        });
-        loc_rib.upsert_path(RouteKey::Prefix(prefix), path1);
-        loc_rib.upsert_path(RouteKey::Prefix(prefix), path2);
-        assert_eq!(loc_rib.get_all_paths(&RouteKey::Prefix(prefix)).len(), 2);
+        let delta =
+            loc_rib.remove_peer_paths(peer_ip, &[(key(1), vec![Some(2)]), (key(3), vec![None])]);
+        assert_eq!(delta.changed, vec![key(1)]);
+        let remote_path_ids: Vec<_> = loc_rib
+            .get_all_paths(&key(1))
+            .iter()
+            .filter(|p| p.is_from_peer(peer_ip))
+            .map(|p| p.remote_path_id)
+            .collect();
+        assert_eq!(remote_path_ids, vec![Some(1)]);
 
-        // Peer disconnects with GR -> mark both stale
-        let stale_count = loc_rib.mark_peer_routes_stale(peer_ip, ipv4_uni);
-        assert_eq!(stale_count, 2);
-
-        // Peer reconnects and only re-sends path_id=1
-        let refreshed = create_test_path_with(peer_ip, test_bgp_id(), |p| {
-            p.remote_path_id = Some(1);
-            p.attrs_mut().med = Some(99);
-        });
-        loc_rib.apply_peer_update(
-            peer_ip,
-            &[PendingRoute::Announce(RoutePath {
-                key: RouteKey::Prefix(prefix),
-                path: refreshed,
-            })],
-            |_, _| true,
-        );
-
-        // path_id=1 should be fresh, path_id=2 should still be stale
-        let paths = loc_rib.get_all_paths(&RouteKey::Prefix(prefix));
-        assert_eq!(paths.len(), 2);
-        let fresh_count = paths.iter().filter(|p| !p.stale).count();
-        let stale_count = paths.iter().filter(|p| p.stale).count();
-        assert_eq!(fresh_count, 1);
-        assert_eq!(stale_count, 1);
-
-        // EOR sweep: removes stale path_id=2, keeps path_id=1
-        let delta = loc_rib.remove_peer_routes_stale(peer_ip, &[ipv4_uni]);
-
-        let remaining = loc_rib.get_all_paths(&RouteKey::Prefix(prefix));
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].remote_path_id, Some(1));
-        assert!(!remaining[0].stale);
-        // Best path changed (stale best was removed)
-        assert!(!delta.best_changed.is_empty());
-        // The prefix was also affected
-        assert!(!delta.changed.is_empty());
+        let delta = loc_rib.apply_llgr(peer_ip, &[(key(1), vec![Some(1)]), (key(2), vec![None])]);
+        assert_eq!(delta.changed, vec![key(1), key(2)]);
+        let tagged = |path: &Arc<Path>| path.attrs.communities.contains(&community::LLGR_STALE);
+        for path in loc_rib.get_all_paths(&key(1)) {
+            assert_eq!(tagged(&path), path.is_from_peer(peer_ip));
+        }
+        assert!(!loc_rib.has_route(&key(2)));
     }
 
     #[test]
@@ -1590,41 +1344,6 @@ mod tests {
             Some(peer_low),
             "best path should be from peer with lower bgp_id"
         );
-    }
-
-    #[test]
-    fn test_apply_llgr() {
-        use crate::bgp::wire::community;
-
-        let mut loc_rib = LocRib::with_path_ids(FakeAllocator::new());
-        let peer_ip = test_peer_ip();
-        let prefix = create_test_prefix_n(1);
-        let prefix_no_llgr = create_test_prefix_n(2);
-        let afi_safi = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
-
-        loc_rib.upsert_path(
-            RouteKey::Prefix(prefix),
-            create_test_path(peer_ip, test_bgp_id()),
-        );
-        loc_rib.upsert_path(
-            RouteKey::Prefix(prefix_no_llgr),
-            create_test_path_with(peer_ip, test_bgp_id(), |p| {
-                p.attrs_mut().communities.push(community::NO_LLGR);
-            }),
-        );
-        loc_rib.mark_peer_routes_stale(peer_ip, afi_safi);
-
-        let delta = loc_rib.apply_llgr(peer_ip, &[afi_safi]);
-        assert!(delta.has_changes());
-
-        // Clean route tagged with LLGR_STALE
-        let path = loc_rib.get_best_path(&RouteKey::Prefix(prefix)).unwrap();
-        assert!(path.attrs.communities.contains(&community::LLGR_STALE));
-
-        // NO_LLGR route removed
-        assert!(loc_rib
-            .get_best_path(&RouteKey::Prefix(prefix_no_llgr))
-            .is_none());
     }
 
     #[test]

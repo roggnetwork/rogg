@@ -15,8 +15,11 @@
 //! Routing Information Base (RIB) module
 //!
 //! This module implements BGP's RIB components:
-//! - Adj-RIB-In: Per-peer input tables storing routes received from peers (owned by Peer)
-//! - Loc-RIB: Local routing table containing best paths (owned by BgpServer)
+//! - Adj-RIB-In: Per-peer input tables storing routes received from peers,
+//!   with their GR/LLGR stale state
+//! - Loc-RIB: Local routing table containing best paths
+//! - Ribs: every peer's Adj-RIB-In and the Loc-RIB, changed together
+//!   (owned by BgpServer)
 //! - Adj-RIB-Out: Per-peer output tables tracking routes exported to peers
 
 mod family_tables;
@@ -25,6 +28,7 @@ pub mod path_id;
 pub mod rib_in;
 pub mod rib_loc;
 pub mod rib_out;
+mod ribs;
 mod stale;
 mod types;
 
@@ -32,4 +36,7 @@ mod types;
 pub use path::{rank_paths, Path, PathAttrs, DEFAULT_LOCAL_PREF};
 pub use rib_loc::RouteDelta;
 pub use rib_out::AdjRibOut;
-pub use types::{split_withdrawals, Route, RouteKey, RoutePath, RouteSource, Withdrawal};
+pub use ribs::Ribs;
+pub use types::{
+    split_withdrawals, PeerPaths, Route, RouteKey, RoutePath, RouteSource, Withdrawal,
+};

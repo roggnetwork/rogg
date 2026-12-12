@@ -17,7 +17,7 @@
 mod utils;
 pub use utils::*;
 
-use rogg::bgp::grpc::proto::ResetType;
+use rogg::bgp::grpc::proto::{ListRoutesRequest, ResetType};
 use rogg::bgp::wire::msg::BgpMessage;
 use rogg::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use rogg::conf::bgp::PeerConfig as ConfPeerConfig;
@@ -421,4 +421,67 @@ async fn test_update_before_borr_marked_stale() {
         has_route(&server, "10.0.1.0/24").await,
         "10.0.1.0/24 should survive EoRR"
     );
+}
+
+/// RFC 7313: EoRR removes only the sender's stale paths. Another peer's path
+/// at the same prefix and its other routes stay.
+#[tokio::test]
+async fn test_eorr_keeps_other_peer_routes() {
+    let mut config = test_config(65001, 1);
+    add_passive_peer(&mut config, "127.0.0.2");
+    add_passive_peer(&mut config, "127.0.0.3");
+    let server = start_test_server(config).await;
+    let mut refresher = FakePeer::connect_and_handshake_enhanced_rr(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+    )
+    .await;
+    let mut other = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    poll_peer_established(&server, "127.0.0.3").await;
+    apply_permit_all(&server, "127.0.0.2").await;
+    apply_permit_all(&server, "127.0.0.3").await;
+
+    fake_announce_prefix(&server, &mut other, &[24, 10, 0, 1], "10.0.1.0/24").await;
+    fake_announce_prefix(&server, &mut other, &[24, 20, 0, 0], "20.0.0.0/24").await;
+    fake_announce_prefix(&server, &mut refresher, &[24, 10, 0, 1], "10.0.1.0/24").await;
+    fake_announce_prefix(&server, &mut refresher, &[24, 10, 0, 2], "10.0.2.0/24").await;
+    let path_count = |prefix: &'static str| {
+        let server = &server;
+        async move {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .unwrap()
+                .iter()
+                .find(|route| route_has_prefix(route, prefix))
+                .map_or(0, |route| route.paths.len())
+        }
+    };
+    poll_until(
+        || async { path_count("10.0.1.0/24").await == 2 },
+        "Timeout waiting for both paths at 10.0.1.0/24",
+    )
+    .await;
+
+    refresher.send_raw(&build_raw_route_refresh(1, 1, 1)).await;
+    refresher.send_raw(&build_raw_route_refresh(1, 2, 1)).await;
+
+    poll_until(
+        || async { !has_route(&server, "10.0.2.0/24").await },
+        "EoRR did not purge 10.0.2.0/24",
+    )
+    .await;
+    assert_eq!(path_count("10.0.1.0/24").await, 1);
+    assert!(has_route(&server, "20.0.0.0/24").await);
 }

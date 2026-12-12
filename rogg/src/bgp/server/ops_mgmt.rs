@@ -25,7 +25,7 @@ use crate::bgp::policy::sets::{
     PrefixSet,
 };
 use crate::bgp::policy::{DefinedSetType, Policy};
-use crate::bgp::rib::{PathAttrs, Route, RouteKey};
+use crate::bgp::rib::{PathAttrs, Ribs, Route, RouteKey};
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{
@@ -295,8 +295,8 @@ impl BgpServer {
                 self.handle_get_peers_stream(tx);
             }
             MgmtOp::GetServerInfo { response } => {
-                let num_routes = self.loc_rib.routes_len() as u64;
-                let num_paths = self.loc_rib.paths_len() as u64;
+                let num_routes = self.ribs.loc_rib().routes_len() as u64;
+                let num_paths = self.ribs.loc_rib().paths_len() as u64;
                 let _ = response.send(Ok((
                     self.local_addr,
                     self.local_port,
@@ -839,7 +839,7 @@ impl BgpServer {
 
         info!(?key, next_hop = ?attrs.next_hop, "adding route via request");
 
-        match self.loc_rib.add_local_route(key, attrs) {
+        match self.ribs.add_local_route(key, attrs) {
             Ok(delta) => {
                 self.propagate_routes(delta).await;
                 let _ = response.send(Ok(()));
@@ -857,7 +857,7 @@ impl BgpServer {
     ) {
         info!(?key, "removing route via request");
 
-        let delta = self.loc_rib.remove_local_route(&key);
+        let delta = self.ribs.remove_local_route(&key);
         self.propagate_routes(delta).await;
 
         let _ = response.send(Ok(()));
@@ -895,7 +895,7 @@ impl BgpServer {
         };
 
         let mut stats = entry.get_statistics().await.unwrap_or_default();
-        stats.adj_rib_in_count = entry.adj_rib_in.prefix_count() as u64;
+        stats.adj_rib_in_count = self.adj_rib_in_count(peer_ip);
         let (asn, state) = (entry.conn.asn, entry.conn.state);
 
         let _ = response.send(Ok(GetPeerResponse {
@@ -913,7 +913,8 @@ impl BgpServer {
     fn get_routes(&self, rib: Rib, afi_safi: Option<AfiSafi>) -> Result<Vec<Route>, Error> {
         match rib {
             Rib::Loc => Ok(self
-                .loc_rib
+                .ribs
+                .loc_rib()
                 .get_routes(afi_safi)
                 .into_iter()
                 .cloned()
@@ -1020,7 +1021,7 @@ impl BgpServer {
                 peer_ip,
                 peer_as: asn,
                 peer_bgp_id: bgp_id,
-                adj_rib_in_count: peer_info.adj_rib_in.prefix_count() as u64,
+                adj_rib_in_count: self.adj_rib_in_count(peer_ip),
             });
         }
 
@@ -1652,6 +1653,12 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
+    fn adj_rib_in_count(&self, peer_ip: IpAddr) -> u64 {
+        self.ribs
+            .adj_rib_in(peer_ip)
+            .map_or(0, |adj_rib_in| adj_rib_in.prefix_count() as u64)
+    }
+
     pub(super) fn get_established_peers(&self) -> Vec<(IpAddr, &PeerInfo)> {
         self.peers
             .iter()
@@ -1674,7 +1681,11 @@ impl BgpServer {
             return Err(Error::PeerNotEstablished(peer_addr));
         }
 
-        Ok(peer_info.adj_rib_in.get_routes(afi_safi))
+        Ok(self
+            .ribs
+            .adj_rib_in(peer_addr)
+            .map(|adj_rib_in| adj_rib_in.get_routes(afi_safi))
+            .unwrap_or_default())
     }
 
     fn get_adj_rib_out(
@@ -1778,6 +1789,7 @@ fn parse_community_str(s: &str) -> Result<u32, String> {
 pub(super) fn send_initial_bmp_state(
     task_tx: &mpsc::UnboundedSender<Arc<BmpOp>>,
     established_peers: Vec<(IpAddr, &PeerInfo)>,
+    ribs: &Ribs,
 ) {
     use crate::bgp::peer::outgoing::batch_announcements;
     use crate::bgp::rib::RoutePath;
@@ -1804,13 +1816,16 @@ pub(super) fn send_initial_bmp_state(
         }
     }
 
-    // Then send all RouteMonitoring messages (read adj-rib-in directly from PeerInfo)
+    // Then send all RouteMonitoring messages from each peer's adj-rib-in
     for (peer_ip, peer_info) in established_peers {
         let Some(conn) = peer_info.established_conn() else {
             continue;
         };
         if let (Some(asn), Some(bgp_id)) = (conn.asn, conn.bgp_id) {
-            let routes = peer_info.adj_rib_in.get_routes(None);
+            let routes = ribs
+                .adj_rib_in(peer_ip)
+                .map(|adj_rib_in| adj_rib_in.get_routes(None))
+                .unwrap_or_default();
             let format = bmp_route_format(Some(peer_info));
 
             // Build BMP Route Monitoring messages for this peer's routes.

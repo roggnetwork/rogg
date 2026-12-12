@@ -76,13 +76,13 @@ impl<K: Prefix + Eq + Hash, V> PrefixMap<K, V> {
         self.map.insert(key, value)
     }
 
-    /// Get or insert a value, keeping the trie in sync for new keys.
-    pub fn get_or_insert(&mut self, key: K, value: V) -> &mut V {
+    /// Get or insert a value made by `default`, keeping the trie in sync.
+    pub fn get_or_insert_with(&mut self, key: K, default: impl FnOnce() -> V) -> &mut V {
         match self.map.entry(key) {
             hash_map::Entry::Occupied(entry) => entry.into_mut(),
             hash_map::Entry::Vacant(entry) => {
                 self.trie.insert(key, ());
-                entry.insert(value)
+                entry.insert(default())
             }
         }
     }
@@ -104,6 +104,17 @@ impl<K: Prefix + Eq + Hash, V> PrefixMap<K, V> {
             self.map.remove(&key);
             self.trie.remove(&key);
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.trie = PrefixTrie::new();
+    }
+
+    /// Remove every entry. Returns them.
+    pub fn drain(&mut self) -> Vec<(K, V)> {
+        self.trie = PrefixTrie::new();
+        self.map.drain().collect()
     }
 
     /// All keys whose prefix is a subnet of (or equal to) `key`.
@@ -218,17 +229,17 @@ mod tests {
     }
 
     #[test]
-    fn test_get_or_insert() {
+    fn test_get_or_insert_with() {
         let mut table: PrefixMap<Ipv4Net, i32> = PrefixMap::new();
         let prefix = ipv4net(10, 0, 0, 0, 8);
 
         // Inserts when missing
-        let val = table.get_or_insert(prefix, 42);
+        let val = table.get_or_insert_with(prefix, || 42);
         assert_eq!(*val, 42);
         assert_eq!(table.len(), 1);
 
         // Returns existing, ignores new value
-        let val = table.get_or_insert(prefix, 99);
+        let val = table.get_or_insert_with(prefix, || 99);
         assert_eq!(*val, 42);
         assert_eq!(table.len(), 1);
 

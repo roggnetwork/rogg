@@ -16,21 +16,22 @@
 // withdrawals (some rejected by import policy) and go down; after each step
 // the Loc-RIB must hold exactly the model's paths, pick a best path that an
 // RFC 4271 Section 9.1.2.2 model picks too, and report every change, or peers
-// aren't told. At the end the best paths must not depend on the order routes
+// aren't told. Each Loc-RIB path must have an entry in its peer's Adj-RIB-In.
+// At the end the best paths must not depend on the order routes
 // arrived in.
 #![no_main]
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rogg::bgp::peer::PendingRoute;
-use rogg::bgp::rib::rib_loc::{LocRib, LocRibConfig, RouteDelta};
-use rogg::bgp::rib::{Path, PathAttrs, RouteKey, RoutePath, RouteSource, DEFAULT_LOCAL_PREF};
+use rogg::bgp::rib::rib_loc::{LocRib, RouteDelta};
+use rogg::bgp::rib::{Path, PathAttrs, Ribs, RouteKey, RoutePath, RouteSource, DEFAULT_LOCAL_PREF};
 use rogg::bgp::wire::msg_update_types::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
 use rogg::bgp::RpkiValidation;
 use rogg::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use rogg_fuzz::check;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
@@ -385,17 +386,23 @@ fn check_rib(
 }
 
 fn check_order(model: &Model) {
-    let mut reversed: LocRib = LocRib::new(LocRibConfig::default());
+    let mut reversed = Ribs::default();
     for (&(index, peer, _), path) in model.paths.iter().rev() {
         let route = PendingRoute::Announce(RoutePath {
             key: prefix(index),
             path: Arc::new(path.clone()),
         });
-        reversed.apply_peer_update(peer_ip(peer), &[route], |_, _| true);
+        reversed.apply_update(
+            peer_ip(peer),
+            &mut vec![route],
+            &HashMap::new(),
+            |_| {},
+            |_, _| true,
+        );
     }
     for index in 0..6 {
         let key = prefix(index);
-        if let Some(best) = reversed.get_best_path(&key) {
+        if let Some(best) = reversed.loc_rib().get_best_path(&key) {
             let winners = model.best_slots(index);
             check!(
                 "rib-order",
@@ -407,13 +414,39 @@ fn check_order(model: &Model) {
     }
 }
 
+fn check_sync(ribs: &Ribs, step: usize) {
+    for index in 0..6 {
+        let key = prefix(index);
+        for path in ribs.loc_rib().get_all_paths(&key) {
+            let Some(peer) = peer_of(&path) else {
+                continue;
+            };
+            let in_adj_rib_in = ribs
+                .adj_rib_in(peer_ip(peer))
+                .and_then(|adj_rib_in| adj_rib_in.get_route(&key))
+                .is_some_and(|route| {
+                    route
+                        .paths
+                        .iter()
+                        .any(|stored| stored.remote_path_id == path.remote_path_id)
+                });
+            check!(
+                "rib-sync",
+                in_adj_rib_in,
+                "step {step}, {key:?}: peer {peer} path {:?} is in Loc-RIB but not Adj-RIB-In",
+                path.remote_path_id
+            );
+        }
+    }
+}
+
 fuzz_target!(|ops: Vec<Op>| {
-    let mut rib: LocRib = LocRib::new(LocRibConfig::default());
+    let mut ribs = Ribs::default();
     let mut model = Model {
         paths: BTreeMap::new(),
     };
     for (step, op) in ops.iter().take(64).enumerate() {
-        let before = best_identities(&rib);
+        let before = best_identities(ribs.loc_rib());
         let mut changed = HashSet::new();
         let delta = match op {
             Op::Update { peer, routes } => {
@@ -439,7 +472,8 @@ fuzz_target!(|ops: Vec<Op>| {
                         }));
                     }
                 }
-                rib.apply_peer_update(peer_ip(peer), &pending, import)
+                ribs.apply_update(peer_ip(peer), &mut pending, &HashMap::new(), |_| {}, import)
+                    .0
             }
             Op::PeerDown { peer } => {
                 let peer = peer % PEERS;
@@ -447,10 +481,11 @@ fuzz_target!(|ops: Vec<Op>| {
                     changed.insert(*index);
                 }
                 model.paths.retain(|slot, _| slot.1 != peer);
-                rib.remove_routes_from_peer(peer_ip(peer))
+                ribs.remove_peer(peer_ip(peer))
             }
         };
-        check_rib(&rib, &model, &before, &changed, &delta, step);
+        check_rib(ribs.loc_rib(), &model, &before, &changed, &delta, step);
+        check_sync(&ribs, step);
     }
     check_order(&model);
 });

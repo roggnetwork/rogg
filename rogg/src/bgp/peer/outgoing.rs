@@ -936,8 +936,7 @@ mod tests {
     use super::*;
     use crate::bgp::policy::statement::{Action, Condition};
     use crate::bgp::policy::Statement;
-    use crate::bgp::rib::rib_loc::LocRib;
-    use crate::bgp::rib::{PathAttrs, RouteKey, RoutePath, RouteSource};
+    use crate::bgp::rib::{PathAttrs, Ribs, RouteKey, RoutePath, RouteSource};
     use crate::bgp::wire::msg_update::{attr_flags, Origin, PathAttrFlag, PathAttrValue};
     use crate::bgp::wire::multiprotocol::Safi;
     use crate::net::{IpNetwork, Ipv4Net};
@@ -2704,23 +2703,15 @@ mod tests {
             nh2,
         );
 
-        let mut loc_rib = LocRib::default();
-        loc_rib.apply_peer_update(
-            test_ip(2),
-            &[PendingRoute::Announce(RoutePath::new(
+        let mut ribs = Ribs::default();
+        for (peer_ip, path) in [(test_ip(2), path1), (test_ip(3), path2)] {
+            let mut routes = vec![PendingRoute::Announce(RoutePath::new(
                 RouteKey::Prefix(prefix),
-                path1,
-            ))],
-            |_, _| true,
-        );
-        loc_rib.apply_peer_update(
-            test_ip(3),
-            &[PendingRoute::Announce(RoutePath::new(
-                RouteKey::Prefix(prefix),
-                path2,
-            ))],
-            |_, _| true,
-        );
+                path,
+            ))];
+            ribs.apply_update(peer_ip, &mut routes, &HashMap::new(), |_| {}, |_, _| true);
+        }
+        let loc_rib = ribs.loc_rib();
         assert_eq!(loc_rib.get_all_paths(&RouteKey::Prefix(prefix)).len(), 2);
 
         let policies = vec![Arc::new(
@@ -2744,12 +2735,12 @@ mod tests {
 
         // RS client iterates to path2 (passes policy)
         let route_key = RouteKey::Prefix(prefix);
-        let result = select_paths_for_export(&route_key, false, &loc_rib, &rs_ctx);
+        let result = select_paths_for_export(&route_key, false, loc_rib, &rs_ctx);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path.attrs.next_hop, nh2);
 
         // Non-RS client only checks best path (path1) -> rejected
-        let result = select_paths_for_export(&route_key, false, &loc_rib, &non_rs_ctx);
+        let result = select_paths_for_export(&route_key, false, loc_rib, &non_rs_ctx);
         assert!(result.is_empty());
     }
 

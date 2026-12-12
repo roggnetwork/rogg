@@ -21,6 +21,9 @@ use crate::net::IpNetwork;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
+/// A route key and the remote path IDs of one peer's paths at it.
+pub type PeerPaths = (RouteKey, Vec<Option<u32>>);
+
 /// Identifies a route across all address families.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RouteKey {

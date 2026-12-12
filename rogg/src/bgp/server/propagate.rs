@@ -53,7 +53,7 @@ impl BgpServer {
         let local_asn = self.config.asn;
         let cluster_id = self.config.cluster_id();
         let local_addr = self.local_addr;
-        let loc_rib = &self.loc_rib;
+        let loc_rib = self.ribs.loc_rib();
         let peer_cfg_by_ip: HashMap<IpAddr, &PeerConfig> = self
             .config
             .peers
@@ -179,7 +179,8 @@ impl BgpServer {
         };
 
         let all_keys: Vec<RouteKey> = self
-            .loc_rib
+            .ribs
+            .loc_rib()
             .get_routes(Some(AfiSafi::new(afi, safi)))
             .iter()
             .map(|route| route.key.clone())
@@ -188,7 +189,12 @@ impl BgpServer {
             best_changed: all_keys.clone(),
             changed: all_keys,
         };
-        propagate_routes_to_peer(&ctx, &delta, &self.loc_rib, &mut peer_info.adj_rib_out);
+        propagate_routes_to_peer(
+            &ctx,
+            &delta,
+            self.ribs.loc_rib(),
+            &mut peer_info.adj_rib_out,
+        );
 
         info!(%peer_ip, ?afi, "resent routes to peer");
     }
