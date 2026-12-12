@@ -1027,8 +1027,7 @@ async fn test_rpki_reevaluation_keeps_route_stale() {
 
     cache.send_notify().await;
     cache.read_serial_query().await;
-    // Empty AS_PATH: the origin is the local AS.
-    cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65001)]).await;
+    cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65002)]).await;
     poll_until(
         || async {
             server
