@@ -623,15 +623,17 @@ pub(super) mod tests {
     use crate::bgp::peer::BgpOpenParams;
     use crate::bgp::peer::{
         BgpState, Fsm, LocalConfig, PeerCapabilities, PeerStatistics, SessionType,
+        ROUTE_FLUSH_WATERMARK, ROUTE_UPDATE_PERMITS,
     };
     use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, UpdateMessageError};
     use crate::conf::bgp::PeerConfig;
     use std::collections::HashSet;
     use std::net::SocketAddr;
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, Semaphore};
 
     pub(crate) async fn create_test_peer_with_state(state: BgpState) -> Peer {
         // Create a test TCP connection
@@ -693,6 +695,8 @@ pub(super) mod tests {
             capabilities: PeerCapabilities::default(),
             gr_state: None,
             pending_routes: Vec::new(),
+            route_flush_watermark: ROUTE_FLUSH_WATERMARK,
+            route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
         }
     }
 

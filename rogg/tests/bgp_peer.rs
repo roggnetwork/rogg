@@ -2763,3 +2763,63 @@ async fn test_gr_non_gr_family_removed_on_disconnect() {
         "GR family route must be retained as stale"
     );
 }
+
+/// Routes received just before the session drops must not be installed
+/// after the peer reconnects.
+#[tokio::test]
+async fn test_routes_before_disconnect_not_installed_after_reconnect() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                passive_mode: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let connect = || {
+        FakePeer::connect_and_handshake(
+            Some("127.0.0.2"),
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            None,
+        )
+    };
+    let mut fake = connect().await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_import_accept_all(&server, "127.0.0.2").await;
+    fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 0], "10.0.0.0/24").await;
+
+    // UPDATE and NOTIFICATION in one write: the session drops right after
+    // the UPDATE is read.
+    let update = build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &attr_as_path_empty(),
+            &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
+            &attr_local_pref(100),
+        ],
+        &[24, 10, 0, 1], // 10.0.1.0/24
+        None,
+    );
+    let cease = build_raw_notification(6, 2, &[], None);
+    fake.send_raw(&[update, cease].concat()).await;
+    drop(fake);
+    poll_peer_not_established(&server, "127.0.0.2").await;
+
+    let _fake = connect().await;
+    poll_peer_established(&server, "127.0.0.2").await;
+
+    poll_route_withdrawal(&[&server]).await;
+    poll_while(
+        || async { !has_route(&server, "10.0.1.0/24").await },
+        Duration::from_secs(2),
+        "route from the dropped session must not be installed",
+    )
+    .await;
+}

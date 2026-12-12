@@ -32,13 +32,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Error};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use std::time::{Duration, Instant};
 
 use crate::bgp::metrics;
 use crate::telemetry::{MetricRecord, Unit, Value};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle;
 
 /// Runtime Graceful Restart state for a peer (RFC 4724)
@@ -287,6 +288,14 @@ pub struct LocalConfig {
     /// Resolved LLGR config (server + peer merged). None = disabled.
     pub llgr: Option<LlgrConfig>,
 }
+
+/// Route updates a peer can have at the server, not yet processed, before it
+/// stops reading.
+const ROUTE_UPDATE_PERMITS: usize = 4;
+
+/// Routes at which `pending_routes` is flushed without waiting for the flush
+/// timer.
+const ROUTE_FLUSH_WATERMARK: usize = 1000;
 
 /// A serialized message in the outbound queue.
 #[derive(Debug)]
@@ -551,6 +560,11 @@ pub struct Peer {
     gr_state: Option<GracefulRestartState>,
     /// Accumulated route events awaiting flush to server, in temporal order.
     pending_routes: Vec<PendingRoute>,
+    /// Flush `pending_routes` once it holds this many.
+    route_flush_watermark: usize,
+    /// Each `PeerUpdate` takes one until the server drops it. The peer stops
+    /// reading while none are free.
+    route_update_permits: Arc<Semaphore>,
     /// AFI/SAFIs whose session_convergence was emitted this session.
     convergence_reported: HashSet<AfiSafi>,
 }
@@ -600,6 +614,8 @@ impl Peer {
             capabilities: PeerCapabilities::default(),
             gr_state: None,
             pending_routes: Vec::new(),
+            route_flush_watermark: ROUTE_FLUSH_WATERMARK,
+            route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
             convergence_reported: HashSet::new(),
         }
     }
@@ -628,7 +644,13 @@ impl Peer {
         let _ = self.server_tx.send(ServerOp::PeerUpdate {
             peer_ip: self.addr,
             routes: std::mem::take(&mut self.pending_routes),
+            permit: self.route_update_permits.clone().try_acquire_owned().ok(),
         });
+    }
+
+    /// True while all route update permits are at the server.
+    fn no_route_update_permit(&self) -> bool {
+        self.route_update_permits.available_permits() == 0
     }
 
     /// Main peer task - handles the full lifecycle of a BGP peer.
@@ -843,6 +865,10 @@ impl Peer {
                 self.start_gr_restart_timer();
             }
 
+            // Routes received before the drop go to the server ahead of it.
+            if !self.pending_routes.is_empty() {
+                self.flush_pending_routes();
+            }
             let _ = self.server_tx.send(ServerOp::PeerDisconnected {
                 peer_ip: self.addr,
                 reason,
@@ -1161,6 +1187,8 @@ pub mod test_helpers {
             capabilities: PeerCapabilities::default(),
             gr_state: None,
             pending_routes: Vec::new(),
+            route_flush_watermark: ROUTE_FLUSH_WATERMARK,
+            route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
             convergence_reported: HashSet::new(),
         }
     }

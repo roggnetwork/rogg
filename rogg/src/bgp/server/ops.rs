@@ -39,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 // Server operations sent from peer tasks to the main server loop
 pub enum ServerOp {
@@ -64,6 +64,9 @@ pub enum ServerOp {
     PeerUpdate {
         peer_ip: IpAddr,
         routes: Vec<PendingRoute>,
+        /// One of the peer's route update permits. Dropping the op returns
+        /// it.
+        permit: Option<OwnedSemaphorePermit>,
     },
     PeerDisconnected {
         peer_ip: IpAddr,
@@ -146,7 +149,11 @@ impl BgpServer {
             ServerOp::PeerHandshakeComplete { peer_ip, asn } => {
                 self.handle_peer_handshake_complete(peer_ip, asn);
             }
-            ServerOp::PeerUpdate { peer_ip, routes } => {
+            ServerOp::PeerUpdate {
+                peer_ip,
+                routes,
+                permit: _permit,
+            } => {
                 self.handle_peer_update(peer_ip, routes).await;
             }
             ServerOp::PeerConnectionInfo {
