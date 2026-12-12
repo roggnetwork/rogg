@@ -16,28 +16,20 @@ use crate::route_generator::{
     generate_peer_routes, AttributeConfig, OverlapConfig, PeerRouteSet, PrefixLengthDistribution,
     RouteGenConfig,
 };
+use crate::utils::{
+    create_load_test_policies, establish_upstream_peers, verify_peers_established, BgpClient,
+    BgpdProcess, ROUTES_PER_UPDATE,
+};
 use crate::{
     calculate_expected_best_paths, proto_path_to_rib_path, transform_path_for_ebgp_export,
 };
-use rogg::bgp::grpc::proto::bgp_service_client::BgpServiceClient;
 use rogg::bgp::grpc::proto::route;
 use rogg::bgp::table::Path;
-use rogg::conf::bgp::BgpConfig;
 use rogg::net::IpNetwork;
 use std::collections::HashMap;
-use std::env;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
-use tonic::transport::Channel;
-
-pub(crate) type BgpClient = BgpServiceClient<Channel>;
-
-// Memory cap for rogg-bgpd in load tests.
-const BGPD_AS_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
 // === Load Test Configuration ===
 // Ingestion test: just tests route ingestion and loc-rib best path selection
@@ -53,43 +45,9 @@ const CONVERGENCE_TOTAL_ROUTES: usize = 1_000_000;
 const CONVERGENCE_TIMEOUT_SECS: u64 = 600;
 const CONVERGENCE_POLL_INTERVAL_SECS: u64 = 10;
 
-// Shared configuration
-pub(crate) const ROUTES_PER_UPDATE: usize = 100; // Routes per BGP UPDATE message
 const ROUTE_GEN_SEED: u64 = 12345; // Reproducible route generation
 
 // === Helper Functions ===
-
-/// Create policies for eBGP load testing (RFC 8212 requires explicit policies).
-pub(crate) async fn create_load_test_policies(client: &mut BgpClient) {
-    tracing::info!("Creating load test policies...");
-    client
-        .add_policy(rogg::bgp::grpc::proto::AddPolicyRequest {
-            name: "reject-all".to_string(),
-            statements: vec![rogg::bgp::grpc::proto::StatementConfig {
-                conditions: None,
-                actions: Some(rogg::bgp::grpc::proto::ActionsConfig {
-                    reject: Some(true),
-                    ..Default::default()
-                }),
-            }],
-        })
-        .await
-        .expect("Failed to create reject-all policy");
-
-    client
-        .add_policy(rogg::bgp::grpc::proto::AddPolicyRequest {
-            name: "accept-all".to_string(),
-            statements: vec![rogg::bgp::grpc::proto::StatementConfig {
-                conditions: None,
-                actions: Some(rogg::bgp::grpc::proto::ActionsConfig {
-                    accept: Some(true),
-                    ..Default::default()
-                }),
-            }],
-        })
-        .await
-        .expect("Failed to create accept-all policy");
-}
 
 /// Generate routes and calculate expected best paths
 fn generate_routes_and_best_paths(
@@ -145,111 +103,6 @@ fn generate_routes_and_best_paths(
     );
 
     (peer_route_sets, expected_best_paths)
-}
-
-/// Verify peers are established and log their status
-async fn verify_peers_established(client: &mut BgpClient, description: &str) {
-    sleep(Duration::from_secs(1)).await;
-
-    let peers_response = client
-        .list_peers(rogg::bgp::grpc::proto::ListPeersRequest {})
-        .await
-        .unwrap();
-    let peers = peers_response.into_inner().peers;
-    tracing::info!("{}: {} peers", description, peers.len());
-
-    for peer in &peers {
-        tracing::info!(
-            "  Peer: {} (AS{}, state={})",
-            peer.address,
-            peer.asn,
-            peer.state
-        );
-    }
-}
-
-/// Establish upstream peer connections with reject-all export policy
-pub(crate) async fn establish_upstream_peers(
-    bgp_addr: &str,
-    client: &mut BgpClient,
-    num_peers: usize,
-) -> Vec<crate::sender::SenderConnection> {
-    tracing::info!("Establishing {} upstream peer connections...", num_peers);
-    let mut connections = Vec::new();
-
-    for i in 0..num_peers {
-        let target: SocketAddr = bgp_addr.parse().unwrap();
-        let sender_asn = 65001 + i as u16;
-        let sender_router_id = Ipv4Addr::new(2, 0, 0, 1 + i as u8);
-        let bind_addr: SocketAddr = format!("127.0.0.{}:0", 1 + i).parse().unwrap();
-
-        tracing::info!(
-            "Connecting upstream peer {} (AS{}) from {}...",
-            i,
-            sender_asn,
-            bind_addr.ip()
-        );
-
-        // Add peer via gRPC first (passive mode - we initiate connection)
-        client
-            .add_peer(rogg::bgp::grpc::proto::AddPeerRequest {
-                address: bind_addr.ip().to_string(),
-                config: Some(rogg::bgp::grpc::proto::SessionConfig {
-                    passive_mode: Some(true),
-                    ..Default::default()
-                }),
-            })
-            .await
-            .expect("Failed to add peer");
-
-        match crate::sender::establish_connection(
-            target,
-            sender_asn,
-            sender_router_id,
-            65000,
-            sender_router_id,
-            Some(bind_addr),
-        )
-        .await
-        {
-            Ok(conn) => {
-                tracing::info!("Upstream peer {} connected", i);
-
-                // Upstream: accept all imports, reject all exports
-                client
-                    .set_policy_assignment(rogg::bgp::grpc::proto::SetPolicyAssignmentRequest {
-                        peer_address: bind_addr.ip().to_string(),
-                        afi: 1,
-                        safi: 1,
-                        direction: "import".to_string(),
-                        policy_names: vec!["accept-all".to_string()],
-                        default_action: None,
-                    })
-                    .await
-                    .expect("Failed to set import policy");
-                client
-                    .set_policy_assignment(rogg::bgp::grpc::proto::SetPolicyAssignmentRequest {
-                        peer_address: bind_addr.ip().to_string(),
-                        afi: 1,
-                        safi: 1,
-                        direction: "export".to_string(),
-                        policy_names: vec!["reject-all".to_string()],
-                        default_action: None,
-                    })
-                    .await
-                    .expect("Failed to set export policy");
-
-                connections.push(conn);
-            }
-            Err(e) => {
-                tracing::error!("Failed to connect upstream peer {}: {:?}", i, e);
-            }
-        }
-    }
-
-    tracing::info!("{} upstream peers connected", connections.len());
-    verify_peers_established(client, "Verifying upstream peers").await;
-    connections
 }
 
 /// Send routes from all upstream peers in parallel
@@ -430,130 +283,6 @@ async fn verify_loc_rib(client: &mut BgpClient, expected_best_paths: &HashMap<Ip
             "Best path verification failed with {} mismatches",
             mismatches.len()
         );
-    }
-}
-
-/// rogg-bgpd from ROGG_BGPD_BIN, else from the first directory above this
-/// test binary that has one (the profile dir, e.g. `<target>/release`).
-fn bgpd_bin() -> std::io::Result<PathBuf> {
-    if let Some(path) = env::var_os("ROGG_BGPD_BIN") {
-        return Ok(PathBuf::from(path));
-    }
-    let exe = env::current_exe()?;
-    exe.ancestors()
-        .map(|dir| dir.join("rogg-bgpd"))
-        .find(|path| path.is_file())
-        .ok_or_else(|| std::io::Error::other(format!("no rogg-bgpd above {}", exe.display())))
-}
-
-/// Helper to spawn rogg-bgpd binary with a config file
-pub(crate) struct BgpdProcess {
-    process: Child,
-    _config_file: tempfile::NamedTempFile,
-    _runtime_dir: tempfile::TempDir,
-    pub(crate) bgp_port: u16,
-    grpc_addr: String,
-}
-
-impl BgpdProcess {
-    pub(crate) async fn spawn(asn: u16, router_id: Ipv4Addr) -> std::io::Result<Self> {
-        // Create temporary config file
-        use std::io::Write;
-        let mut config_file = tempfile::NamedTempFile::new()?;
-        let runtime_dir = tempfile::tempdir()?;
-
-        // Use port 0 for dynamic BGP port, but fixed gRPC port for easy connection
-        let grpc_port = 50051 + (asn - 65000); // Offset by ASN to avoid conflicts
-        let grpc_addr = format!("127.0.0.1:{}", grpc_port);
-
-        let config = BgpConfig {
-            asn: asn as u32,
-            listen_addr: "127.0.0.1:0".to_string(),
-            router_id,
-            grpc_listen_addr: grpc_addr.clone(),
-            hold_time_secs: 3600, // 1 hour for long-running load tests
-            connect_retry_secs: 30,
-            peers: Vec::new(),
-            bmp_servers: vec![],
-            rpki_caches: vec![],
-            defined_sets: Default::default(),
-            policy_definitions: vec![],
-            sys_name: None,
-            sys_descr: None,
-            log_level: "error".to_string(),
-            cluster_id: None,
-            llgr: None,
-            enhanced_rr_stale_ttl: Some(360),
-            bgp_ls: Default::default(),
-            originate: Vec::new(),
-            telemetry: None,
-        };
-
-        config_file.write_all(config.to_conf_str().as_bytes())?;
-        config_file.flush()?;
-
-        let mut command = Command::new(bgpd_bin()?);
-        command
-            .arg("--config")
-            .arg(config_file.path())
-            .arg("--runtime-dir")
-            .arg(runtime_dir.path());
-        unsafe {
-            command.pre_exec(|| {
-                let limit = libc::rlimit {
-                    rlim_cur: BGPD_AS_LIMIT_BYTES as libc::rlim_t,
-                    rlim_max: BGPD_AS_LIMIT_BYTES as libc::rlim_t,
-                };
-                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let process = command.spawn()?;
-
-        // Wait a bit for server to start
-        sleep(Duration::from_millis(500)).await;
-
-        Ok(Self {
-            process,
-            _config_file: config_file,
-            _runtime_dir: runtime_dir,
-            bgp_port: 0, // Will be populated after connecting
-            grpc_addr: format!("http://{}", grpc_addr),
-        })
-    }
-
-    pub(crate) async fn connect_grpc(&mut self) -> Result<BgpClient, Box<dyn std::error::Error>> {
-        // Try to connect to gRPC with retries
-        for _ in 0..10 {
-            match BgpClient::connect(self.grpc_addr.clone()).await {
-                Ok(client) => {
-                    // Get server info to find out the BGP port
-                    let mut c = client.clone();
-                    let info = c
-                        .get_server_info(rogg::bgp::grpc::proto::GetServerInfoRequest {})
-                        .await?;
-                    self.bgp_port = info.into_inner().listen_port as u16;
-                    return Ok(client);
-                }
-                Err(_) => {
-                    sleep(Duration::from_millis(100)).await;
-                }
-            }
-        }
-        Err("Failed to connect to gRPC".into())
-    }
-
-    pub(crate) fn kill(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
-impl Drop for BgpdProcess {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 
