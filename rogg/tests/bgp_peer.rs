@@ -2693,7 +2693,7 @@ async fn test_gr_non_gr_family_removed_on_disconnect() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake.as_path(),
             &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
             &attr_local_pref(100),
         ],
@@ -2717,7 +2717,7 @@ async fn test_gr_non_gr_family_removed_on_disconnect() {
     );
     let v6_update = build_raw_update(
         &[],
-        &[&attr_origin_igp(), &attr_as_path_empty(), &mp_reach],
+        &[&attr_origin_igp(), &fake.as_path(), &mp_reach],
         &[],
         None,
     );

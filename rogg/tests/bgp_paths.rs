@@ -1595,13 +1595,13 @@ async fn test_four_octet_asn_malformed_as4_path() {
     )
     .await;
 
-    // AS_PATH: [AS_TRANS, AS_TRANS] (2 ASNs)
+    // AS_PATH: [65002, AS_TRANS] (2 ASNs)
     // AS4_PATH: [65002, 4200000001, 4200000002] (3 ASNs - malformed! longer than AS_PATH)
-    // Expected: AS4_PATH discarded, AS_TRANS values remain
+    // Expected: AS4_PATH discarded, AS_TRANS remains
     let mut as_path_value = Vec::new();
     as_path_value.push(2); // AS_SEQUENCE
     as_path_value.push(2); // 2 ASNs
-    as_path_value.extend_from_slice(&AS_TRANS.to_be_bytes());
+    as_path_value.extend_from_slice(&65002u16.to_be_bytes());
     as_path_value.extend_from_slice(&AS_TRANS.to_be_bytes());
 
     let mut as4_path_value = Vec::new();
@@ -1638,12 +1638,9 @@ async fn test_four_octet_asn_malformed_as4_path() {
     // Verify receiver gets UPDATE with AS4_PATH discarded
     let update = receiver.read_update().await;
 
-    // AS_PATH: server AS prepended + AS_TRANS values remain (malformed AS4_PATH was discarded)
+    // AS_PATH: server AS prepended + AS_TRANS remains (malformed AS4_PATH was discarded)
     let as_path = update.as_path().expect("UPDATE should have AS_PATH");
-    assert_eq!(
-        as_path[0].asn_list,
-        vec![65001, AS_TRANS as u32, AS_TRANS as u32]
-    );
+    assert_eq!(as_path[0].asn_list, vec![65001, 65002, AS_TRANS as u32]);
 
     // AS4_PATH: discarded (was malformed - longer than AS_PATH)
     assert!(update.as4_path().is_none());

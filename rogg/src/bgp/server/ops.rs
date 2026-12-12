@@ -29,7 +29,6 @@ use crate::bgp::wire::msg_open::OpenMessage;
 use crate::bgp::wire::msg_open_types::StaleFilter;
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::msg_update::NextHopAddr;
-use crate::bgp::wire::msg_update_types::AS_TRANS;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
 use crate::net::{
@@ -953,19 +952,21 @@ fn validate_afi_safi(
     Ok(())
 }
 
-/// RFC 4271 6.3: Check first AS in path matches peer ASN.
-/// When leftmost AS is AS_TRANS (RFC 6793), skip the check -- the peer is an
-/// OLD speaker and AS4_PATH resolution already happened during Path building.
+/// RFC 4271 Section 6.3: Check first AS in path matches peer ASN. The path
+/// already has AS4_PATH merged (RFC 6793 Section 4.2.3). An empty path fails.
 fn check_first_as(path: &Path, peer_asn: u32, peer_ip: IpAddr) -> bool {
-    let Some(first_segment) = path.as_path().first() else {
-        return true;
+    let leftmost_as = path
+        .as_path()
+        .first()
+        .and_then(|segment| segment.asn_list.first());
+    let Some(&leftmost_as) = leftmost_as else {
+        warn!(
+            %peer_ip,
+            peer_asn,
+            "AS_PATH is empty, treat-as-withdraw per RFC 7606"
+        );
+        return false;
     };
-    let Some(&leftmost_as) = first_segment.asn_list.first() else {
-        return true;
-    };
-    if leftmost_as == AS_TRANS as u32 {
-        return true;
-    }
     if leftmost_as != peer_asn {
         warn!(
             %peer_ip,
