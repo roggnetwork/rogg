@@ -3,7 +3,7 @@ title: ggsh Reference
 weight: 4
 ---
 
-`ggsh` is the gg shell - an interactive tool for inspecting and reconfiguring a running `rogg-bgpd`. It speaks gRPC to the daemon and also reads and writes `rogg.conf` directly when committing changes.
+`ggsh` is the gg shell - an interactive tool for inspecting and reconfiguring a running `rogg-bgpd`. It only speaks gRPC to the daemon. It never reads or writes `rogg.conf`: the daemon owns the file.
 
 ## Invocation
 
@@ -13,12 +13,11 @@ ggsh show bgp summary                      # One-shot
 echo show bgp routes | ggsh                # Piped
 ```
 
-By default, ggsh discovers the daemon's gRPC address from `/run/rogg/rogg-bgpd.json` (the daemon's runtime status file). Override either side:
+By default, ggsh connects to the daemon's socket, `/run/rogg/rogg-bgpd.sock`. To use another socket, or a remote daemon that sets `grpc-listen-addr`:
 
 ```bash
+ggsh --bgp-addr unix:/tmp/peer1.sock show bgp summary
 ggsh --bgp-addr http://192.168.1.1:50051 show bgp summary
-ggsh --runtime-dir /tmp/peer1-run show bgp summary
-ggsh --config /etc/rogg/rogg.conf            # Path used by configure mode
 ```
 
 ## Modes
@@ -31,7 +30,7 @@ ggsh has three modes, shown in the prompt:
 | `ggsh(config)>` | Configure (root) | `configure` |
 | `ggsh(config-bgp)>` | Configure / BGP service | `service bgp` (from `(config)`) |
 
-`exit` (or Ctrl-D) pops one level. From `(config)`, `exit` discards the candidate and releases the configure lock. From operational, it quits ggsh.
+`exit` (or Ctrl-D) pops one level. From `(config)`, `exit` discards the candidate. From operational, it quits ggsh.
 
 Tab completion and inline help are available at every level. Hitting Tab on a partial command lists valid continuations with help text.
 
@@ -51,7 +50,6 @@ show rpki caches                        # RPKI cache status
 show rpki roa                           # ROA table
 show rpki validate <prefix> origin <asn>
 
-show config history                     # Stored config snapshots
 show version
 ```
 
@@ -59,9 +57,9 @@ AFIs accepted in show commands: `ipv4`, `ipv6`, `ls`. SAFIs: `unicast`, `multica
 
 ## Configure Mode
 
-Editing happens against an in-memory candidate copy of `rogg.conf`. `commit` validates, applies the new config to the running daemon, and atomically writes `rogg.conf` (rotating the prior version into `rogg.1.conf`). `exit` discards the candidate.
+`configure` fetches the daemon's running config, and editing happens against an in-memory candidate copy of it. `commit` sends the whole candidate to the daemon, which checks it, writes `rogg.conf`, then applies it. If the check or the write fails, nothing changes. `exit` discards the candidate.
 
-While configure mode is active, ggsh holds an exclusive lock (`<config>.lock`) - concurrent `configure` sessions and imperative gRPC mutations are refused.
+There is no lock: several ggsh sessions and gRPC clients can change config at once. If the config changed since `configure`, `commit` fails, ggsh fetches the new config, replays the commands you typed on it and shows the diff. Review it and `commit` again.
 
 ```
 ggsh> configure
@@ -172,13 +170,13 @@ unset telemetry                       # Remove all telemetry sinks
 
 ```
 show diff               # Candidate vs running config
-show running-config     # The committed, on-disk config
+show running-config     # The daemon's running config
 show candidate          # The in-memory candidate (config-bgp only)
 ```
 
 ### Commit Constraints
 
-`asn`, `router-id`, `listen-addr`, and `grpc-listen-addr` cannot be changed at runtime. A commit that touches them returns an error; restart `rogg-bgpd` after editing `rogg.conf` directly.
+A commit that changes `asn` or `router-id` resets all sessions. A commit that changes a peer's settings resets that peer's session. Changes to `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
 
 ## Scripting
 
