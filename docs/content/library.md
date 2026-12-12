@@ -53,6 +53,24 @@ The handle covers what `ggsh` and the gRPC API do:
 
 A server started from code has no config file: config changes apply in memory only. With a config file (`BgpServer::new`), every call that changes config, such as `add_peer`, `add_route` or `add_policy`, saves the `service bgp` block to `rogg.conf`.
 
+## Tunnel Encapsulation
+
+`PathAttrs::tunnel_encap` holds a route's Tunnel Encapsulation attribute ([RFC 9012](tunnel-encapsulation.md)). Attach tunnels to a route you add:
+
+```rust
+use rogg::bgp::{Tunnel, TunnelEncap, TunnelEndpoint};
+use std::sync::Arc;
+
+let tunnel = Tunnel::ip_in_ip(TunnelEndpoint::Addr("10.0.0.10".parse()?)).with_color(10);
+let attrs = PathAttrs {
+    tunnel_encap: Some(Arc::new(TunnelEncap::new(vec![tunnel]))),
+    ..PathAttrs::local(NextHopAddr::from(next_hop))
+};
+bgp.add_route(prefix, attrs).await?;
+```
+
+Routes from `routes` carry the attribute as received. Each tunnel's `ip_in_ip()` gives the decoded IP-in-IP parameters, or `None` for other types, which are kept as raw bytes. `PeerConfig::tunnel_encap_accept` and `tunnel_encap_send` turn off the per-peer filters (default `false`).
+
 ## Metrics
 
 A `telemetry` block in `Config` emits the same [metrics](metrics.md) as the daemon, on whatever runtime runs the server.
