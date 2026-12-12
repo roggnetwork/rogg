@@ -94,7 +94,7 @@ The block header is the peer's IP address (IPv4 or IPv6). Use `interface <name>`
 |---|---|---|
 | `remote-as` | ASN | Required. Peer ASN. |
 | `port` | u16 | TCP port (default 179). |
-| `interface` | name | Outgoing interface for IPv6 link-local peers. |
+| `interface` | name | Interface of an IPv6 link-local peer. We dial out of it and accept connections from that address only on it. |
 | `md5-key-file` | path | TCP MD5 key file (RFC 2385). Mode 600 recommended. |
 | `ttl-min` | u8 | RFC 5082 GTSM minimum TTL. |
 | `passive` | bool | Do not initiate connections. |
