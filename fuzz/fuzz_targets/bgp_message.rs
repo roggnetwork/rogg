@@ -27,7 +27,7 @@
 use libfuzzer_sys::fuzz_target;
 use rogg::bgp::rib::{Path, RouteSource};
 use rogg::bgp::wire::msg::{BgpMessage, MessageFormat};
-use rogg::bgp::wire::msg_update::UpdateMessage;
+use rogg::bgp::wire::msg_update::{NlriField, UpdateMessage};
 use rogg_fuzz::{check, decode_update, full, hex, prefix_set};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
@@ -97,7 +97,9 @@ fn update_checks(fmt: MessageFormat, body: &[u8], first: &UpdateMessage, second:
         peer_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
         bgp_id: Ipv4Addr::new(192, 0, 2, 1),
     };
-    let _ = Path::from_update_msg(first, source, fmt.use_4byte_asn);
+    for field in [NlriField::Classic, NlriField::MpReach] {
+        let _ = Path::from_update_msg(first, field, source, fmt.use_4byte_asn);
+    }
 
     let add_path = !fmt.add_path.is_empty();
     let Some(expected) = decode_update(body, add_path) else {
