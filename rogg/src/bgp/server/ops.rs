@@ -18,9 +18,9 @@ use crate::bgp::log::{debug, info, warn};
 use crate::bgp::metrics;
 use crate::bgp::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
 use crate::bgp::policy::{AfiSafiPolicies, PolicyResult};
-use crate::bgp::rib::rib_loc::RouteDelta;
-use crate::bgp::rib::{Path, PathAttrs, RouteKey, RoutePath, DEFAULT_LOCAL_PREF};
 use crate::bgp::rpki::vrp::{Vrp, VrpTable};
+use crate::bgp::table::rib_loc::RouteDelta;
+use crate::bgp::table::{Path, PathAttrs, RouteKey, RoutePath, DEFAULT_LOCAL_PREF};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::community;
 use crate::bgp::wire::ext_community::is_rpki_state_community;
@@ -354,20 +354,17 @@ impl BgpServer {
             return;
         };
 
-        let was_established = peer.conn.state == BgpState::Established;
         peer.conn.reset();
-        peer.adj_rib_out.clear();
+        self.rib.clear_adj_rib_out(peer_ip);
         peer.rr_stale_timers.cancel_all();
-        // RFC 4724 Section 4.2: only families in the GR capability are retained
-        for (afi_safi, _) in peer.adj_rib_in.family_counts() {
-            if !gr_afi_safis.contains(&afi_safi) {
-                peer.adj_rib_in.clear_afi_safi(afi_safi);
-            }
-        }
         if gr_afi_safis.is_empty() {
             peer.disabled_afi_safi.clear();
         }
         info!(%peer_ip, ?gr_afi_safis, "peer session ended");
+
+        // RFC 4724 Section 4.2: only families in the GR capability are retained
+        let delta = self.rib.retain_families(peer_ip, &gr_afi_safis);
+        self.propagate_routes(delta).await;
 
         // Delete routes still stale from the previous restart (RFC 4724
         // Section 4.2). Families in the LLGR phase keep theirs (RFC 9494).
@@ -377,23 +374,17 @@ impl BgpServer {
             .map(|peer_info| peer_info.llgr_timers.keys().into_iter().collect())
             .unwrap_or_default();
         let previously_stale: Vec<AfiSafi> = self
-            .loc_rib
+            .rib
             .stale_afi_safis(peer_ip)
             .into_iter()
             .filter(|afi_safi| gr_afi_safis.contains(afi_safi) && !llgr_families.contains(afi_safi))
             .collect();
-        let delta = self.sweep_stale_routes(peer_ip, &previously_stale);
+        let delta = self.rib.sweep_stale(peer_ip, &previously_stale);
         self.propagate_routes(delta).await;
 
         for afi_safi in &gr_afi_safis {
-            let count = self.mark_stale_routes(peer_ip, *afi_safi);
+            let count = self.rib.mark_stale(peer_ip, *afi_safi);
             debug!(%peer_ip, %afi_safi, count, "marked routes as stale");
-        }
-
-        // Only propagate withdrawals if the disconnected connection was Established
-        if was_established {
-            let delta = self.loc_rib.retain_peer_routes(peer_ip, &gr_afi_safis);
-            self.propagate_routes(delta).await;
         }
 
         // BMP: Peer Down notification (only if a PeerUp was emitted and no
@@ -518,9 +509,8 @@ impl BgpServer {
     pub(crate) async fn remove_peer_routes(&mut self, peer_ip: IpAddr) {
         if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
             peer_info.llgr_timers.cancel_all();
-            peer_info.adj_rib_in.clear();
         }
-        let delta = self.loc_rib.remove_routes_from_peer(peer_ip);
+        let delta = self.rib.remove_peer(peer_ip);
         self.propagate_routes(delta).await;
     }
 
@@ -532,7 +522,7 @@ impl BgpServer {
     ) {
         info!(%peer_ip, "Graceful Restart timer expired");
 
-        let stale_afi_safis = self.loc_rib.stale_afi_safis(peer_ip);
+        let stale_afi_safis = self.rib.stale_afi_safis(peer_ip);
         // No stale routes left (e.g. removed by DisablePeer): don't start LLGR timers.
         if stale_afi_safis.is_empty() {
             return;
@@ -558,8 +548,8 @@ impl BgpServer {
             .partition(|afi_safi| llgr_map.contains_key(afi_safi));
 
         // GR-only: sweep stale routes immediately. LLGR: transition and schedule expiry.
-        let mut delta = self.sweep_stale_routes(peer_ip, &gr);
-        delta.extend(self.loc_rib.apply_llgr(peer_ip, &llgr));
+        let mut delta = self.rib.sweep_stale(peer_ip, &gr);
+        delta.extend(self.rib.apply_llgr(peer_ip, &llgr));
 
         if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
             for (afi_safi, llst) in llgr_map {
@@ -580,24 +570,8 @@ impl BgpServer {
             peer_info.llgr_timers.cancel(&afi_safi);
         }
 
-        let delta = self.sweep_stale_routes(peer_ip, &[afi_safi]);
+        let delta = self.rib.sweep_stale(peer_ip, &[afi_safi]);
         self.propagate_routes(delta).await;
-    }
-
-    /// Mark the peer's paths for the AFI/SAFI stale in Loc-RIB and Adj-RIB-In.
-    fn mark_stale_routes(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) -> usize {
-        if let Some(peer) = self.peers.get_mut(&peer_ip) {
-            peer.adj_rib_in.mark_stale(afi_safi);
-        }
-        self.loc_rib.mark_peer_routes_stale(peer_ip, afi_safi)
-    }
-
-    /// Remove the peer's stale paths for the AFI/SAFIs from Loc-RIB and Adj-RIB-In.
-    fn sweep_stale_routes(&mut self, peer_ip: IpAddr, afi_safis: &[AfiSafi]) -> RouteDelta {
-        if let Some(peer) = self.peers.get_mut(&peer_ip) {
-            peer.adj_rib_in.sweep_stale(afi_safis);
-        }
-        self.loc_rib.remove_peer_routes_stale(peer_ip, afi_safis)
     }
 
     /// Sweep stale routes on reconnect (GR + LLGR) and propagate.
@@ -610,12 +584,12 @@ impl BgpServer {
     /// RFC 4724 Section 4.2: Sweep stale routes where F-bit=0,
     /// AFI/SAFI is absent from GR cap, or no GR cap at all.
     fn sweep_gr_stale(&mut self, peer_ip: IpAddr, capabilities: &PeerCapabilities) -> RouteDelta {
-        let stale = self.loc_rib.stale_afi_safis(peer_ip);
+        let stale = self.rib.stale_afi_safis(peer_ip);
         let to_clear: Vec<AfiSafi> = match &capabilities.graceful_restart {
             Some(cap) => cap.filter_stale(stale),
             None => stale.into_iter().collect(),
         };
-        self.sweep_stale_routes(peer_ip, &to_clear)
+        self.rib.sweep_stale(peer_ip, &to_clear)
     }
 
     /// RFC 9494 Section 4.2: Abort LLGR timers and sweep stale routes where
@@ -632,7 +606,7 @@ impl BgpServer {
         for afi_safi in &to_clear {
             peer_info.llgr_timers.cancel(afi_safi);
         }
-        self.sweep_stale_routes(peer_ip, &to_clear)
+        self.rib.sweep_stale(peer_ip, &to_clear)
     }
 
     /// Server-initiated session teardown for max-prefix exceeded.
@@ -653,9 +627,8 @@ impl BgpServer {
 
         // Server handles all state cleanup
         peer.admin_state = AdminState::PrefixLimitReached;
-        peer.adj_rib_in.clear();
         peer.disabled_afi_safi.clear();
-        peer.adj_rib_out.clear();
+        self.rib.clear_adj_rib_out(peer_ip);
         // PeerDown is sent below, not again when the peer reports the disconnect
         peer.bmp_session = None;
 
@@ -669,8 +642,8 @@ impl BgpServer {
             let _ = tx.send(PeerOp::AutomaticStop(CeaseSubcode::MaxPrefixesReached));
         }
 
-        // Remove routes from loc-rib and propagate withdrawals
-        let delta = self.loc_rib.remove_routes_from_peer(peer_ip);
+        // Remove the peer's routes and propagate withdrawals
+        let delta = self.rib.remove_peer(peer_ip);
         self.propagate_routes(delta).await;
 
         // BMP PeerDown
@@ -763,7 +736,7 @@ impl BgpServer {
     /// RFC 7313: Mark all routes from peer as stale for the given AFI/SAFI.
     async fn handle_route_refresh_borr(&mut self, peer_ip: IpAddr, afi: Afi, safi: Safi) {
         let afi_safi = AfiSafi::new(afi, safi);
-        let count = self.mark_stale_routes(peer_ip, afi_safi);
+        let count = self.rib.mark_stale(peer_ip, afi_safi);
         info!(%peer_ip, ?afi, ?safi, count, "BoRR: marked routes stale (RFC 7313)");
 
         if let Some(ttl) = self.config.enhanced_rr_stale_ttl {
@@ -784,7 +757,7 @@ impl BgpServer {
         if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
             peer_info.rr_stale_timers.cancel(&afi_safi);
         }
-        let delta = self.sweep_stale_routes(peer_ip, &[afi_safi]);
+        let delta = self.rib.sweep_stale(peer_ip, &[afi_safi]);
         let removed = delta.changed.len();
         if removed > 0 {
             info!(%peer_ip, ?afi, ?safi, removed, "EoRR: purged stale routes (RFC 7313)");
@@ -797,12 +770,12 @@ impl BgpServer {
     /// RFC 7313: Stale TTL expired without receiving EoRR. Sweep remaining stale routes.
     async fn handle_enhanced_rr_stale_expired(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) {
         info!(%peer_ip, %afi_safi, "enhanced RR stale TTL expired (RFC 7313)");
-        let delta = self.sweep_stale_routes(peer_ip, &[afi_safi]);
+        let delta = self.rib.sweep_stale(peer_ip, &[afi_safi]);
         self.propagate_routes(delta).await;
     }
 
-    /// Process a peer UPDATE on the server: store in adj-rib-in, enforce
-    /// max-prefix, validate, then apply the routes.
+    /// Process a peer UPDATE on the server: validate AFI/SAFIs, store in
+    /// adj-rib-in, enforce max-prefix, then apply the routes.
     async fn handle_peer_update(&mut self, peer_ip: IpAddr, mut routes: Vec<PendingRoute>) {
         let Some(peer) = self.peers.get_mut(&peer_ip) else {
             return;
@@ -821,6 +794,7 @@ impl BgpServer {
             .map(|c| c.multiprotocol.clone())
             .unwrap_or_default();
         let local_address = conn.conn_info.as_ref().map(|ci| ci.local_address);
+        let bmp_peer = (conn.asn, conn.bgp_id);
 
         let local_asn = self.config.asn;
         let is_ebgp = peer_asn != local_asn;
@@ -832,53 +806,53 @@ impl BgpServer {
             .into_iter()
             .filter_map(|af| peer_cfg.effective_max_prefix(&af).map(|s| (af, s)))
             .collect();
+        let limits: HashMap<AfiSafi, usize> = max_prefix_for_family
+            .iter()
+            .map(|(family, setting)| (*family, setting.limit as usize))
+            .collect();
         let local_bgp_id = self.config.router_id;
         let cluster_id = self.config.cluster_id();
 
-        // Announcements for AFI/SAFI validation, before max-prefix drops any
+        // AFI/SAFI validation (RFC 4760 Section 7), before the UPDATE touches
+        // Adj-RIB-In
         let (announced, _) = PendingRoute::split(&routes);
-
-        // Store routes in adj-rib-in in arrival order (RFC 4271 3.2: "unprocessed").
-        // A new prefix over its family's max-prefix limit is dropped instead.
-        let mut over_limit: HashSet<AfiSafi> = HashSet::new();
-        routes.retain(|route| match route {
-            PendingRoute::Withdraw((key, path_id)) => {
-                peer.adj_rib_in.remove_route(key, *path_id);
-                true
-            }
-            PendingRoute::Announce(route_path) => {
-                let family = route_path.key.afi_safi();
-                let over = max_prefix_for_family.get(&family).is_some_and(|setting| {
-                    peer.adj_rib_in
-                        .exceeds_limit(&route_path.key, setting.limit as usize)
-                });
-                if over {
-                    over_limit.insert(family);
-                    return false;
+        if let Err(disabled) = validate_afi_safi(peer, &announced, &negotiated_afi_safis) {
+            if let Some(afi_safi) = disabled {
+                let delta = self.rib.remove_family(peer_ip, afi_safi);
+                if !delta.changed.is_empty() {
+                    warn!(%afi_safi, deleted_count = delta.changed.len(),
+                          "cleared adj-rib-in for non-negotiated AFI/SAFI");
                 }
-                peer.adj_rib_in
-                    .add_route(route_path.key.clone(), Arc::clone(&route_path.path));
-                true
+                self.propagate_routes(delta).await;
             }
-        });
-
-        // AFI/SAFI validation (RFC 4760 Section 7)
-        if !announced.is_empty() && !validate_afi_safi(peer, &announced, &negotiated_afi_safis) {
             return;
         }
 
-        // Treat-as-withdraw routes that fail a check
-        withdraw_invalid_routes(&mut routes, |path| {
-            (is_ebgp && peer_cfg.enforce_first_as && !check_first_as(path, peer_asn, peer_ip))
-                || is_next_hop_local(path, local_address)
-                || has_as_path_loop(path, local_asn)
-                || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
-        });
-
-        // eBGP attribute scrubbing (applied directly to routes)
-        if is_ebgp {
-            scrub_ebgp_pending_routes(&mut routes);
-        }
+        // Store routes in adj-rib-in in arrival order (RFC 4271 3.2:
+        // "unprocessed"), treat-as-withdraw the ones that fail a check, then
+        // apply import policy.
+        let import_policies = peer.import_policies.clone();
+        let vrp_table = &self.vrp_table;
+        let (delta, over_limit) = self.rib.apply_update(
+            peer_ip,
+            &mut routes,
+            &limits,
+            |routes| {
+                withdraw_invalid_routes(routes, |path| {
+                    (is_ebgp
+                        && peer_cfg.enforce_first_as
+                        && !check_first_as(path, peer_asn, peer_ip))
+                        || is_next_hop_local(path, local_address)
+                        || has_as_path_loop(path, local_asn)
+                        || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
+                });
+                // eBGP attribute scrubbing
+                if is_ebgp {
+                    scrub_ebgp_pending_routes(routes);
+                }
+            },
+            |route_key, path| apply_import(vrp_table, local_asn, &import_policies, route_key, path),
+        );
 
         // Max-prefix: each family uses its own override or falls back to the
         // peer-level setting.
@@ -895,36 +869,12 @@ impl BgpServer {
             warn!(%peer_ip, %family, "discarding new prefixes over the limit");
         }
 
-        self.apply_peer_routes(peer_ip, &routes).await;
-    }
-
-    /// Apply import policy to a peer's validated routes (in arrival order),
-    /// update loc-rib, propagate the changes and send BMP route monitoring.
-    async fn apply_peer_routes(&mut self, peer_ip: IpAddr, routes: &[PendingRoute]) {
-        let Some(peer) = self.peers.get(&peer_ip) else {
-            return;
-        };
-        let import_policies = peer.import_policies.clone();
-        let (bmp_peer_asn, bmp_peer_bgp_id) = peer
-            .established_conn()
-            .map(|c| (c.asn, c.bgp_id))
-            .unwrap_or((None, None));
-
-        let local_asn = self.config.asn;
-        let vrp_table = &self.vrp_table;
-        let delta = self
-            .loc_rib
-            .apply_peer_update(peer_ip, routes, |prefix, path| {
-                apply_import(vrp_table, local_asn, &import_policies, prefix, path)
-            });
-
         info!(%peer_ip, "UPDATE processing complete");
-
         self.propagate_routes(delta).await;
 
         // BMP route monitoring (uses validated routes, not pre-validation snapshot)
-        if let (Some(asn), Some(bgp_id)) = (bmp_peer_asn, bmp_peer_bgp_id) {
-            let (bmp_announced, bmp_withdrawn) = PendingRoute::split(routes);
+        if let (Some(asn), Some(bgp_id)) = bmp_peer {
+            let (bmp_announced, bmp_withdrawn) = PendingRoute::split(&routes);
             self.send_bmp_route_monitoring(peer_ip, asn, bgp_id, &bmp_withdrawn, &bmp_announced);
         }
     }
@@ -942,7 +892,7 @@ impl BgpServer {
         self.vrp_table.add(&added);
         self.vrp_table.remove(&removed);
 
-        let affected = self.loc_rib.affected_prefixes(&added, &removed);
+        let affected = self.rib.loc_rib().affected_prefixes(&added, &removed);
         if affected.is_empty() {
             return;
         }
@@ -952,73 +902,43 @@ impl BgpServer {
             "re-evaluating routes after VRP change"
         );
 
-        let delta = self.reevaluate_routes(self.affected_routes(&affected));
+        let delta = self.reevaluate_routes(&affected);
         if delta.has_changes() {
             self.propagate_routes(delta).await;
         }
     }
 
-    /// Re-run import policy on routes already in adj-rib-in (e.g. after VRP change).
-    fn reevaluate_routes(&mut self, routes: Vec<(IpAddr, Vec<RoutePath>)>) -> RouteDelta {
+    /// Re-run import policy on the routes at `prefixes` in every peer's
+    /// adj-rib-in (e.g. after VRP change).
+    fn reevaluate_routes(&mut self, prefixes: &HashSet<IpNetwork>) -> RouteDelta {
+        let keys: Vec<RouteKey> = prefixes.iter().map(|p| RouteKey::Prefix(*p)).collect();
         let local_asn = self.config.asn;
+        let vrp_table = &self.vrp_table;
         let mut delta = RouteDelta::new();
-        for (peer_ip, peer_routes) in routes {
-            let import_policies = match self.peers.get(&peer_ip) {
-                Some(peer) => peer.import_policies.clone(),
-                None => continue,
-            };
-            let vrp_table = &self.vrp_table;
-            let routes: Vec<PendingRoute> = peer_routes
-                .into_iter()
-                .map(PendingRoute::Announce)
-                .collect();
-            let peer_delta = self
-                .loc_rib
-                .apply_peer_update(peer_ip, &routes, |route_key, path| {
-                    apply_import(vrp_table, local_asn, &import_policies, route_key, path)
-                });
+        for (&peer_ip, peer) in &self.peers {
+            let import_policies = &peer.import_policies;
+            let peer_delta = self.rib.reimport(peer_ip, &keys, |route_key, path| {
+                apply_import(vrp_table, local_asn, import_policies, route_key, path)
+            });
             delta.extend(peer_delta);
         }
         delta
     }
-
-    /// Collect adj-rib-in routes for the given prefixes from all peers.
-    /// Returns (peer_ip, routes) pairs. Collected upfront so loc_rib can be
-    /// mutated separately (borrow splitting).
-    fn affected_routes(&self, prefixes: &HashSet<IpNetwork>) -> Vec<(IpAddr, Vec<RoutePath>)> {
-        let mut result = Vec::new();
-        for (&peer_ip, peer_info) in &self.peers {
-            let mut routes = Vec::new();
-            for &prefix in prefixes {
-                if let Some(route) = peer_info.adj_rib_in.get_route(&RouteKey::Prefix(prefix)) {
-                    for path in &route.paths {
-                        routes.push(RoutePath {
-                            key: RouteKey::Prefix(prefix),
-                            path: Arc::clone(path),
-                        });
-                    }
-                }
-            }
-            if !routes.is_empty() {
-                result.push((peer_ip, routes));
-            }
-        }
-        result
-    }
 }
 
 /// Validate AFI/SAFI for announced routes against negotiated capabilities.
-/// Returns false if UPDATE should be ignored entirely.
+/// Returns Err if the UPDATE should be ignored entirely, with the AFI/SAFI
+/// it disabled, if any.
 fn validate_afi_safi(
     peer: &mut PeerInfo,
     announced: &[RoutePath],
     negotiated: &HashSet<AfiSafi>,
-) -> bool {
+) -> Result<(), Option<AfiSafi>> {
     for pp in announced {
         let afi_safi = pp.key.afi_safi();
 
         if peer.disabled_afi_safi.contains(&afi_safi) {
-            return false;
+            return Err(None);
         }
 
         if !negotiated.is_empty() && !negotiated.contains(&afi_safi) {
@@ -1026,16 +946,11 @@ fn validate_afi_safi(
                 %afi_safi,
                 "received UPDATE for non-negotiated AFI/SAFI, disabling"
             );
-            let drained = peer.adj_rib_in.drain_afi_safi(afi_safi);
-            if !drained.is_empty() {
-                warn!(%afi_safi, deleted_count = drained.len(),
-                      "cleared adj-rib-in for non-negotiated AFI/SAFI");
-            }
             peer.disabled_afi_safi.insert(afi_safi);
-            return false;
+            return Err(Some(afi_safi));
         }
     }
-    true
+    Ok(())
 }
 
 /// RFC 4271 6.3: Check first AS in path matches peer ASN.

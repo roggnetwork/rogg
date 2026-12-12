@@ -740,8 +740,8 @@ mod tests {
     use super::*;
     use crate::bgp::peer::fsm::BgpState;
     use crate::bgp::peer::states::tests::create_test_peer_with_state;
-    use crate::bgp::rib::{Path, PathAttrs, RouteSource};
     use crate::bgp::rpki::vrp::RpkiValidation;
+    use crate::bgp::table::{Path, PathAttrs, RouteSource};
     use crate::bgp::wire::msg_notification::CeaseSubcode;
     use crate::bgp::wire::msg_open_types::{
         BgpCapabiltyCode, Capability, ExtendedNextHopCapability, LlgrEntry, OptionalParam,

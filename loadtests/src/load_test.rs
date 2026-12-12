@@ -21,7 +21,7 @@ use crate::{
 };
 use rogg::bgp::grpc::proto::bgp_service_client::BgpServiceClient;
 use rogg::bgp::grpc::proto::route;
-use rogg::bgp::rib::Path;
+use rogg::bgp::table::Path;
 use rogg::conf::bgp::BgpConfig;
 use rogg::net::IpNetwork;
 use std::collections::HashMap;

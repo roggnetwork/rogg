@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::rib::types::RouteSource;
 use crate::bgp::rpki::vrp::RpkiValidation;
+use crate::bgp::table::types::RouteSource;
 use crate::bgp::wire::bgpls_attr::LsAttr;
 use crate::bgp::wire::community::LLGR_STALE;
 use crate::bgp::wire::merge_as_paths;
@@ -93,7 +93,7 @@ pub struct Path {
     /// BGP path attributes (Arc for copy-on-write: clone is ref-count bump,
     /// deep copy only on mutation via attrs_mut()).
     pub attrs: Arc<PathAttrs>,
-    /// RFC 4724: Marked stale during Graceful Restart, cleared on replacement
+    /// Stale in Adj-RIB-In (RFC 4724, RFC 7313) until the peer sends the path again.
     pub stale: bool,
     /// RFC 6811: RPKI origin validation state (local metadata, never serialized)
     pub rpki_state: RpkiValidation,

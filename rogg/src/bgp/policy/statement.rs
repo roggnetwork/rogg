@@ -16,9 +16,9 @@ use crate::bgp::policy::sets::{
     AsPathSet, CommunitySet, DefinedSets, ExtCommunitySet, LargeCommunitySet, NeighborSet,
     PrefixSet,
 };
-use crate::bgp::rib::{Path, RouteKey, RouteSource};
 use crate::bgp::rpki::vrp::rpki_validation_to_config;
 use crate::bgp::rpki::vrp::RpkiValidation;
+use crate::bgp::table::{Path, RouteKey, RouteSource};
 use crate::bgp::wire::bgpls_nlri::LsProtocolId;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{
@@ -1029,7 +1029,7 @@ mod tests {
     use super::*;
     use crate::bgp::policy::test_helpers::{create_path, test_prefix};
     use crate::bgp::policy::Policy;
-    use crate::bgp::rib::RouteSource;
+    use crate::bgp::table::RouteSource;
     use crate::bgp::wire::bgpls_nlri::{
         LsDescriptors, LsNlri, LsNlriBody, LsNlriType, NodeDescriptor,
     };

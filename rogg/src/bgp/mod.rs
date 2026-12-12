@@ -22,7 +22,6 @@ pub mod log;
 pub mod metrics;
 pub mod peer;
 pub mod policy;
-pub mod rib;
 pub mod rpki;
 pub mod server;
 pub mod table;
@@ -37,14 +36,14 @@ pub use crate::conf::fs::SnapshotInfo;
 pub use peer::{BgpState, PeerStatistics};
 pub use policy::sets::DefinedSetType;
 pub use policy::PolicyResult;
-pub use rib::{rank_paths, Path, PathAttrs, Route, RouteKey, RouteSource};
 pub use rpki::manager::RpkiCacheState;
 pub use rpki::vrp::{RpkiValidation, Vrp};
 pub use server::ops_mgmt::PolicyInfoResponse;
 pub use server::{
-    AdminState, Error, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Rib, Server,
-    ServerInfo,
+    AdminState, Error, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Server,
+    ServerInfo, Table,
 };
+pub use table::{rank_paths, Path, PathAttrs, Route, RouteKey, RouteSource};
 pub use wire::bgpls_attr::LsAttr;
 pub use wire::bgpls_nlri::LsNlri;
 pub use wire::large_community::LargeCommunity;
@@ -55,9 +54,9 @@ pub use wire::multiprotocol::{Afi, AfiSafi, Safi};
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
-    use crate::bgp::rib::path_id::PathIdAllocator;
-    use crate::bgp::rib::{Path, PathAttrs, RouteSource};
     use crate::bgp::rpki::vrp::RpkiValidation;
+    use crate::bgp::table::path_id::PathIdAllocator;
+    use crate::bgp::table::{Path, PathAttrs, RouteSource};
     use crate::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
     use crate::net::{IpNetwork, Ipv4Net};
     use std::net::{IpAddr, Ipv4Addr};

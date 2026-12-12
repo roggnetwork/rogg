@@ -24,8 +24,8 @@ mod route_refresh_test;
 // Re-export for convenience
 pub use route_generator::calculate_expected_best_paths;
 
-use rogg::bgp::rib::{Path, PathAttrs, RouteSource};
 use rogg::bgp::rpki::vrp::RpkiValidation;
+use rogg::bgp::table::{Path, PathAttrs, RouteSource};
 use rogg::bgp::wire::msg::{AfiSafiMask, BgpMessage, Message, MessageFormat};
 use rogg::bgp::wire::msg_keepalive::KeepaliveMessage;
 use rogg::bgp::wire::msg_open::OpenMessage;
@@ -256,7 +256,7 @@ pub fn transform_path_for_ebgp_export(
     exported
 }
 
-/// Convert proto::Path (from gRPC) to rib::Path for comparison
+/// Convert proto::Path (from gRPC) to table::Path for comparison
 pub fn proto_path_to_rib_path(proto_path: &rogg::bgp::grpc::proto::Path) -> Result<Path, String> {
     // Convert origin
     let origin = match proto_path.origin {

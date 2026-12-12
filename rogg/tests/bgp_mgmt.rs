@@ -28,7 +28,7 @@ use rogg::bgp::metrics;
 use rogg::bgp::peer::BgpState as FsmState;
 use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
-use rogg::bgp::{Error as ApiError, Rib};
+use rogg::bgp::{Error as ApiError, Table};
 use rogg::conf::bgp::{Afi, AfiSafiConfig, BgpConfig, PeerConfig as ConfPeerConfig, Safi};
 use rogg::conf::language_bgp::OriginateRoute;
 use rogg::telemetry::CaptureSink;
@@ -205,7 +205,7 @@ async fn test_bgp_handle() {
             ApiError::PeerNotFound(unknown),
         ),
         (
-            bgp.routes(Rib::AdjIn(unknown), None).await.unwrap_err(),
+            bgp.routes(Table::AdjIn(unknown), None).await.unwrap_err(),
             ApiError::PeerNotFound(unknown),
         ),
         (
@@ -220,7 +220,7 @@ async fn test_bgp_handle() {
     for (got, want) in errors {
         assert_eq!(got, want);
     }
-    assert!(bgp.routes(Rib::Loc, None).await.unwrap().is_empty());
+    assert!(bgp.routes(Table::Loc, None).await.unwrap().is_empty());
 }
 
 #[tokio::test]

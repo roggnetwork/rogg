@@ -19,7 +19,7 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
     AfiSafi as ProtoAfiSafi, BgpState, GracefulRestartConfig, ListRoutesRequest,
-    LlgrConfig as ProtoLlgrConfig, SessionConfig,
+    LlgrConfig as ProtoLlgrConfig, RibType, SessionConfig,
 };
 use std::net::Ipv4Addr;
 
@@ -813,4 +813,54 @@ async fn test_disable_peer_flushes_stale_routes() {
         )
         .await;
     }
+}
+
+/// RFC 4724 Section 4.2: a reconnect that fails before Established is a
+/// consecutive restart, so the routes kept from the first restart are
+/// deleted from Adj-RIB-In and Loc-RIB.
+#[tokio::test]
+async fn test_failed_reconnect_drops_gr_stale_routes() {
+    let server = setup_llgr_server(120, None, "127.0.0.2").await;
+    let caps = || {
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            vec![2, 0],
+            build_capability_4byte_asn(65002),
+            build_gr_capability(120, false),
+        ])
+    };
+    let router_id = Ipv4Addr::new(2, 2, 2, 2);
+    let mut fake =
+        FakePeer::connect_and_handshake(Some("127.0.0.2"), &server, 65002, router_id, caps()).await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_import_accept_all(&server, "127.0.0.2").await;
+    announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
+    drop(fake);
+    // An Idle peer refuses connections. Wait until it listens again.
+    poll_peer_state(&server, BgpState::Active).await;
+
+    let mut failed = FakePeer::connect(Some("127.0.0.2"), &server).await;
+    failed.read_open().await;
+    drop(failed);
+    poll_routes_swept(
+        &server,
+        "failed reconnect kept the GR stale route",
+        Duration::from_secs(10),
+    )
+    .await;
+
+    poll_peer_state(&server, BgpState::Active).await;
+    let _fake =
+        FakePeer::connect_and_handshake(Some("127.0.0.2"), &server, 65002, router_id, caps()).await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    let adj_in = server
+        .client
+        .list_routes(ListRoutesRequest {
+            rib_type: Some(RibType::AdjIn as i32),
+            peer_address: Some("127.0.0.2".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(adj_in.is_empty());
 }

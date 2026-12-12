@@ -13,13 +13,16 @@
 // limitations under the License.
 
 use crate::bgp::peer::SessionType;
-use crate::bgp::rib::path::Path;
+use crate::bgp::table::path::Path;
 use crate::bgp::wire::bgpls_nlri::LsNlri;
 use crate::bgp::wire::msg_update_types::Nlri;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};
 use crate::net::IpNetwork;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+
+/// A route key and the remote path IDs of one peer's paths at it.
+pub type PeerPaths = (RouteKey, Vec<Option<u32>>);
 
 /// Identifies a route across all address families.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

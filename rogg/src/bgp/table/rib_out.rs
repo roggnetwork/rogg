@@ -12,69 +12,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::rib::family_tables::FamilyTables;
-use crate::bgp::rib::{Path, Route, RouteKey, RoutePath};
+use crate::bgp::table::{AdjKind, RouteTable, TableKind};
+use crate::bgp::table::{Path, Route, RouteKey, RoutePath};
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};
+use crate::net::{Ipv4Net, Ipv6Net};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Adj-RIB-Out: Per-peer output routing table
-///
-/// Tracks routes actually exported to a specific BGP peer.
-/// Each entry maps local_path_id -> Path.
-pub struct AdjRibOut {
-    tables: FamilyTables<HashMap<u32, Arc<Path>>>,
+/// Adj-RIB-Out: the routes we sent a peer, matched by local_path_id.
+pub type AdjRibOut = RouteTable<AdjOut>;
+
+/// The Adj-RIB-Out kind of route table.
+#[derive(Default)]
+pub struct AdjOut;
+
+impl TableKind for AdjOut {
+    type V4Map = HashMap<Ipv4Net, Route>;
+    type V6Map = HashMap<Ipv6Net, Route>;
+}
+
+impl AdjKind for AdjOut {
+    fn path_id(path: &Path) -> Option<u32> {
+        path.local_path_id
+    }
 }
 
 impl AdjRibOut {
     pub fn new() -> Self {
-        Self {
-            tables: FamilyTables::new(),
-        }
-    }
-
-    /// Insert a route into the adj-rib-out.
-    /// The path must have a local_path_id assigned.
-    pub fn insert(&mut self, key: RouteKey, path: Arc<Path>) {
-        let Some(path_id) = path.local_path_id else {
-            return;
-        };
-        self.tables
-            .get_or_insert_with(&key, HashMap::new)
-            .insert(path_id, path);
-    }
-
-    /// Remove a specific path by route key and path_id.
-    pub fn remove_path(&mut self, key: &RouteKey, path_id: u32) {
-        if let Some(paths) = self.tables.get_mut(key) {
-            paths.remove(&path_id);
-            if paths.is_empty() {
-                self.tables.remove(key);
-            }
-        }
-    }
-
-    /// Remove all entries for a given AFI.
-    pub fn clear_afi(&mut self, afi: Afi) {
-        self.tables.clear_afi(afi);
-    }
-
-    /// Clear all routes (used on peer disconnect).
-    pub fn clear(&mut self) {
-        self.tables.clear();
+        Self::default()
     }
 
     /// Get all path_ids for a given route key.
     pub fn path_ids(&self, key: &RouteKey) -> Vec<u32> {
-        self.tables
-            .get(key)
-            .map(|paths| paths.keys().copied().collect())
+        self.get(key)
+            .map(|route| route.paths.iter().filter_map(|p| p.local_path_id).collect())
             .unwrap_or_default()
     }
 
     /// Paths in adj-rib-out that are not in the active set.
     pub fn withdrawn_paths(&self, key: &RouteKey, active: &[RoutePath]) -> Vec<Arc<Path>> {
-        let Some(paths) = self.tables.get(key) else {
+        let Some(route) = self.get(key) else {
             return vec![];
         };
 
@@ -83,47 +60,28 @@ impl AdjRibOut {
             .filter_map(|rp| rp.path.local_path_id)
             .collect();
 
-        paths
+        route
+            .paths
             .iter()
-            .filter(|(pid, _)| !active_ids.contains(pid))
-            .map(|(_, path)| path.clone())
+            .filter(|path| {
+                path.local_path_id
+                    .is_some_and(|pid| !active_ids.contains(&pid))
+            })
+            .cloned()
             .collect()
     }
 
     /// Get all route keys for a given AFI.
     pub fn keys_for_afi(&self, afi: Afi) -> Vec<RouteKey> {
-        self.tables
-            .iter(None)
-            .filter(|(key, _)| key.afi_safi().afi == afi)
-            .map(|(key, _)| key)
+        self.routes(None)
+            .filter(|route| route.key.afi_safi().afi == afi)
+            .map(|route| route.key.clone())
             .collect()
     }
 
     /// Get all routes, suitable for gRPC responses.
     pub fn get_routes(&self, afi_safi: Option<AfiSafi>) -> Vec<Route> {
-        self.tables
-            .iter(afi_safi)
-            .map(|(key, paths)| Route {
-                key,
-                paths: paths.values().cloned().collect(),
-            })
-            .collect()
-    }
-
-    /// Return the total route count across all families.
-    pub fn route_count(&self) -> usize {
-        self.tables.len()
-    }
-
-    /// Route count per address family. Zero counts included.
-    pub fn family_counts(&self) -> [(AfiSafi, usize); 3] {
-        self.tables.family_counts()
-    }
-}
-
-impl Default for AdjRibOut {
-    fn default() -> Self {
-        Self::new()
+        self.routes(afi_safi).cloned().collect()
     }
 }
 
@@ -153,7 +111,7 @@ mod tests {
         let key = route_key_v4("10.0.0.0/24");
         let path = make_path(1);
 
-        rib.insert(key.clone(), path.clone());
+        rib.insert_path(key.clone(), path.clone());
 
         let routes = rib.get_routes(None);
         assert_eq!(routes.len(), 1);
@@ -165,10 +123,10 @@ mod tests {
     fn test_remove_path() {
         let mut rib = AdjRibOut::new();
         let key = route_key_v4("10.0.0.0/24");
-        rib.insert(key.clone(), make_path(1));
-        rib.insert(key.clone(), make_path(2));
+        rib.insert_path(key.clone(), make_path(1));
+        rib.insert_path(key.clone(), make_path(2));
 
-        rib.remove_path(&key, 1);
+        rib.remove_path(&key, Some(1));
         let ids = rib.path_ids(&key);
         assert_eq!(ids, vec![2]);
     }
@@ -178,23 +136,13 @@ mod tests {
         let mut rib = AdjRibOut::new();
         let key_a = route_key_v4("10.0.0.0/24");
         let key_b = route_key_v4("10.0.1.0/24");
-        rib.insert(key_a.clone(), make_path(1));
-        rib.insert(key_a.clone(), make_path(2));
-        rib.insert(key_b, make_path(3));
+        rib.insert_path(key_a.clone(), make_path(1));
+        rib.insert_path(key_a.clone(), make_path(2));
+        rib.insert_path(key_b, make_path(3));
 
         let mut ids = rib.path_ids(&key_a);
         ids.sort();
         assert_eq!(ids, vec![1, 2]);
-    }
-
-    #[test]
-    fn test_clear() {
-        let mut rib = AdjRibOut::new();
-        rib.insert(route_key_v4("10.0.0.0/24"), make_path(1));
-        rib.insert(route_key_v4("10.0.1.0/24"), make_path(2));
-
-        rib.clear();
-        assert_eq!(rib.get_routes(None).len(), 0);
     }
 
     #[test]
@@ -244,7 +192,7 @@ mod tests {
         for tc in cases {
             let mut rib = AdjRibOut::new();
             for id in &tc.in_rib {
-                rib.insert(key.clone(), make_path(*id));
+                rib.insert_path(key.clone(), make_path(*id));
             }
             let active: Vec<RoutePath> = tc
                 .active
@@ -267,19 +215,5 @@ mod tests {
 
             assert_eq!(withdrawn_ids, expected, "case: {}", tc.name);
         }
-    }
-
-    #[test]
-    fn test_clear_afi() {
-        let mut rib = AdjRibOut::new();
-        rib.insert(route_key_v4("10.0.0.0/24"), make_path(1));
-        rib.insert(route_key_v4("10.0.1.0/24"), make_path(2));
-
-        rib.clear_afi(Afi::Ipv4);
-        assert_eq!(rib.get_routes(None).len(), 0);
-
-        // Insert new route after clear
-        rib.insert(route_key_v4("192.168.0.0/24"), make_path(3));
-        assert_eq!(rib.get_routes(None).len(), 1);
     }
 }

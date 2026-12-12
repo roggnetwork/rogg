@@ -15,16 +15,16 @@ crates:
     - `wire` - wire format: OPEN/UPDATE/NOTIFICATION/ROUTE-REFRESH codecs,
       communities, multiprotocol, BGP-LS.
     - `peer` - per-peer FSM, one file per state (`state_*.rs`).
-    - `rib` - Adj-RIB-In / Loc-RIB / Adj-RIB-Out, path IDs (ADD-PATH),
-      stale paths (graceful restart / LLGR).
+    - `table` - BGP's route tables: Adj-RIB-In / Loc-RIB / Adj-RIB-Out,
+      path IDs (ADD-PATH), stale paths (graceful restart / LLGR).
     - `server` - the server loop, config application, route propagation,
       management ops. `server/handle.rs` is the `Server` handle.
-    - `policy`, `rpki` (RTR), `bmp`, `table` (prefix trie), `grpc`.
+    - `policy`, `rpki` (RTR), `bmp`, `grpc`.
   - Shared by all protocols:
     - `src/conf` - the `rogg.conf` config language: parser and BGP config
       model.
-    - `src/net` - `IpNetwork` and per-OS socket code (`linux.rs` /
-      `bsd.rs`).
+    - `src/net` - `IpNetwork`, the prefix trie (`prefix`) and per-OS
+      socket code (`linux.rs` / `bsd.rs`).
     - `src/telemetry` - metric sinks (CloudWatch EMF, JSON, Prometheus).
   - `src/bin/rogg-bgpd.rs` - the BGP daemon.
   - `tests/` - integration tests, one file per area, prefixed by protocol
@@ -95,7 +95,7 @@ To run a subset of tests, run `cargo test` directly:
 
 ```bash
 cargo test -p rogg --test bgp_collision
-cargo test -p rogg --lib bgp::rib::
+cargo test -p rogg --lib bgp::table::
 cargo test -p ggsh --test bgp      # needs target/debug/rogg-bgpd: cargo build --bin rogg-bgpd --bin ggsh
 ```
 

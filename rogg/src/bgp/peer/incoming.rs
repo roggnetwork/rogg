@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp::log::{info, warn};
-use crate::bgp::rib::{Path, RouteKey, RoutePath, RouteSource};
+use crate::bgp::table::{Path, RouteKey, RoutePath, RouteSource};
 use crate::bgp::wire::msg_update::{NlriField, UpdateMessage};
 use std::sync::Arc;
 
