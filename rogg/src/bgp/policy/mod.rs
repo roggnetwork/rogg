@@ -19,7 +19,7 @@ pub use sets::{DefinedSetType, DefinedSets};
 use statement::Action;
 pub use statement::{CommunityOp, RouteType, Statement};
 
-use crate::bgp::rib::{Path, RouteKey};
+use crate::bgp::table::{Path, RouteKey};
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::conf::bgp::{BgpConfig, PolicyDefinitionConfig};
 use std::collections::HashMap;
@@ -173,8 +173,8 @@ impl PolicyContext {
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
-    use crate::bgp::rib::{Path, PathAttrs, RouteSource};
     use crate::bgp::rpki::vrp::RpkiValidation;
+    use crate::bgp::table::{Path, PathAttrs, RouteSource};
     use crate::bgp::wire::msg_update::{NextHopAddr, Origin};
     use crate::net::{IpNetwork, Ipv4Net};
     use std::net::Ipv4Addr;

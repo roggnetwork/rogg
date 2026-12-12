@@ -14,8 +14,8 @@
 
 //! VRP (Validated ROA Payload) storage and route origin validation per RFC 6811.
 
-use crate::bgp::table::{Prefix, PrefixTrie};
 use crate::conf::bgp::RpkiValidationConfig;
+use crate::net::prefix::{Prefix, PrefixTrie};
 use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
 
 /// A Validated ROA Payload entry.

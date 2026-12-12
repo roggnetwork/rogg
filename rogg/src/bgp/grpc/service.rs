@@ -14,12 +14,12 @@
 
 use crate::bgp::peer::BgpState;
 use crate::bgp::policy::{DefinedSetType, PolicyResult};
-use crate::bgp::rib::{PathAttrs, Route, RouteKey, RouteSource};
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::server::parse_prefix_and_nexthop;
 use crate::bgp::server::{
-    AdminState, Error, GetPeersResponse, PolicyDirection, ResetType, Rib, Server,
+    AdminState, Error, GetPeersResponse, PolicyDirection, ResetType, Server, Table,
 };
+use crate::bgp::table::{PathAttrs, Route, RouteKey, RouteSource};
 use crate::bgp::wire::msg_update::{
     AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, PathAttrValue,
 };
@@ -549,7 +549,7 @@ fn parse_peer_addr(addr: &str) -> Result<IpAddr, String> {
         .map_err(|_| format!("invalid peer address: {}", addr))
 }
 
-fn rib_from_proto(rib_type: Option<i32>, peer_address: Option<String>) -> Result<Rib, String> {
+fn rib_from_proto(rib_type: Option<i32>, peer_address: Option<String>) -> Result<Table, String> {
     let rib_type = rib_type
         .and_then(|t| proto::RibType::try_from(t).ok())
         .unwrap_or(proto::RibType::Global);
@@ -560,9 +560,9 @@ fn rib_from_proto(rib_type: Option<i32>, peer_address: Option<String>) -> Result
         parse_peer_addr(addr)
     };
     match rib_type {
-        proto::RibType::Global => Ok(Rib::Loc),
-        proto::RibType::AdjIn => Ok(Rib::AdjIn(peer("ADJ_IN")?)),
-        proto::RibType::AdjOut => Ok(Rib::AdjOut(peer("ADJ_OUT")?)),
+        proto::RibType::Global => Ok(Table::Loc),
+        proto::RibType::AdjIn => Ok(Table::AdjIn(peer("ADJ_IN")?)),
+        proto::RibType::AdjOut => Ok(Table::AdjOut(peer("ADJ_OUT")?)),
     }
 }
 
@@ -939,11 +939,11 @@ impl BgpService for BgpGrpcService {
         request: Request<ListRoutesRequest>,
     ) -> Result<Response<ListRoutesResponse>, Status> {
         let req = request.into_inner();
-        let rib =
+        let table =
             rib_from_proto(req.rib_type, req.peer_address).map_err(Status::invalid_argument)?;
         let routes = self
             .server
-            .routes(rib, AfiSafi::from_raw(req.afi, req.safi))
+            .routes(table, AfiSafi::from_raw(req.afi, req.safi))
             .await?;
         Ok(Response::new(ListRoutesResponse {
             routes: routes.into_iter().map(route_to_proto).collect(),
@@ -955,11 +955,11 @@ impl BgpService for BgpGrpcService {
         request: Request<ListRoutesRequest>,
     ) -> Result<Response<Self::ListRoutesStreamStream>, Status> {
         let req = request.into_inner();
-        let rib =
+        let table =
             rib_from_proto(req.rib_type, req.peer_address).map_err(Status::invalid_argument)?;
         let routes = self
             .server
-            .routes_stream(rib, AfiSafi::from_raw(req.afi, req.safi))
+            .routes_stream(table, AfiSafi::from_raw(req.afi, req.safi))
             .await?;
         Ok(Response::new(Box::pin(routes.map(route_to_proto).map(Ok))))
     }

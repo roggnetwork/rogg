@@ -16,11 +16,11 @@
 //! service is a thin layer over it.
 
 use super::ops_mgmt::{MgmtOp, PolicyInfoResponse};
-use super::{BgpServer, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Rib};
+use super::{BgpServer, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Table};
 use crate::bgp::policy::{DefinedSetType, PolicyResult};
-use crate::bgp::rib::{PathAttrs, Route, RouteKey};
 use crate::bgp::rpki::manager::RpkiCacheState;
 use crate::bgp::rpki::vrp::{RpkiValidation, Vrp};
+use crate::bgp::table::{PathAttrs, Route, RouteKey};
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{BgpConfig, DefinedSetConfig, PeerConfig, RpkiCacheConfig, StatementConfig};
 use crate::conf::fs::SnapshotInfo;
@@ -219,10 +219,14 @@ impl Server {
         .await
     }
 
-    /// Routes in `rib`, optionally only one address family.
-    pub async fn routes(&self, rib: Rib, afi_safi: Option<AfiSafi>) -> Result<Vec<Route>, Error> {
+    /// Routes in `table`, optionally only one address family.
+    pub async fn routes(
+        &self,
+        table: Table,
+        afi_safi: Option<AfiSafi>,
+    ) -> Result<Vec<Route>, Error> {
         self.call(|response| MgmtOp::GetRoutes {
-            rib,
+            table,
             afi_safi,
             response,
         })
@@ -233,12 +237,16 @@ impl Server {
     /// query fails (e.g. unknown peer).
     pub async fn routes_stream(
         &self,
-        rib: Rib,
+        table: Table,
         afi_safi: Option<AfiSafi>,
     ) -> Result<UnboundedReceiverStream<Route>, Error> {
         let (tx, rx) = mpsc::unbounded_channel();
-        self.send(MgmtOp::GetRoutesStream { rib, afi_safi, tx })
-            .await?;
+        self.send(MgmtOp::GetRoutesStream {
+            table,
+            afi_safi,
+            tx,
+        })
+        .await?;
         Ok(UnboundedReceiverStream::new(rx))
     }
 

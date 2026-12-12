@@ -8,85 +8,125 @@ How the BGP daemon works inside. For the repository layout, see
 
 ## The big picture
 
-The daemon is a set of tasks that talk over channels:
+The daemon is a set of tasks that send each other messages:
 
 ```
    ggsh / gRPC clients
-          |
+          |  requests: add peer, show routes, ...
           v
-   +-------------+        +-----------------+
-   |   Server    |------->| BMP task        |  one per BMP collector
-   |             |        +-----------------+
-   | all RIBs,   |
-   | peer list,  |<------>+-----------------+
-   | policies    |        | Peer task       |  one per configured peer
-   +-------------+        +-----------------+
-                                 |
-                              TCP to the peer
+   +-------------+   peer up/down, routes    +-------------+
+   |   Server    |-------------------------->|  BMP task   |  one per collector
+   |             |                           +-------------+
+   |             |   routes to send
+   |             |-------------------------->+-------------+
+   |             |                           |  Peer task  |  one per peer
+   |             |<--------------------------|             |
+   +-------------+   routes received,        +-------------+
+                     session up/down                |
+                                                TCP to the peer
 ```
 
-- **The server** owns everything that is shared: the RIBs, the list of
-  peers, policies and config. It is one task, so nothing in it needs locks.
-  It applies received routes, picks best paths and decides what each peer
-  is sent.
+- **The server** holds all routes, the peer list, policies and config. It
+  is a single task, so it needs no locks. It decides which routes are best
+  and what each peer is sent.
 - **A peer task** runs one BGP session: connecting, the OPEN handshake,
-  keepalives, reading and writing messages. It runs as long as the peer is
-  configured and reconnects after failures. It holds no routes.
-- **A BMP task** streams events to one monitoring collector.
-- **gRPC** requests (from `ggsh` or a program) become messages to the
-  server.
+  keepalives, and reading and writing messages. It holds no routes. It
+  lives as long as the peer is configured and reconnects after failures.
+- **A BMP task** sends events to one monitoring collector.
 
-A peer task sends the server what it received, and the server sends the
-peer task what to send out. Received routes are batched, so one message to
-the server can carry several UPDATEs.
+## Routes
 
-## How a route flows
+### Terms
+
+- A **prefix** is a block of addresses, like `10.0.0.0/24`.
+- A **path** is one way to reach a prefix: who sent it and its attributes
+  (AS path, next hop, MED, ...).
+- A **route** is a prefix and all the paths we know for it.
+
+A peer usually sends one path per prefix. With ADD-PATH it can send
+several.
+
+### The tables
+
+BGP keeps routes in three kinds of table (RFC 4271 Section 3.2). Say peers
+A and B both send `10.0.0.0/24`, and we pass it on to peer C:
 
 ```
- UPDATE from peer A                                    UPDATE to peer B
-        |                                                     ^
-        v                                                     |
- +--------------+   checks,    +---------+   export     +---------------+
- | A's          |------------->| Loc-RIB |------------->| B's           |
- | Adj-RIB-In   |   import     |         |   policy     | Adj-RIB-Out   |
- +--------------+   policy     +---------+              +---------------+
-  what A sent us                 every route,              what we sent B
-                                 best path first
+ A's Adj-RIB-In    10.0.0.0/24   path from A
+ B's Adj-RIB-In    10.0.0.0/24   path from B
+ Loc-RIB           10.0.0.0/24   path from A (best), path from B
+ C's Adj-RIB-Out   10.0.0.0/24   path from A
 ```
 
-1. A route arrives from peer A and is stored as received in A's
-   **Adj-RIB-In**.
-2. It is checked: AS path loops, our own next hop, first AS, route
-   reflector loops. A route that fails is treated as withdrawn.
-3. A's **import policy** accepts, changes or rejects it.
-4. Accepted routes go into the **Loc-RIB**. It holds every route from every
-   peer plus our own, and keeps the best path first for each prefix.
-5. When the best path for a prefix changes, each other peer's **export
-   policy** decides what to send. B's **Adj-RIB-Out** records what was sent
-   to B, so we know what to withdraw later.
+- **Adj-RIB-In**, one per peer: what the peer sent us, as it sent it.
+- **Loc-RIB**, one: every path from every peer that passed import policy,
+  plus our own routes. Each route keeps its best path first.
+- **Adj-RIB-Out**, one per peer: what we sent that peer.
 
-The server holds all of these tables.
+The server holds all of them together, as BGP's RIB.
 
-### Keeping Adj-RIB-In and Loc-RIB in step
+### How a route flows
 
-Every path from a peer in the Loc-RIB also exists in that peer's
-Adj-RIB-In. The Adj-RIB-In can hold more, such as routes the import policy
-rejected.
+```
+ UPDATE from A                                          UPDATE to C
+      |                                                      ^
+      v                                                      |
+ A's Adj-RIB-In --checks, import policy--> Loc-RIB --export policy--> C's Adj-RIB-Out
+```
 
-The rule holds because a peer's routes change in exactly one place, and
-that place always changes both tables together: the Adj-RIB-In first, then
-the same paths in the Loc-RIB. This covers UPDATEs, sessions going down,
-peers being removed, stale routes (below) and policy re-runs after RPKI
-changes. The fuzz tests check the rule after every step.
+1. A path arrives from A. It is stored in A's Adj-RIB-In as received.
+2. It is checked for AS path loops, a next hop that is our own address, a
+   wrong first AS and route reflector loops. A path that fails is treated
+   as withdrawn.
+3. A's import policy accepts, changes or rejects it.
+4. If accepted, it goes into the Loc-RIB, and the route's paths are ranked
+   again.
+5. If the best path changed, each other peer's export policy decides what
+   to send it. Its Adj-RIB-Out records what was sent, so we know what to
+   withdraw later.
 
-Stale-route handling depends on it: it finds a peer's paths through its
-Adj-RIB-In, so a Loc-RIB path missing there would never be removed.
+### Why keep the Adj-RIB-In
 
-### Address families
+The Adj-RIB-In holds what a peer sent before our checks and policy
+changed or rejected it. That lets us:
 
-Each table keeps one map per address family: IPv4 unicast, IPv6 unicast
-and BGP-LS. The Loc-RIB also keeps a prefix tree, so RPKI changes can find
-every route covered by a prefix. Adding a family means adding one more map.
+- run import policy again without asking the peer to resend, e.g. when an
+  RPKI change makes a route valid or invalid.
+- show what a peer sent (`ggsh` and BMP).
+- remember which routes are stale during a graceful restart or route
+  refresh (see below).
+
+### Keeping the tables in step
+
+A peer's paths in the Loc-RIB always come from its Adj-RIB-In: every one
+of them has an entry there. The Adj-RIB-In can hold more, such as paths
+the import policy rejected.
+
+This holds because a peer's routes are only changed through the route
+tables as a whole, never through one table alone. Each change, whether an
+UPDATE, a session going down, a removed peer, a stale sweep or a policy
+re-run, updates the Adj-RIB-In first, then the same paths in the Loc-RIB.
+The fuzz tests check the rule after every step.
+
+Stale handling relies on it. A sweep finds a peer's stale paths in its
+Adj-RIB-In and removes the same paths from the Loc-RIB. A Loc-RIB path
+with no Adj-RIB-In entry would never be swept.
+
+### One table type
+
+Adj-RIB-In, Loc-RIB and Adj-RIB-Out are each a kind of route table. A
+route table maps a prefix to its route, with one map per address family
+(IPv4 unicast, IPv6 unicast, BGP-LS). Each kind adds only its own logic:
+
+| Kind | Adds |
+|---|---|
+| Adj-RIB-In | finds a path by the peer's path ID, stale marks, max-prefix limit |
+| Loc-RIB | ranks paths, gives each path our own path ID, prefix tree for RPKI |
+| Adj-RIB-Out | finds a path by our path ID, what to withdraw |
+
+The Loc-RIB's prefix tree finds every route inside a prefix, so an RPKI
+change for `10.0.0.0/8` re-checks only the routes under it. A new address
+family is one more map in the route table, and every kind gets it.
 
 ### Best path
 
@@ -113,9 +153,9 @@ enhanced route refresh (RFC 7313) all work the same way: keep a peer's
 routes while it sends them again, then remove the ones it didn't resend.
 
 ```
- 1. mark    all of A's routes in a family are marked stale
- 2. resend  A sends its routes again; each resent route is fresh
- 3. sweep   routes still stale are removed
+ 1. mark    all of A's paths in a family are marked stale
+ 2. resend  A sends its paths again; each one it resends is fresh again
+ 3. sweep   paths still stale are removed
 ```
 
 - **Graceful restart** marks when the session drops and sweeps when the
@@ -125,9 +165,10 @@ routes while it sends them again, then remove the ones it didn't resend.
 - **Route refresh** marks when the peer sends a BoRR and sweeps on EoRR or
   when the stale timer expires.
 
-The stale mark is kept only in the peer's Adj-RIB-In. A sweep walks that
-peer's routes and removes the same paths from the Loc-RIB. Its cost depends
-on the size of the peer's table, not the whole Loc-RIB.
+The stale mark is kept only in the peer's Adj-RIB-In. A sweep looks only
+at that peer's routes, so its cost depends on the size of the peer's
+table, not the whole Loc-RIB. A peer can send route refresh markers as
+often as it likes, so this matters.
 
 ## Peer sessions
 

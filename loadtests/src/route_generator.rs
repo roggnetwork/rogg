@@ -15,8 +15,8 @@
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use rogg::bgp::rib::{rank_paths, Path, PathAttrs, RouteSource};
 use rogg::bgp::rpki::vrp::RpkiValidation;
+use rogg::bgp::table::{rank_paths, Path, PathAttrs, RouteSource};
 use rogg::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
 use rogg::net::{IpNetwork, Ipv4Net};
 use std::collections::HashMap;

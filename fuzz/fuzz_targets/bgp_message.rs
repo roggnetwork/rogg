@@ -25,7 +25,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::rib::{Path, RouteSource};
+use rogg::bgp::table::{Path, RouteSource};
 use rogg::bgp::wire::msg::{BgpMessage, MessageFormat};
 use rogg::bgp::wire::msg_update::{NlriField, UpdateMessage};
 use rogg_fuzz::{check, decode_update, full, hex, prefix_set};

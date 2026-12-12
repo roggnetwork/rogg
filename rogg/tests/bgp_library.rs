@@ -14,7 +14,7 @@
 
 use rogg::bgp::{
     ActionsConfig, Afi, AfiSafi, BgpState, Config, Error, NextHopAddr, PathAttrs, PeerConfig,
-    PolicyDirection, Rib, RouteKey, RouteSource, Safi, Server, StatementConfig,
+    PolicyDirection, RouteKey, RouteSource, Safi, Server, StatementConfig, Table,
 };
 use rogg::net::IpNetwork;
 use std::future::Future;
@@ -104,7 +104,7 @@ async fn test_peer_and_announce() {
 
     poll_until(
         || async {
-            let routes = bgp2.routes(Rib::Loc, None).await.unwrap();
+            let routes = bgp2.routes(Table::Loc, None).await.unwrap();
             routes.iter().any(|route| {
                 route.key == RouteKey::Prefix(prefix)
                     && route.paths.iter().any(|path| {

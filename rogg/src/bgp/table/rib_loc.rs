@@ -14,17 +14,18 @@
 
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::peer::PendingRoute;
-use crate::bgp::rib::family_tables::PrefixTables;
-use crate::bgp::rib::path_id::{BitmapPathIdAllocator, PathIdAllocator};
-use crate::bgp::rib::stale::transition_to_llgr;
-use crate::bgp::rib::types::RouteKey;
-use crate::bgp::rib::{
-    rank_paths, Path, PathAttrs, PeerPaths, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
-};
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::rpki::vrp::Vrp;
+use crate::bgp::table::path_id::{BitmapPathIdAllocator, PathIdAllocator};
+use crate::bgp::table::stale::transition_to_llgr;
+use crate::bgp::table::types::RouteKey;
+use crate::bgp::table::{
+    rank_paths, Path, PathAttrs, PeerPaths, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
+};
+use crate::bgp::table::{RouteTable, TableKind};
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};
-use crate::net::IpNetwork;
+use crate::net::prefix::PrefixMap;
+use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -78,18 +79,30 @@ pub struct LocRibConfig {
     pub max_ls_entries: u32,
 }
 
-/// Loc-RIB: Local routing table
-///
-/// Contains the best paths selected after applying import policies
-/// and the BGP best path selection algorithm.
-pub struct LocRib<A: PathIdAllocator = BitmapPathIdAllocator> {
-    /// Routes per family. Prefix families keep a trie for subtree queries.
-    tables: PrefixTables<Route>,
+/// Loc-RIB: every route that passed import policy, best path first. Its
+/// prefix maps keep a trie for subtree queries.
+pub type LocRib<A = BitmapPathIdAllocator> = RouteTable<Loc<A>>;
 
+/// The Loc-RIB kind of route table.
+pub struct Loc<A: PathIdAllocator = BitmapPathIdAllocator> {
     /// ADD-PATH local path ID allocator (RFC 7911)
     path_ids: A,
 
     config: LocRibConfig,
+}
+
+impl<A: PathIdAllocator> TableKind for Loc<A> {
+    type V4Map = PrefixMap<Ipv4Net, Route>;
+    type V6Map = PrefixMap<Ipv6Net, Route>;
+}
+
+impl Default for Loc {
+    fn default() -> Self {
+        Loc {
+            path_ids: BitmapPathIdAllocator::new(),
+            config: LocRibConfig::default(),
+        }
+    }
 }
 
 // Path manipulation helpers — operate on Route, independent of container type.
@@ -125,61 +138,43 @@ fn upsert_path_in_route<A: PathIdAllocator>(
     }
 }
 
-/// Remove paths matching a predicate from a route. Returns freed local_path_ids.
-fn remove_paths_from_route(route: &mut Route, should_remove: impl Fn(&Path) -> bool) -> Vec<u32> {
-    let freed_path_ids: Vec<u32> = route
-        .paths
-        .iter()
-        .filter(|p| should_remove(p))
-        .filter_map(|p| p.local_path_id)
-        .collect();
-    let before = route.paths.len();
-    route.paths.retain(|p| !should_remove(p));
-    // Removing a path can change the order of the rest.
-    if route.paths.len() != before {
-        rank_paths(&mut route.paths);
-    }
-    freed_path_ids
-}
-
 impl<A: PathIdAllocator> LocRib<A> {
-    /// Remove paths matching a predicate and clean up empty entries.
-    fn remove_paths(&mut self, key: &RouteKey, should_remove: impl Fn(&Path) -> bool) -> Vec<u32> {
-        let Some(route) = self.tables.get_mut(key) else {
-            return Vec::new();
-        };
-        let freed = remove_paths_from_route(route, should_remove);
-        if route.paths.is_empty() {
-            self.tables.remove(key);
+    /// Remove paths matching a predicate and re-rank the rest. Returns the
+    /// freed local path IDs.
+    fn remove_and_rank(
+        &mut self,
+        key: &RouteKey,
+        should_remove: impl Fn(&Path) -> bool,
+    ) -> Vec<u32> {
+        let removed = self.remove_paths(key, should_remove);
+        // Removing a path can change the order of the rest.
+        if let (false, Some(route)) = (removed.is_empty(), self.get_mut(key)) {
+            rank_paths(&mut route.paths);
         }
-        freed
+        removed
+            .iter()
+            .filter_map(|path| path.local_path_id)
+            .collect()
     }
 
     /// Insert or update a path. Returns false if rejected due to max_ls_entries limit.
     fn upsert_path(&mut self, key: RouteKey, path: Arc<Path>) -> bool {
         if let RouteKey::LinkState(nlri) = &key {
-            let limit = self.config.max_ls_entries as usize;
+            let limit = self.kind.config.max_ls_entries as usize;
             if limit > 0
-                && !self.tables.contains_key(&key)
-                && self
-                    .tables
-                    .family_count(&AfiSafi::new(Afi::LinkState, nlri.safi()))
-                    >= limit
+                && !self.contains_key(&key)
+                && self.family_count(&AfiSafi::new(Afi::LinkState, nlri.safi())) >= limit
             {
                 return false;
             }
         }
-        let route = self.tables.get_or_insert_with(&key, || Route {
-            key: key.clone(),
-            paths: vec![],
-        });
-        upsert_path_in_route(route, path, &mut self.path_ids);
+        let (route, kind) = self.entry_and_kind(&key);
+        upsert_path_in_route(route, path, &mut kind.path_ids);
         true
     }
 
     fn get_peer_route_keys(&self, peer_ip: IpAddr) -> Vec<RouteKey> {
-        self.tables
-            .values(None)
+        self.routes(None)
             .filter(|route| route.paths.iter().any(|p| p.is_from_peer(peer_ip)))
             .map(|route| route.key.clone())
             .collect()
@@ -195,16 +190,16 @@ impl<A: PathIdAllocator> LocRib<A> {
         peer_ip: IpAddr,
         remote_path_id: Option<u32>,
     ) -> bool {
-        let freed = self.remove_paths(key, |p| {
+        let freed = self.remove_and_rank(key, |p| {
             p.is_from_peer(peer_ip) && remote_path_id.is_none_or(|id| p.remote_path_id == Some(id))
         });
         let had_path = !freed.is_empty();
-        self.path_ids.free_all(freed);
+        self.kind.path_ids.free_all(freed);
         had_path
     }
 
     pub fn get_routes(&self, afi_safi: Option<AfiSafi>) -> Vec<&Route> {
-        self.tables.values(afi_safi).collect()
+        self.routes(afi_safi).collect()
     }
 
     /// Update Loc-RIB from ordered pending routes.
@@ -275,29 +270,21 @@ impl<A: PathIdAllocator> LocRib<A> {
     }
 }
 
-impl Default for LocRib {
-    fn default() -> Self {
-        Self::new(LocRibConfig::default())
-    }
-}
-
 impl LocRib {
     pub fn new(config: LocRibConfig) -> Self {
-        LocRib {
-            tables: PrefixTables::new(),
+        RouteTable::with_kind(Loc {
             path_ids: BitmapPathIdAllocator::new(),
             config,
-        }
+        })
     }
 }
 
 impl<A: PathIdAllocator> LocRib<A> {
     pub fn with_path_ids(path_ids: A) -> Self {
-        LocRib {
-            tables: PrefixTables::new(),
+        RouteTable::with_kind(Loc {
             path_ids,
             config: LocRibConfig::default(),
-        }
+        })
     }
 
     /// Add a locally originated route.
@@ -321,7 +308,7 @@ impl<A: PathIdAllocator> LocRib<A> {
         });
         if !self.upsert_path(key.clone(), path) {
             return Err(LocRibError::MaxLsEntriesReached {
-                limit: self.config.max_ls_entries,
+                limit: self.kind.config.max_ls_entries,
             });
         }
         let best_changed = if self.best_path_changed(&key, old_best.as_ref()) {
@@ -341,11 +328,11 @@ impl<A: PathIdAllocator> LocRib<A> {
 
         let key = key.clone();
         let old_best = self.get_best_path(&key).map(Arc::clone);
-        let freed = self.remove_paths(&key, |p| p.attrs.source == RouteSource::Local);
+        let freed = self.remove_and_rank(&key, |p| p.attrs.source == RouteSource::Local);
         if freed.is_empty() {
             return RouteDelta::new();
         }
-        self.path_ids.free_all(freed);
+        self.kind.path_ids.free_all(freed);
         let best_changed = if self.best_path_changed(&key, old_best.as_ref()) {
             vec![key.clone()]
         } else {
@@ -395,22 +382,6 @@ impl<A: PathIdAllocator> LocRib<A> {
         }
     }
 
-    pub fn routes_len(&self) -> usize {
-        self.tables.len()
-    }
-
-    pub fn paths_len(&self) -> usize {
-        self.tables
-            .values(None)
-            .map(|route| route.paths.len())
-            .sum()
-    }
-
-    /// Route count per address family this table holds. Zero counts included.
-    pub fn family_counts(&self) -> [(AfiSafi, usize); 3] {
-        self.tables.family_counts()
-    }
-
     /// Returns true if the best path for a route key differs from the old snapshot.
     fn best_path_changed(&self, key: &RouteKey, old: Option<&Arc<Path>>) -> bool {
         match (old, self.get_best_path(key)) {
@@ -421,18 +392,13 @@ impl<A: PathIdAllocator> LocRib<A> {
     }
 
     pub fn get_best_path(&self, key: &RouteKey) -> Option<&Arc<Path>> {
-        self.tables.get(key).and_then(|route| route.paths.first())
+        self.get(key).and_then(|route| route.paths.first())
     }
 
     pub fn get_all_paths(&self, key: &RouteKey) -> Vec<Arc<Path>> {
-        self.tables
-            .get(key)
+        self.get(key)
             .map(|route| route.paths.clone())
             .unwrap_or_default()
-    }
-
-    pub fn has_route(&self, key: &RouteKey) -> bool {
-        self.tables.contains_key(key)
     }
 
     /// Get paths for an AFI/SAFI. If `all_paths` is true, returns every path
@@ -482,7 +448,7 @@ impl<A: PathIdAllocator> LocRib<A> {
     ) -> RouteDelta {
         let mut delta = RouteDelta::new();
         for (key, remote_path_ids) in paths {
-            let Some(route) = self.tables.get_mut(key) else {
+            let Some(route) = self.get_mut(key) else {
                 continue;
             };
             let old_best = route.paths.first().map(Arc::clone);
@@ -504,9 +470,9 @@ impl<A: PathIdAllocator> LocRib<A> {
             }
             rank_paths(&mut route.paths);
             if route.paths.is_empty() {
-                self.tables.remove(key);
+                self.remove(key);
             }
-            self.path_ids.free_all(freed);
+            self.kind.path_ids.free_all(freed);
             delta.changed.push(key.clone());
             if self.best_path_changed(key, old_best.as_ref()) {
                 delta.best_changed.push(key.clone());
@@ -528,7 +494,7 @@ impl<A: PathIdAllocator> LocRib<A> {
 
     /// Find all prefixes in the RIB that are subnets of (or equal to) the given prefix.
     pub fn subtree_prefixes(&self, prefix: &IpNetwork) -> Vec<IpNetwork> {
-        self.tables.subtree(prefix)
+        self.subtree(prefix)
     }
 }
 
@@ -563,7 +529,7 @@ mod tests {
     fn test_new_loc_rib() {
         let loc_rib = LocRib::default();
         assert!(loc_rib.get_routes(None).is_empty());
-        assert_eq!(loc_rib.routes_len(), 0);
+        assert_eq!(loc_rib.len(), 0);
     }
 
     #[test]
@@ -758,7 +724,7 @@ mod tests {
         loc_rib.remove_routes_from_peer(peer_ip);
 
         assert!(loc_rib.get_routes(None).is_empty());
-        assert_eq!(loc_rib.routes_len(), 0);
+        assert_eq!(loc_rib.len(), 0);
     }
 
     #[test]
@@ -790,12 +756,12 @@ mod tests {
                 },
             )
             .expect("add_local_route should succeed");
-        assert_eq!(loc_rib.routes_len(), 1);
-        assert!(loc_rib.has_route(&key));
+        assert_eq!(loc_rib.len(), 1);
+        assert!(loc_rib.contains_key(&key));
 
         assert!(loc_rib.remove_local_route(&key).has_changes());
-        assert_eq!(loc_rib.routes_len(), 0);
-        assert!(!loc_rib.has_route(&key));
+        assert_eq!(loc_rib.len(), 0);
+        assert!(!loc_rib.contains_key(&key));
 
         // Removing again should return no changes
         assert!(!loc_rib.remove_local_route(&key).has_changes());
@@ -861,10 +827,10 @@ mod tests {
             create_test_path(test_peer_ip2(), test_bgp_id2()),
         );
 
-        assert_eq!(loc_rib.routes_len(), 2);
+        assert_eq!(loc_rib.len(), 2);
         assert_eq!(loc_rib.paths_len(), 3);
-        assert!(loc_rib.has_route(&RouteKey::Prefix(prefix_v4)));
-        assert!(loc_rib.has_route(&RouteKey::Prefix(prefix_v6)));
+        assert!(loc_rib.contains_key(&RouteKey::Prefix(prefix_v4)));
+        assert!(loc_rib.contains_key(&RouteKey::Prefix(prefix_v6)));
 
         let routes = loc_rib.get_routes(None);
         assert_eq!(routes.len(), 2);
@@ -960,14 +926,14 @@ mod tests {
         assert_eq!(delta.best_changed[0], RouteKey::Prefix(prefix_v4));
         assert_eq!(delta.changed.len(), 1);
         assert_eq!(delta.changed[0], RouteKey::Prefix(prefix_v4));
-        assert!(!loc_rib.has_route(&RouteKey::Prefix(prefix_v4)));
-        assert!(loc_rib.has_route(&RouteKey::Prefix(prefix_v6)));
+        assert!(!loc_rib.contains_key(&RouteKey::Prefix(prefix_v4)));
+        assert!(loc_rib.contains_key(&RouteKey::Prefix(prefix_v6)));
     }
 
     #[test]
     fn test_empty_tables() {
         let loc_rib = LocRib::default();
-        assert_eq!(loc_rib.routes_len(), 0);
+        assert_eq!(loc_rib.len(), 0);
         assert_eq!(loc_rib.get_routes(None).len(), 0);
     }
 
@@ -1102,7 +1068,7 @@ mod tests {
         );
         loc_rib.remove_routes_from_peer(peer_ip);
 
-        assert_eq!(loc_rib.path_ids.freed, vec![1]);
+        assert_eq!(loc_rib.kind.path_ids.freed, vec![1]);
     }
 
     #[test]
@@ -1135,7 +1101,7 @@ mod tests {
             .expect("add_local_route should succeed");
         loc_rib.remove_local_route(&key);
 
-        assert_eq!(loc_rib.path_ids.freed, vec![1]);
+        assert_eq!(loc_rib.kind.path_ids.freed, vec![1]);
     }
 
     #[test]
@@ -1153,7 +1119,7 @@ mod tests {
         );
         loc_rib.remove_routes_from_peer(peer_ip);
 
-        let mut freed = loc_rib.path_ids.freed.clone();
+        let mut freed = loc_rib.kind.path_ids.freed.clone();
         freed.sort();
         assert_eq!(freed, vec![1, 2]);
     }
@@ -1268,7 +1234,7 @@ mod tests {
         for path in loc_rib.get_all_paths(&key(1)) {
             assert_eq!(tagged(&path), path.is_from_peer(peer_ip));
         }
-        assert!(!loc_rib.has_route(&key(2)));
+        assert!(!loc_rib.contains_key(&key(2)));
     }
 
     #[test]

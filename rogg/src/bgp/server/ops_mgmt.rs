@@ -16,7 +16,7 @@ use super::config::{commit_config, save_config};
 use super::Error;
 use super::{
     bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
-    GetPeersResponse, PeerInfo, PolicyDirection, ResetType, Rib,
+    GetPeersResponse, PeerInfo, PolicyDirection, ResetType, Table,
 };
 use crate::bgp::log::info;
 use crate::bgp::peer::PeerOp;
@@ -25,7 +25,7 @@ use crate::bgp::policy::sets::{
     PrefixSet,
 };
 use crate::bgp::policy::{DefinedSetType, Policy};
-use crate::bgp::rib::{PathAttrs, Ribs, Route, RouteKey};
+use crate::bgp::table::{PathAttrs, Rib, Route, RouteKey};
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{
@@ -101,12 +101,12 @@ pub enum MgmtOp {
         response: oneshot::Sender<Result<GetPeerResponse, Error>>,
     },
     GetRoutes {
-        rib: Rib,
+        table: Table,
         afi_safi: Option<AfiSafi>,
         response: oneshot::Sender<Result<Vec<Route>, Error>>,
     },
     GetRoutesStream {
-        rib: Rib,
+        table: Table,
         afi_safi: Option<AfiSafi>,
         tx: mpsc::UnboundedSender<Route>,
     },
@@ -276,14 +276,18 @@ impl BgpServer {
                 self.handle_get_peer(addr, response).await;
             }
             MgmtOp::GetRoutes {
-                rib,
+                table,
                 afi_safi,
                 response,
             } => {
-                let _ = response.send(self.get_routes(rib, afi_safi));
+                let _ = response.send(self.get_routes(table, afi_safi));
             }
-            MgmtOp::GetRoutesStream { rib, afi_safi, tx } => {
-                if let Ok(routes) = self.get_routes(rib, afi_safi) {
+            MgmtOp::GetRoutesStream {
+                table,
+                afi_safi,
+                tx,
+            } => {
+                if let Ok(routes) = self.get_routes(table, afi_safi) {
                     for route in routes {
                         if tx.send(route).is_err() {
                             break;
@@ -295,8 +299,8 @@ impl BgpServer {
                 self.handle_get_peers_stream(tx);
             }
             MgmtOp::GetServerInfo { response } => {
-                let num_routes = self.ribs.loc_rib().routes_len() as u64;
-                let num_paths = self.ribs.loc_rib().paths_len() as u64;
+                let num_routes = self.rib.loc_rib().len() as u64;
+                let num_paths = self.rib.loc_rib().paths_len() as u64;
                 let _ = response.send(Ok((
                     self.local_addr,
                     self.local_port,
@@ -839,7 +843,7 @@ impl BgpServer {
 
         info!(?key, next_hop = ?attrs.next_hop, "adding route via request");
 
-        match self.ribs.add_local_route(key, attrs) {
+        match self.rib.add_local_route(key, attrs) {
             Ok(delta) => {
                 self.propagate_routes(delta).await;
                 let _ = response.send(Ok(()));
@@ -857,7 +861,7 @@ impl BgpServer {
     ) {
         info!(?key, "removing route via request");
 
-        let delta = self.ribs.remove_local_route(&key);
+        let delta = self.rib.remove_local_route(&key);
         self.propagate_routes(delta).await;
 
         let _ = response.send(Ok(()));
@@ -910,17 +914,17 @@ impl BgpServer {
         }));
     }
 
-    fn get_routes(&self, rib: Rib, afi_safi: Option<AfiSafi>) -> Result<Vec<Route>, Error> {
-        match rib {
-            Rib::Loc => Ok(self
-                .ribs
+    fn get_routes(&self, table: Table, afi_safi: Option<AfiSafi>) -> Result<Vec<Route>, Error> {
+        match table {
+            Table::Loc => Ok(self
+                .rib
                 .loc_rib()
                 .get_routes(afi_safi)
                 .into_iter()
                 .cloned()
                 .collect()),
-            Rib::AdjIn(peer_ip) => self.get_adj_rib_in(peer_ip, afi_safi),
-            Rib::AdjOut(peer_ip) => self.get_adj_rib_out(peer_ip, afi_safi),
+            Table::AdjIn(peer_ip) => self.get_adj_rib_in(peer_ip, afi_safi),
+            Table::AdjOut(peer_ip) => self.get_adj_rib_out(peer_ip, afi_safi),
         }
     }
 
@@ -1654,9 +1658,9 @@ impl BgpServer {
     }
 
     fn adj_rib_in_count(&self, peer_ip: IpAddr) -> u64 {
-        self.ribs
+        self.rib
             .adj_rib_in(peer_ip)
-            .map_or(0, |adj_rib_in| adj_rib_in.prefix_count() as u64)
+            .map_or(0, |adj_rib_in| adj_rib_in.len() as u64)
     }
 
     pub(super) fn get_established_peers(&self) -> Vec<(IpAddr, &PeerInfo)> {
@@ -1682,7 +1686,7 @@ impl BgpServer {
         }
 
         Ok(self
-            .ribs
+            .rib
             .adj_rib_in(peer_addr)
             .map(|adj_rib_in| adj_rib_in.get_routes(afi_safi))
             .unwrap_or_default())
@@ -1693,12 +1697,14 @@ impl BgpServer {
         peer_addr: IpAddr,
         afi_safi: Option<AfiSafi>,
     ) -> Result<Vec<Route>, Error> {
-        let peer_info = self
-            .peers
-            .get(&peer_addr)
-            .ok_or(Error::PeerNotFound(peer_addr))?;
-
-        Ok(peer_info.adj_rib_out.get_routes(afi_safi))
+        if !self.peers.contains_key(&peer_addr) {
+            return Err(Error::PeerNotFound(peer_addr));
+        }
+        Ok(self
+            .rib
+            .adj_rib_out(peer_addr)
+            .map(|adj_rib_out| adj_rib_out.get_routes(afi_safi))
+            .unwrap_or_default())
     }
 
     /// Check if a policy references a specific defined set
@@ -1789,10 +1795,10 @@ fn parse_community_str(s: &str) -> Result<u32, String> {
 pub(super) fn send_initial_bmp_state(
     task_tx: &mpsc::UnboundedSender<Arc<BmpOp>>,
     established_peers: Vec<(IpAddr, &PeerInfo)>,
-    ribs: &Ribs,
+    rib: &Rib,
 ) {
     use crate::bgp::peer::outgoing::batch_announcements;
-    use crate::bgp::rib::RoutePath;
+    use crate::bgp::table::RoutePath;
 
     // Send all PeerUp messages first
     for (peer_ip, peer_info) in &established_peers {
@@ -1822,7 +1828,7 @@ pub(super) fn send_initial_bmp_state(
             continue;
         };
         if let (Some(asn), Some(bgp_id)) = (conn.asn, conn.bgp_id) {
-            let routes = ribs
+            let routes = rib
                 .adj_rib_in(peer_ip)
                 .map(|adj_rib_in| adj_rib_in.get_routes(None))
                 .unwrap_or_default();

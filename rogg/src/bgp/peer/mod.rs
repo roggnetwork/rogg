@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::bgp::log::{debug, error, info};
-use crate::bgp::rib::{RouteKey, RoutePath, Withdrawal};
 use crate::bgp::server::ops::ServerOp;
+use crate::bgp::table::{RouteKey, RoutePath, Withdrawal};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg::{AfiSafiMask, BgpMessage, Message, MessageFormat, PRE_OPEN_FORMAT};
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};

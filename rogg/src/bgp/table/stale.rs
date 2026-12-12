@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::rib::Path;
+use crate::bgp::table::Path;
 use crate::bgp::wire::community;
 use std::sync::Arc;
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp::peer::SessionType;
-use crate::bgp::rib::path::Path;
+use crate::bgp::table::path::Path;
 use crate::bgp::wire::bgpls_nlri::LsNlri;
 use crate::bgp::wire::msg_update_types::Nlri;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi};

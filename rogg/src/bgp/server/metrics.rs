@@ -19,7 +19,8 @@
 use super::BgpServer;
 use crate::bgp::metrics;
 use crate::bgp::peer::{BgpState, PeerOp, PeerStatistics};
-use crate::bgp::rib::rib_in::AdjRibIn;
+use crate::bgp::table::rib_in::AdjRibIn;
+use crate::bgp::table::AdjRibOut;
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::telemetry::{Telemetry, Unit};
 use std::net::IpAddr;
@@ -60,19 +61,25 @@ impl BgpServer {
             .iter()
             .map(|(peer_ip, peer)| {
                 let established = peer.established_conn();
-                let adj_rib_in = self.ribs.adj_rib_in(*peer_ip);
+                let adj_rib_in = self.rib.adj_rib_in(*peer_ip);
+                let adj_rib_out = self.rib.adj_rib_out(*peer_ip);
                 PeerMetricsSnapshot {
                     peer_ip: *peer_ip,
                     state: peer.conn.state,
                     uptime_secs: established
                         .and_then(|conn| conn.state_changed_at)
                         .map(|at| at.elapsed().as_secs()),
-                    adj_rib_in_total: adj_rib_in.map_or(0, AdjRibIn::prefix_count),
-                    adj_rib_out_total: peer.adj_rib_out.route_count(),
+                    adj_rib_in_total: adj_rib_in.map_or(0, AdjRibIn::len),
+                    adj_rib_out_total: adj_rib_out.map_or(0, AdjRibOut::len),
                     adj_rib_in_families: adj_rib_in
                         .map_or_else(|| AdjRibIn::new().family_counts(), AdjRibIn::family_counts)
                         .to_vec(),
-                    adj_rib_out_families: peer.adj_rib_out.family_counts().to_vec(),
+                    adj_rib_out_families: adj_rib_out
+                        .map_or_else(
+                            || AdjRibOut::new().family_counts(),
+                            AdjRibOut::family_counts,
+                        )
+                        .to_vec(),
                     peer_tx: peer.established_peer_tx().cloned(),
                 }
             })
@@ -81,7 +88,7 @@ impl BgpServer {
         MetricsSnapshot {
             peer_total: self.peers.len(),
             peers: peer_metrics,
-            loc_rib_families: self.ribs.loc_rib().family_counts().to_vec(),
+            loc_rib_families: self.rib.loc_rib().family_counts().to_vec(),
             rss_bytes: process_rss_bytes(),
         }
     }

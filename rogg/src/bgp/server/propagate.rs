@@ -17,8 +17,8 @@ use crate::bgp::log::{info, warn};
 use crate::bgp::peer::outgoing::{
     batch_announcements, propagate_routes_to_peer, PeerExportContext,
 };
-use crate::bgp::rib::rib_loc::RouteDelta;
-use crate::bgp::rib::{split_withdrawals, RouteKey, RoutePath, Withdrawal};
+use crate::bgp::table::rib_loc::RouteDelta;
+use crate::bgp::table::{split_withdrawals, RouteKey, RoutePath, Withdrawal};
 use crate::bgp::wire::msg_update::UpdateMessage;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{is_supported_family, PeerConfig};
@@ -53,7 +53,6 @@ impl BgpServer {
         let local_asn = self.config.asn;
         let cluster_id = self.config.cluster_id();
         let local_addr = self.local_addr;
-        let loc_rib = self.ribs.loc_rib();
         let peer_cfg_by_ip: HashMap<IpAddr, &PeerConfig> = self
             .config
             .peers
@@ -61,7 +60,7 @@ impl BgpServer {
             .filter_map(|cfg| cfg.ip().map(|ip| (ip, cfg)))
             .collect();
 
-        for (peer_addr, entry) in self.peers.iter_mut() {
+        for (peer_addr, entry) in &self.peers {
             let Some(peer_cfg) = peer_cfg_by_ip.get(peer_addr).copied() else {
                 continue;
             };
@@ -101,12 +100,13 @@ impl BgpServer {
                 send_rpki_community: peer_cfg.send_rpki_community,
             };
 
-            propagate_routes_to_peer(&ctx, &delta, loc_rib, &mut entry.adj_rib_out);
+            let (loc_rib, adj_rib_out) = self.rib.export_tables(*peer_addr);
+            propagate_routes_to_peer(&ctx, &delta, loc_rib, adj_rib_out);
         }
     }
 
     pub(super) fn resend_routes_to_peer(&mut self, peer_ip: IpAddr, afi: Afi, safi: Safi) {
-        let Some(peer_info) = self.peers.get_mut(&peer_ip) else {
+        let Some(peer_info) = self.peers.get(&peer_ip) else {
             warn!(%peer_ip, "resend routes for unknown peer");
             return;
         };
@@ -115,8 +115,6 @@ impl BgpServer {
             warn!(?afi, ?safi, "unsupported AFI/SAFI");
             return;
         }
-        // Extract values from conn before dropping the immutable borrow on peer_info,
-        // since propagate_routes_to_peer needs &mut peer_info.adj_rib_out.
         let (
             peer_asn,
             peer_tx,
@@ -179,7 +177,7 @@ impl BgpServer {
         };
 
         let all_keys: Vec<RouteKey> = self
-            .ribs
+            .rib
             .loc_rib()
             .get_routes(Some(AfiSafi::new(afi, safi)))
             .iter()
@@ -189,12 +187,8 @@ impl BgpServer {
             best_changed: all_keys.clone(),
             changed: all_keys,
         };
-        propagate_routes_to_peer(
-            &ctx,
-            &delta,
-            self.ribs.loc_rib(),
-            &mut peer_info.adj_rib_out,
-        );
+        let (loc_rib, adj_rib_out) = self.rib.export_tables(peer_ip);
+        propagate_routes_to_peer(&ctx, &delta, loc_rib, adj_rib_out);
 
         info!(%peer_ip, ?afi, "resent routes to peer");
     }

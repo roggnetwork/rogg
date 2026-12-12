@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::rib::types::RouteSource;
 use crate::bgp::rpki::vrp::RpkiValidation;
+use crate::bgp::table::types::RouteSource;
 use crate::bgp::wire::bgpls_attr::LsAttr;
 use crate::bgp::wire::community::LLGR_STALE;
 use crate::bgp::wire::merge_as_paths;

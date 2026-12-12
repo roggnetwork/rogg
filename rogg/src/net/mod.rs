@@ -24,6 +24,7 @@ use std::os::unix::io::AsRawFd;
 mod bsd;
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod prefix;
 mod utils;
 
 #[cfg(target_os = "freebsd")]

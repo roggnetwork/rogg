@@ -30,11 +30,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::rib::{PathAttrs, RouteKey};
+use rogg::bgp::table::{PathAttrs, RouteKey};
 use rogg::bgp::wire::msg::AfiSafiMask;
 use rogg::bgp::wire::msg::{BgpMessage, MessageFormat};
 use rogg::bgp::wire::msg_update_types::{AsPathSegmentType, NextHopAddr, PathAttrValue};
-use rogg::bgp::{BgpState, Rib, Server};
+use rogg::bgp::{BgpState, Server, Table};
 use rogg::conf::bgp::BgpConfig;
 use rogg::net::{IpNetwork, Ipv4Net};
 use rogg_fuzz::{check, full, hex};
@@ -342,14 +342,14 @@ async fn run(harness: &Harness, data: &[u8]) {
     })
     .await;
     wait_for("the fuzzed peer's routes are gone", async || {
-        let routes = server.routes(Rib::Loc, None).await.unwrap_or_default();
+        let routes = server.routes(Table::Loc, None).await.unwrap_or_default();
         !routes
             .iter()
             .any(|route| route.paths.iter().any(|path| path.is_from_peer(FUZZED)))
     })
     .await;
     let leaked: Vec<_> = server
-        .routes(Rib::Loc, None)
+        .routes(Table::Loc, None)
         .await
         .unwrap_or_default()
         .into_iter()

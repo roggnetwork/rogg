@@ -33,7 +33,7 @@ use super::msg_update_types::{
 use super::multiprotocol::{Afi, AfiSafi, Safi};
 use super::utils::{parse_nlri_list, ParserError};
 use crate::bgp::log::warn;
-use crate::bgp::rib::Path;
+use crate::bgp::table::Path;
 use crate::net::IpNetwork;
 use std::collections::HashSet;
 use std::mem;
@@ -1094,8 +1094,8 @@ fn collect_mp_nlri(path_attributes: &[PathAttribute]) -> Vec<Nlri> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bgp::rib::{PathAttrs, RouteSource};
     use crate::bgp::rpki::vrp::RpkiValidation;
+    use crate::bgp::table::{PathAttrs, RouteSource};
     use crate::bgp::wire::bgpls_attr::{build_ls_attr, LsAttrTlv, NodeAttrTlv};
     use crate::bgp::wire::bgpls_nlri::{
         build_ls_nlri, LsDescriptors, LsNlriType, LsProtocolId, NodeDescriptor,

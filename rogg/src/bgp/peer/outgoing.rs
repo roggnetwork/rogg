@@ -18,11 +18,11 @@ use crate::bgp::log::{error, info, warn};
 use crate::bgp::peer::PeerCapabilities;
 use crate::bgp::peer::PeerOp;
 use crate::bgp::policy::{AfiSafiPolicies, PolicyResult};
-use crate::bgp::rib::rib_loc::{LocRib, RouteDelta};
-use crate::bgp::rib::{
+use crate::bgp::rpki::vrp::RpkiValidation;
+use crate::bgp::table::rib_loc::{LocRib, RouteDelta};
+use crate::bgp::table::{
     split_withdrawals, AdjRibOut, Path, PathAttrs, RouteKey, RoutePath, RouteSource, Withdrawal,
 };
-use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::wire::bgpls_nlri::LsNlri;
 use crate::bgp::wire::community;
 use crate::bgp::wire::ext_community::{
@@ -916,11 +916,11 @@ pub fn propagate_routes_to_peer(
 
             for path in &withdrawn_paths {
                 if let Some(pid) = path.local_path_id {
-                    adj_rib_out.remove_path(route_key, pid);
+                    adj_rib_out.remove_path(route_key, Some(pid));
                 }
             }
             for RoutePath { key, path } in export_paths {
-                adj_rib_out.insert(key, path);
+                adj_rib_out.insert_path(key, path);
             }
         }
 
@@ -936,7 +936,7 @@ mod tests {
     use super::*;
     use crate::bgp::policy::statement::{Action, Condition};
     use crate::bgp::policy::Statement;
-    use crate::bgp::rib::{PathAttrs, Ribs, RouteKey, RoutePath, RouteSource};
+    use crate::bgp::table::{PathAttrs, Rib, RouteKey, RoutePath, RouteSource};
     use crate::bgp::wire::msg_update::{attr_flags, Origin, PathAttrFlag, PathAttrValue};
     use crate::bgp::wire::multiprotocol::Safi;
     use crate::net::{IpNetwork, Ipv4Net};
@@ -2703,15 +2703,15 @@ mod tests {
             nh2,
         );
 
-        let mut ribs = Ribs::default();
+        let mut rib = Rib::default();
         for (peer_ip, path) in [(test_ip(2), path1), (test_ip(3), path2)] {
             let mut routes = vec![PendingRoute::Announce(RoutePath::new(
                 RouteKey::Prefix(prefix),
                 path,
             ))];
-            ribs.apply_update(peer_ip, &mut routes, &HashMap::new(), |_| {}, |_, _| true);
+            rib.apply_update(peer_ip, &mut routes, &HashMap::new(), |_| {}, |_, _| true);
         }
-        let loc_rib = ribs.loc_rib();
+        let loc_rib = rib.loc_rib();
         assert_eq!(loc_rib.get_all_paths(&RouteKey::Prefix(prefix)).len(), 2);
 
         let policies = vec![Arc::new(

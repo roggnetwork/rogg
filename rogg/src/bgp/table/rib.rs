@@ -13,34 +13,37 @@
 // limitations under the License.
 
 use crate::bgp::peer::PendingRoute;
-use crate::bgp::rib::rib_in::AdjRibIn;
-use crate::bgp::rib::rib_loc::{LocRib, LocRibConfig, LocRibError, RouteDelta};
-use crate::bgp::rib::{Path, PathAttrs, RouteKey, RoutePath};
+use crate::bgp::table::rib_in::AdjRibIn;
+use crate::bgp::table::rib_loc::{LocRib, LocRibConfig, LocRibError, RouteDelta};
+use crate::bgp::table::rib_out::AdjRibOut;
+use crate::bgp::table::{Path, PathAttrs, RouteKey, RoutePath};
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-/// Each peer's Adj-RIB-In and the Loc-RIB. A peer's routes change only
-/// here: each change goes to its Adj-RIB-In first, then to the same paths
-/// in the Loc-RIB, so every peer path in the Loc-RIB has an Adj-RIB-In
-/// entry.
-pub struct Ribs {
+/// BGP's RIB: each peer's Adj-RIB-In and Adj-RIB-Out, and the
+/// Loc-RIB. A peer's routes change only here: each change goes to its
+/// Adj-RIB-In first, then to the same paths in the Loc-RIB, so every peer
+/// path in the Loc-RIB has an Adj-RIB-In entry.
+pub struct Rib {
     adj_rib_in: HashMap<IpAddr, AdjRibIn>,
     loc_rib: LocRib,
+    adj_rib_out: HashMap<IpAddr, AdjRibOut>,
 }
 
-impl Default for Ribs {
+impl Default for Rib {
     fn default() -> Self {
         Self::new(LocRibConfig::default())
     }
 }
 
-impl Ribs {
+impl Rib {
     pub fn new(config: LocRibConfig) -> Self {
         Self {
             adj_rib_in: HashMap::new(),
             loc_rib: LocRib::new(config),
+            adj_rib_out: HashMap::new(),
         }
     }
 
@@ -51,6 +54,22 @@ impl Ribs {
     /// The peer's Adj-RIB-In. None if we hold no routes from it.
     pub fn adj_rib_in(&self, peer_ip: IpAddr) -> Option<&AdjRibIn> {
         self.adj_rib_in.get(&peer_ip)
+    }
+
+    /// The peer's Adj-RIB-Out. None if we sent it nothing.
+    pub fn adj_rib_out(&self, peer_ip: IpAddr) -> Option<&AdjRibOut> {
+        self.adj_rib_out.get(&peer_ip)
+    }
+
+    /// The Loc-RIB to export from and the peer's Adj-RIB-Out to record
+    /// what was sent.
+    pub fn export_tables(&mut self, peer_ip: IpAddr) -> (&LocRib, &mut AdjRibOut) {
+        (&self.loc_rib, self.adj_rib_out.entry(peer_ip).or_default())
+    }
+
+    /// Forget what was sent to the peer, e.g. when its session ends.
+    pub fn clear_adj_rib_out(&mut self, peer_ip: IpAddr) {
+        self.adj_rib_out.remove(&peer_ip);
     }
 
     /// Add a locally originated route.
@@ -84,7 +103,7 @@ impl Ribs {
         let mut over_limit = HashSet::new();
         routes.retain(|route| match route {
             PendingRoute::Withdraw((key, path_id)) => {
-                adj_rib_in.remove_route(key, *path_id);
+                adj_rib_in.remove_path(key, *path_id);
                 true
             }
             PendingRoute::Announce(route_path) => {
@@ -96,7 +115,7 @@ impl Ribs {
                     over_limit.insert(family);
                     return false;
                 }
-                adj_rib_in.add_route(route_path.key.clone(), Arc::clone(&route_path.path));
+                adj_rib_in.insert_path(route_path.key.clone(), Arc::clone(&route_path.path));
                 true
             }
         });
@@ -117,7 +136,7 @@ impl Ribs {
         };
         let routes: Vec<PendingRoute> = keys
             .iter()
-            .filter_map(|key| adj_rib_in.get_route(key))
+            .filter_map(|key| adj_rib_in.get(key))
             .flat_map(|route| {
                 route.paths.iter().map(|path| {
                     PendingRoute::Announce(RoutePath {
@@ -147,7 +166,7 @@ impl Ribs {
         if let Some(adj_rib_in) = self.adj_rib_in.get_mut(&peer_ip) {
             for (afi_safi, _) in adj_rib_in.family_counts() {
                 if !keep.contains(&afi_safi) {
-                    adj_rib_in.clear_afi_safi(afi_safi);
+                    adj_rib_in.clear_family(afi_safi);
                 }
             }
         }
@@ -229,16 +248,16 @@ mod tests {
         })
     }
 
-    fn update(ribs: &mut Ribs, mut routes: Vec<PendingRoute>, accept: bool) -> HashSet<AfiSafi> {
+    fn update(rib: &mut Rib, mut routes: Vec<PendingRoute>, accept: bool) -> HashSet<AfiSafi> {
         let limits = HashMap::from([(v4(), 2)]);
         let (_, over_limit) =
-            ribs.apply_update(test_peer_ip(), &mut routes, &limits, |_| {}, |_, _| accept);
+            rib.apply_update(test_peer_ip(), &mut routes, &limits, |_| {}, |_, _| accept);
         over_limit
     }
 
     /// The peer's (key, remote path ID) pairs in the Loc-RIB.
-    fn loc_paths(ribs: &Ribs) -> PathIds {
-        let mut paths: PathIds = ribs
+    fn loc_paths(rib: &Rib) -> PathIds {
+        let mut paths: PathIds = rib
             .loc_rib()
             .get_routes(None)
             .into_iter()
@@ -255,93 +274,93 @@ mod tests {
     }
 
     #[test]
-    fn test_ribs() {
+    fn test_rib() {
         // Start: 10.0.1.0/24 with path IDs 1 and 2, 10.0.2.0/24 without.
         // (name, op, peer paths in the Loc-RIB after)
-        type Op = fn(&mut Ribs);
+        type Op = fn(&mut Rib);
         let cases: Vec<(&str, Op, PathIds)> = vec![
             (
                 "withdraw",
-                |ribs| {
-                    update(ribs, vec![PendingRoute::Withdraw((key(1), Some(2)))], true);
+                |rib| {
+                    update(rib, vec![PendingRoute::Withdraw((key(1), Some(2)))], true);
                 },
                 vec![(key(1), Some(1)), (key(2), None)],
             ),
             (
                 "import rejects",
-                |ribs| {
-                    update(ribs, vec![announce(2, None)], false);
+                |rib| {
+                    update(rib, vec![announce(2, None)], false);
                 },
                 vec![(key(1), Some(1)), (key(1), Some(2))],
             ),
             (
                 "over the limit",
-                |ribs| {
-                    let over_limit = update(ribs, vec![announce(3, None)], true);
+                |rib| {
+                    let over_limit = update(rib, vec![announce(3, None)], true);
                     assert_eq!(over_limit, HashSet::from([v4()]));
                 },
                 vec![(key(1), Some(1)), (key(1), Some(2)), (key(2), None)],
             ),
             (
                 "reimport rejects",
-                |ribs| {
-                    ribs.reimport(test_peer_ip(), &[key(1), key(3)], |_, _| false);
+                |rib| {
+                    rib.reimport(test_peer_ip(), &[key(1), key(3)], |_, _| false);
                 },
                 vec![(key(2), None)],
             ),
             (
                 "sweep without mark",
-                |ribs| {
-                    ribs.sweep_stale(test_peer_ip(), &[v4()]);
+                |rib| {
+                    rib.sweep_stale(test_peer_ip(), &[v4()]);
                 },
                 vec![(key(1), Some(1)), (key(1), Some(2)), (key(2), None)],
             ),
             (
                 "mark, resend one, sweep",
-                |ribs| {
-                    ribs.mark_stale(test_peer_ip(), v4());
-                    update(ribs, vec![announce(1, Some(1))], true);
-                    ribs.sweep_stale(test_peer_ip(), &[v4()]);
+                |rib| {
+                    rib.mark_stale(test_peer_ip(), v4());
+                    update(rib, vec![announce(1, Some(1))], true);
+                    rib.sweep_stale(test_peer_ip(), &[v4()]);
                 },
                 vec![(key(1), Some(1))],
             ),
             (
                 "remove family",
-                |ribs| {
-                    ribs.remove_family(test_peer_ip(), v4());
+                |rib| {
+                    rib.remove_family(test_peer_ip(), v4());
                 },
                 vec![],
             ),
             (
                 "retain other families",
-                |ribs| {
+                |rib| {
                     let v6 = AfiSafi::new(Afi::Ipv6, Safi::Unicast);
-                    ribs.retain_families(test_peer_ip(), &[v6]);
+                    rib.retain_families(test_peer_ip(), &[v6]);
                 },
                 vec![],
             ),
             (
                 "remove peer",
-                |ribs| {
-                    ribs.remove_peer(test_peer_ip());
+                |rib| {
+                    rib.remove_peer(test_peer_ip());
                 },
                 vec![],
             ),
         ];
         for (name, op, want) in cases {
-            let mut ribs = Ribs::default();
+            let mut rib = Rib::default();
             let routes = vec![
                 announce(1, Some(1)),
                 announce(1, Some(2)),
                 announce(2, None),
             ];
-            update(&mut ribs, routes, true);
-            op(&mut ribs);
-            assert_eq!(loc_paths(&ribs), want, "{name}");
+            update(&mut rib, routes, true);
+            op(&mut rib);
+            assert_eq!(loc_paths(&rib), want, "{name}");
             for (key, remote_path_id) in &want {
-                let in_adj_rib_in = ribs
+                let in_adj_rib_in = rib
                     .adj_rib_in(test_peer_ip())
-                    .and_then(|adj_rib_in| adj_rib_in.get_route(key))
+                    .and_then(|adj_rib_in| adj_rib_in.get(key))
                     .is_some_and(|route| {
                         route
                             .paths

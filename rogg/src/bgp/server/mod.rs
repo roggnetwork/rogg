@@ -28,10 +28,10 @@ use crate::bgp::log::{error, info, warn};
 use crate::bgp::peer::BgpState;
 use crate::bgp::peer::{LocalConfig, Peer, PeerCapabilities, PeerOp, PeerStatistics};
 use crate::bgp::policy::{AfiSafiPolicies, Policy, PolicyContext};
-use crate::bgp::rib::rib_loc::LocRibConfig;
-use crate::bgp::rib::{AdjRibOut, PathAttrs, Ribs, RouteKey, RouteSource};
 use crate::bgp::rpki::manager::{RpkiOp, RtrCacheConfig, RtrManager, RtrTransport, SshTransport};
 use crate::bgp::rpki::vrp::VrpTable;
+use crate::bgp::table::rib_loc::LocRibConfig;
+use crate::bgp::table::{PathAttrs, Rib, RouteKey, RouteSource};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg::{Message, MessageFormat, PRE_OPEN_FORMAT};
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
@@ -155,7 +155,7 @@ pub enum ResetType {
 
 /// Which RIB to read routes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rib {
+pub enum Table {
     Loc,
     AdjIn(IpAddr),
     AdjOut(IpAddr),
@@ -370,8 +370,6 @@ pub struct PeerInfo {
     pub peer_tx: mpsc::UnboundedSender<PeerOp>,
     /// Session state reported by the peer task.
     pub conn: ConnectionState,
-    /// Per-peer adj-rib-out: tracks routes actually exported to this peer.
-    pub adj_rib_out: AdjRibOut,
     /// AFI/SAFIs disabled due to non-negotiated UPDATE (RFC 4760 Section 7)
     pub disabled_afi_safi: HashSet<AfiSafi>,
     /// RFC 9494: Running LLGR stale timers per AFI/SAFI
@@ -456,7 +454,6 @@ impl PeerInfo {
             export_policies: HashMap::new(),
             peer_tx,
             conn: ConnectionState::default(),
-            adj_rib_out: AdjRibOut::new(),
             disabled_afi_safi: HashSet::new(),
             llgr_timers: ServerOpTimers::new(),
             rr_stale_timers: ServerOpTimers::new(),
@@ -530,8 +527,8 @@ pub(crate) fn bmp_route_format(peer_info: Option<&PeerInfo>) -> MessageFormat {
 
 pub struct BgpServer {
     pub(crate) peers: HashMap<IpAddr, PeerInfo>,
-    /// Every peer's Adj-RIB-In and the Loc-RIB.
-    pub(crate) ribs: Ribs,
+    /// BGP's RIB: every Adj-RIB-In, the Loc-RIB and every Adj-RIB-Out.
+    pub(crate) rib: Rib,
     pub config: BgpConfig,
     pub(crate) policy_ctx: PolicyContext,
     local_bgp_id: u32,
@@ -597,7 +594,7 @@ impl BgpServer {
 
         Ok(BgpServer {
             peers: HashMap::new(),
-            ribs: Ribs::new(LocRibConfig {
+            rib: Rib::new(LocRibConfig {
                 max_ls_entries: config.bgp_ls.max_ls_entries,
             }),
             config,
@@ -936,7 +933,7 @@ impl BgpServer {
         info!(%addr, "BMP task spawned");
         let established = self.get_established_peers();
         if let Some(info_ref) = self.bmp_tasks.get(&addr) {
-            ops_mgmt::send_initial_bmp_state(&info_ref.task_tx, established, &self.ribs);
+            ops_mgmt::send_initial_bmp_state(&info_ref.task_tx, established, &self.rib);
         }
     }
 
@@ -1077,7 +1074,7 @@ impl BgpServer {
                 }
             };
             match self
-                .ribs
+                .rib
                 .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
             {
                 Ok(_) => info!(prefix = %entry.prefix, nexthop = %entry.nexthop,
@@ -1120,7 +1117,7 @@ impl BgpServer {
                     continue;
                 }
             };
-            let delta = self.ribs.remove_local_route(&RouteKey::Prefix(prefix));
+            let delta = self.rib.remove_local_route(&RouteKey::Prefix(prefix));
             self.propagate_routes(delta).await;
             info!(prefix = %entry.prefix, "withdrew configured originate");
         }
@@ -1142,7 +1139,7 @@ impl BgpServer {
                 }
             };
             match self
-                .ribs
+                .rib
                 .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
             {
                 Ok(delta) => {
@@ -1273,7 +1270,8 @@ impl BgpServer {
         };
         peer_info.llgr_timers.cancel_all();
         peer_info.rr_stale_timers.cancel_all();
-        let delta = self.ribs.remove_peer(peer_ip);
+        self.rib.clear_adj_rib_out(peer_ip);
+        let delta = self.rib.remove_peer(peer_ip);
         self.propagate_routes(delta).await;
 
         info!(%peer_ip, "peer removed");
