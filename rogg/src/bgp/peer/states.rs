@@ -277,11 +277,7 @@ impl Peer {
             BgpState::Connect | BgpState::Active | BgpState::OpenSent
                 if self.conn_dialed && self.conn_pending.is_none() =>
             {
-                // RFC 4271 6.8: hold as the collision candidate; the peer's
-                // first OPEN resolves it.
-                debug!(peer_ip = %self.addr, "collision: holding accepted connection");
-                self.collision_event(metrics::COLLISION_DETECTED_COUNT);
-                self.conn_pending = Some(TcpConnection::new(tcp_tx, tcp_rx));
+                self.hold_collision_candidate(tcp_tx, tcp_rx);
                 false
             }
             BgpState::Connect | BgpState::Active | BgpState::OpenSent | BgpState::OpenConfirm => {
@@ -327,6 +323,29 @@ impl Peer {
             &[&["Peer"]],
             &[],
         );
+    }
+
+    /// Hold an accepted connection as the collision candidate. The peer's
+    /// first OPEN resolves it (RFC 4271 Section 6.8).
+    pub(super) fn hold_collision_candidate(
+        &mut self,
+        tcp_tx: OwnedWriteHalf,
+        tcp_rx: OwnedReadHalf,
+    ) {
+        debug!(peer_ip = %self.addr, "collision: holding accepted connection");
+        self.collision_event(metrics::COLLISION_DETECTED_COUNT);
+        self.conn_pending = Some(TcpConnection::new(tcp_tx, tcp_rx));
+    }
+
+    /// Continue on the held accepted connection, or process `event` if none
+    /// is held.
+    pub(super) async fn dial_ended(&mut self, event: FsmEvent) {
+        if self.replace_conn_with_pending() {
+            info!(peer_ip = %self.addr, "dial did not complete, using accepted connection");
+            self.connection_ready().await;
+        } else {
+            self.try_process_event(&event).await;
+        }
     }
 
     /// The dialed connection won the collision: drop the candidate silently.
