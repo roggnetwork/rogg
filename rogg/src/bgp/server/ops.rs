@@ -776,8 +776,9 @@ impl BgpServer {
         self.propagate_routes(delta).await;
     }
 
-    /// Process a peer UPDATE on the server: validate AFI/SAFIs, store in
-    /// adj-rib-in, enforce max-prefix, then apply the routes.
+    /// Process a peer UPDATE on the server: validate AFI/SAFIs, treat-as-withdraw
+    /// routes that fail a check, store in adj-rib-in, enforce max-prefix, then
+    /// apply the routes.
     async fn handle_peer_update(&mut self, peer_ip: IpAddr, mut routes: Vec<PendingRoute>) {
         let Some(peer) = self.peers.get_mut(&peer_ip) else {
             return;
@@ -818,9 +819,17 @@ impl BgpServer {
         let local_bgp_id = self.config.router_id;
         let cluster_id = self.config.cluster_id();
 
+        // Treat-as-withdraw routes that fail a check, so they neither stay in
+        // adj-rib-in nor count toward max-prefix
+        withdraw_invalid_routes(&mut routes, |path| {
+            (is_ebgp && peer_cfg.enforce_first_as && !check_first_as(path, peer_asn, peer_ip))
+                || is_next_hop_local(path, local_address)
+                || has_as_path_loop(path, local_asn)
+                || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
+        });
+
         // Store routes in adj-rib-in in arrival order (RFC 4271 3.2:
-        // "unprocessed"), treat-as-withdraw the ones that fail a check, then
-        // apply import policy.
+        // "unprocessed"), scrub eBGP attributes, then apply import policy.
         let import_policies = peer.import_policies.clone();
         let vrp_table = &self.vrp_table;
         let (delta, over_limit) = self.rib.apply_update(
@@ -828,14 +837,6 @@ impl BgpServer {
             &mut routes,
             &limits,
             |routes| {
-                withdraw_invalid_routes(routes, |path| {
-                    (is_ebgp
-                        && peer_cfg.enforce_first_as
-                        && !check_first_as(path, peer_asn, peer_ip))
-                        || is_next_hop_local(path, local_address)
-                        || has_as_path_loop(path, local_asn)
-                        || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
-                });
                 // eBGP attribute scrubbing
                 if is_ebgp {
                     scrub_ebgp_pending_routes(routes);
