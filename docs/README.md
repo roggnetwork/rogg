@@ -7,7 +7,8 @@ https://docs.roggnetwork.com from the latest release.
   [policy](content/policy.md), [ggsh](content/cli-reference.md),
   [metrics](content/metrics.md), [Rust library](content/library.md).
 - Developing rogg: [contributing](content/contributing.md),
-  [testing](content/testing.md), [BGP architecture](content/architecture.md).
+  [testing](content/testing.md), [BGP architecture](content/architecture.md),
+  [RIB](content/rib.md).
 
 The site is built with [Hugo](https://gohugo.io):
 

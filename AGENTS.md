@@ -62,6 +62,8 @@ no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 
 - [docs/content/architecture.md](docs/content/architecture.md) - BGP internals: server and
   peer tasks, FSM, collisions, RIB and ADD-PATH, BMP, telemetry.
+- [docs/content/rib.md](docs/content/rib.md) - RIB manager design:
+  interfaces, RIB and kernel FIB (not built yet).
 - [docs/content/testing.md](docs/content/testing.md) - how to write tests, test helpers,
   `FakePeer`.
 - [docs/content/contributing.md](docs/content/contributing.md) - dev setup, building and

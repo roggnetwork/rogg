@@ -304,9 +304,9 @@ bgp.announce(route).await?;
 bgp.shutdown().await;
 
 // Protocols that share a RIB, wired by the program.
-let rib = rogg::rib::Rib::start(rib_config).await?;
-let bgp = rogg::bgp::Server::start(bgp_config).with_rib(rib.client()).await?;
-let ospf = rogg::ospf::Ospf::start(ospf_config).with_rib(rib.client()).await?;
+let rib = rogg::rib::Rib::start(rib_config, fib).await?;
+let bgp = rogg::bgp::Server::start(bgp_config).await?;
+rib.add_source(Source::Bgp, bgp.watch_best_routes().await?);
 ```
 
 Use cases this has to serve, most need only one part:
@@ -356,8 +356,9 @@ servers in-process the same way. The engine embeds. What's missing is an API:
    bgp::Server ospf::Server rib::Rib  <---  same handles
           |        |        |
       BGP task OSPF task  RIB task
-          \________|________/
-          RibClient (optional)
+          |        |        ^
+          +--------+--------+
+        best route streams (optional)
 ```
 
 - **Every protocol has the same shape.** A module of the `rogg` crate per
@@ -377,15 +378,16 @@ servers in-process the same way. The engine embeds. What's missing is an API:
 - **Each part stands alone.** BGP runs without a RIB and keeps its own
   Loc-RIB as it does today. Nothing requires another part to be running.
 - **The RIB is a part you can attach.** Protocols never talk to each other
-  directly. With a RIB attached, a protocol pushes its best routes through a
-  `RibClient`. The RIB picks across protocols (admin distance), publishes
-  changes and programs the FIB if asked. Redistribution (OSPF -> BGP and
-  back) is a RIB subscription plus policy. The program can inject routes with
-  its own source and watch the RIB too.
-- **Same boundary in one process or many.** `RibClient` is a trait with two
-  implementations: in-process channels (library) and gRPC (`rogg-bgpd` talks to
-  `rogg-ribd`). Protocol code doesn't know which one it has. BFD works the same
-  way: protocols register sessions through a client and get up/down events.
+  or to the RIB. Each protocol publishes its best routes as a stream, and
+  the RIB consumes them. The RIB picks across protocols (admin distance),
+  publishes its own changes and programs the FIB if asked. Redistribution
+  (OSPF -> BGP and back) is a RIB subscription plus policy. The program can
+  inject routes with its own source and watch the RIB too. See
+  [RIB](rib.md).
+- **Same boundary in one process or many.** A stream is a Rust stream in
+  one process and a gRPC stream between daemons (`rogg-ribd` watches
+  `rogg-bgpd`). BFD works the same way: protocols register sessions and get
+  up/down events.
 - **Config.** Each part starts from its typed config (`BgpConfig`, ...)
   built in code. The config path is optional. Without one,
   commit/save/rollback return an error.
@@ -470,7 +472,6 @@ needs it, not before.
    at the module root. A cargo feature per part (`bgp`, default).
    `PathAttrs::local(next_hop)` to announce a route.
    `rogg/examples/add_peer.rs`, README section. Done.
-7. RIB part with `RibClient` (in-process first). BGP pushes Loc-RIB best
-   paths to it when attached. With the RIB manager: with BGP alone there is
-   nothing to pick between, and rogg has no FIB code yet.
+7. RIB part that consumes BGP's best route stream (in-process first).
+   Design in [RIB](rib.md).
 8. Rust policy hooks. When someone needs them. Open questions above.
