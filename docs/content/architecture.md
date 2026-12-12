@@ -207,7 +207,8 @@ peer task owns both and picks one:
   as a candidate.
 - When the peer's first OPEN arrives, the side with the higher BGP ID wins
   (higher ASN on a tie, RFC 6286). The losing connection gets a CEASE.
-- If the dialed connection dies first, the held one takes over.
+- If the dial fails, or the dialed connection dies first, the held one takes
+  over.
 - An incoming connection while Established replaces the old session if
   graceful restart was negotiated, so the routes are kept. Otherwise it is
   rejected.
