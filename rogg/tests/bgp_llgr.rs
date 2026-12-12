@@ -88,7 +88,7 @@ async fn announce_default_route(server: &TestServer, fake: &mut FakePeer, next_h
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake.as_path(),
             &attr_next_hop(next_hop),
             &attr_local_pref(100),
         ],
@@ -233,7 +233,7 @@ async fn test_llgr_stale_community() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake.as_path(),
             &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
             &attr_local_pref(100),
         ],
@@ -247,7 +247,7 @@ async fn test_llgr_stale_community() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake.as_path(),
             &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
             &attr_local_pref(100),
             &attr_communities(&[NO_LLGR]),
@@ -443,7 +443,7 @@ async fn test_llgr_peer_recovery() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake2.as_path(),
             &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
             &attr_local_pref(100),
         ],
@@ -652,7 +652,7 @@ async fn test_llgr_stale_received_from_peer() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake.as_path(),
             &attr_next_hop(Ipv4Addr::new(127, 0, 0, 4)),
             &attr_local_pref(100),
             &attr_communities(&[LLGR_STALE]),
