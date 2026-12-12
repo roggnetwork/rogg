@@ -152,15 +152,6 @@ impl Rib {
         self.loc_rib.apply_peer_update(peer_ip, &routes, import)
     }
 
-    /// Remove every path of the family from the peer.
-    pub fn remove_family(&mut self, peer_ip: IpAddr, afi_safi: AfiSafi) -> RouteDelta {
-        let Some(adj_rib_in) = self.adj_rib_in.get_mut(&peer_ip) else {
-            return RouteDelta::new();
-        };
-        let removed = adj_rib_in.drain_afi_safi(afi_safi);
-        self.loc_rib.remove_peer_paths(peer_ip, &removed)
-    }
-
     /// Keep the peer's paths of the `keep` families. Remove the rest.
     pub fn retain_families(&mut self, peer_ip: IpAddr, keep: &[AfiSafi]) -> RouteDelta {
         if let Some(adj_rib_in) = self.adj_rib_in.get_mut(&peer_ip) {
@@ -323,13 +314,6 @@ mod tests {
                     rib.sweep_stale(test_peer_ip(), &[v4()]);
                 },
                 vec![(key(1), Some(1))],
-            ),
-            (
-                "remove family",
-                |rib| {
-                    rib.remove_family(test_peer_ip(), v4());
-                },
-                vec![],
             ),
             (
                 "retain other families",
