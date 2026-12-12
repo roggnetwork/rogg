@@ -112,17 +112,6 @@ impl AdjRibIn {
         }
         visited
     }
-
-    /// Remove every path of the family. Returns the removed paths.
-    pub(super) fn drain_afi_safi(&mut self, afi_safi: AfiSafi) -> Vec<PeerPaths> {
-        self.drain_family(afi_safi)
-            .into_iter()
-            .map(|route| {
-                let remote_path_ids = route.paths.iter().map(|p| p.remote_path_id).collect();
-                (route.key, remote_path_ids)
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]

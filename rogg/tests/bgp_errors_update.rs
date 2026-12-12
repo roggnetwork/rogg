@@ -605,55 +605,144 @@ async fn test_update_malformed_as_path() {
     }
 }
 
-/// RFC 7606 Section 7.2: eBGP first-AS mismatch -> treat-as-withdraw (session stays up)
+/// RFC 4271 Section 6.3, RFC 7606 Section 7.2: eBGP first-AS mismatch ->
+/// treat-as-withdraw (session stays up). AS_TRANS is never the peer's AS, and
+/// an empty AS_PATH has no first AS.
 #[tokio::test]
 async fn test_update_as_path_first_as_mismatch() {
-    let (server, mut peer) = setup_server_and_fake_peer().await;
-
-    // Peer is AS 65002, but AS_PATH starts with 65027
-    let bad_as_path = build_attr_bytes(
-        attr_flags::TRANSITIVE,
-        attr_type_code::AS_PATH,
+    // OLD peer (2-byte), AS_PATH [65002, 23456] + AS4_PATH [4200000001]
+    let as4_path = build_attr_bytes(
+        attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
+        attr_type_code::AS4_PATH,
         6,
-        &[0x02, 0x02, 0xfe, 0x03, 0xfe, 0x04], // AS_SEQUENCE [65027, 65028]
+        &[0x02, 0x01, 0xfa, 0x56, 0xea, 0x01],
     );
+    // (name, 4-byte peer, AS_PATH, extra attrs, installed)
+    let test_cases = vec![
+        (
+            "old_mismatch",
+            false,
+            attr_as_path_2byte(vec![65027, 65028]),
+            vec![],
+            false,
+        ),
+        (
+            "old_as_trans_first",
+            false,
+            attr_as_path_2byte(vec![23456, 65027]),
+            vec![],
+            false,
+        ),
+        (
+            "old_as4_path_merged",
+            false,
+            attr_as_path_2byte(vec![65002, 23456]),
+            vec![as4_path],
+            true,
+        ),
+        (
+            "new_mismatch",
+            true,
+            attr_as_path_4byte(vec![65027]),
+            vec![],
+            false,
+        ),
+        (
+            "new_as_trans_first",
+            true,
+            attr_as_path_4byte(vec![23456, 65027]),
+            vec![],
+            false,
+        ),
+        (
+            "new_as_trans_only",
+            true,
+            attr_as_path_4byte(vec![23456]),
+            vec![],
+            false,
+        ),
+        (
+            "new_as_trans_then_peer",
+            true,
+            attr_as_path_4byte(vec![23456, 65002, 65027]),
+            vec![],
+            false,
+        ),
+        ("old_empty", false, attr_as_path_empty(), vec![], false),
+        ("new_empty", true, attr_as_path_empty(), vec![], false),
+        (
+            "new_match",
+            true,
+            attr_as_path_4byte(vec![65002, 65027]),
+            vec![],
+            true,
+        ),
+    ];
 
-    let nlri = &[24, 10, 11, 12];
-    let msg = build_raw_update(
-        &[],
-        &[
-            &attr_origin_igp(),
-            &bad_as_path,
-            &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
-        ],
-        nlri,
-        None,
-    );
+    for (name, four_byte, as_path, extra_attrs, installed) in test_cases {
+        let server = setup_server_with_passive_peer().await;
+        let capabilities = four_byte.then(|| vec![build_capability_4byte_asn(65002)]);
+        let mut peer = FakePeer::connect_and_handshake(
+            None,
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            capabilities,
+        )
+        .await;
 
-    peer.send_raw(&msg).await;
+        let origin = attr_origin_igp();
+        let next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
+        let mut attrs: Vec<&[u8]> = vec![&origin, &as_path, &next_hop];
+        attrs.extend(extra_attrs.iter().map(|attr| attr.as_slice()));
+        peer.send_raw(&build_raw_update(&[], &attrs, &[24, 10, 11, 12], None))
+            .await;
 
-    // RFC 7606 Section 7.2: treat-as-withdraw, session stays up
-    poll_peer_stats(
-        &server,
-        &peer.address,
-        ExpectedStats {
-            update_received: Some(1),
-            ..Default::default()
-        },
-    )
-    .await;
+        // A valid route after it, so the first UPDATE has been processed once
+        // this one shows up.
+        let good_as_path = if four_byte {
+            attr_as_path_4byte(vec![65002])
+        } else {
+            attr_as_path_2byte(vec![65002])
+        };
+        let good = build_raw_update(
+            &[],
+            &[&origin, &good_as_path, &next_hop],
+            &[24, 10, 11, 13],
+            None,
+        );
+        peer.send_raw(&good).await;
 
-    assert!(
-        verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await,
-        "peer should stay established (treat-as-withdraw)"
-    );
+        poll_until(
+            || async {
+                server
+                    .client
+                    .list_routes(ListRoutesRequest::default())
+                    .await
+                    .is_ok_and(|routes| routes.iter().any(|r| route_has_prefix(r, "10.11.13.0/24")))
+            },
+            name,
+        )
+        .await;
 
-    let routes = server
-        .client
-        .list_routes(ListRoutesRequest::default())
-        .await
-        .expect("get routes");
-    assert!(routes.is_empty(), "route should be withdrawn");
+        assert!(
+            verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await,
+            "Test case: {} - peer should stay established (treat-as-withdraw)",
+            name
+        );
+
+        let routes = server
+            .client
+            .list_routes(ListRoutesRequest::default())
+            .await
+            .expect("get routes");
+        assert_eq!(
+            routes.iter().any(|r| route_has_prefix(r, "10.11.12.0/24")),
+            installed,
+            "Test case: {}",
+            name
+        );
+    }
 }
 
 /// RFC 7606: optional attribute errors -> attribute-discard (session stays up, route installed)
@@ -675,7 +764,7 @@ async fn test_update_optional_attribute_error() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &attr_as_path_2byte(vec![65002]),
             &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
             &invalid_attr,
         ],
@@ -729,7 +818,7 @@ async fn test_update_duplicate_attribute() {
         &[
             &attr_origin_igp(),
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &attr_as_path_2byte(vec![65002]),
             &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
         ],
         nlri,
@@ -857,7 +946,7 @@ async fn test_update_ebgp_local_pref_stripped() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &attr_as_path_2byte(vec![65002]),
             &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
             &attr_local_pref(200),
         ],
@@ -1143,7 +1232,7 @@ async fn test_malformed_attribute_actions() {
     }
 
     let valid_origin = attr_origin_igp();
-    let valid_as_path = attr_as_path_empty();
+    let valid_as_path = attr_as_path_2byte(vec![65002]);
     let valid_next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
     let valid_local_pref = attr_local_pref(200);
 
@@ -1299,7 +1388,7 @@ async fn test_malformed_attribute_actions() {
             capabilities: Some(vec![build_capability_4byte_asn(65002)]),
             attrs: vec![
                 valid_origin.clone(),
-                valid_as_path.clone(),
+                attr_as_path_4byte(vec![65002]),
                 valid_next_hop.clone(),
                 build_attr_bytes(
                     attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
@@ -1581,6 +1670,11 @@ async fn test_malformed_attribute_actions() {
     ];
 
     for case in test_cases {
+        let install_as_path = if case.capabilities.is_some() {
+            attr_as_path_4byte(vec![65002])
+        } else {
+            valid_as_path.clone()
+        };
         let server = setup_server_with_passive_peer().await;
         let mut peer = FakePeer::connect_and_handshake(
             None,
@@ -1597,7 +1691,7 @@ async fn test_malformed_attribute_actions() {
             &[],
             &[
                 &valid_origin,
-                &valid_as_path,
+                &install_as_path,
                 &valid_next_hop,
                 &valid_local_pref,
             ],
@@ -1717,7 +1811,7 @@ async fn test_malformed_withdrawn_routes_nlri() {
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &attr_as_path_2byte(vec![65002]),
             &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
         ],
         &[24, 10, 11, 12], // 10.11.12.0/24
@@ -1747,7 +1841,7 @@ async fn test_malformed_withdrawn_routes_nlri() {
     let malformed_withdrawn = vec![33, 10, 11, 12, 0, 0]; // prefix_len=33 is invalid
     let attrs: Vec<Vec<u8>> = vec![
         attr_origin_igp(),
-        attr_as_path_empty(),
+        attr_as_path_2byte(vec![65002]),
         attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
     ];
     let nlri = vec![24, 10, 11, 12]; // 10.11.12.0/24
@@ -2297,5 +2391,82 @@ async fn test_update_unnegotiated_afi_safi_discarded() {
         "2001:db8:1::/48".to_string(),
     ];
     assert_eq!(route_prefixes(&server).await, expected);
+    assert!(verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await);
+}
+
+/// RFC 4760 Section 7: IPv4 NLRI from a peer that negotiated only IPv6
+/// unicast is ignored, but the IPv6 routes in the same UPDATE are applied.
+#[tokio::test]
+async fn test_update_unnegotiated_nlri_mixed_with_mp() {
+    let server = start_test_server(bgp_config(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        90,
+    ))
+    .await;
+    let mut peer = FakePeer::new("127.0.0.2:0", 65002).await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                port: Some(peer.port() as u32),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    peer.accept_and_handshake(
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_multiprotocol_capability_ipv6_unicast()]),
+    )
+    .await;
+    poll_peer_established(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.address).await;
+
+    peer.send_raw(&announce(Afi::Ipv6, Safi::Unicast, "2001:db8:1::/48", None))
+        .await;
+    peer.send_raw(&announce(Afi::Ipv6, Safi::Unicast, "2001:db8:2::/48", None))
+        .await;
+    poll_until(
+        || async { route_prefixes(&server).await.len() == 2 },
+        "IPv6 routes not installed",
+    )
+    .await;
+
+    let origin = attr_origin_igp();
+    let as_path = attr_as_path_2byte(vec![65002]);
+    let next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
+    let unreach = mp_unreach(Afi::Ipv6, Safi::Unicast, &nlri("2001:db8:1::/48", None));
+    let reach = mp_reach(Afi::Ipv6, Safi::Unicast, &nlri("2001:db8:3::/48", None));
+    let test_cases = [
+        // IPv4 NLRI + IPv6 withdraw: 2001:db8:1::/48 is withdrawn
+        build_raw_update(
+            &[],
+            &[&origin, &as_path, &next_hop, &unreach],
+            &nlri("10.1.1.0/24", None),
+            None,
+        ),
+        // IPv4 NLRI + IPv6 announce: 2001:db8:3::/48 is installed
+        build_raw_update(
+            &[],
+            &[&origin, &as_path, &next_hop, &reach],
+            &nlri("10.1.2.0/24", None),
+            None,
+        ),
+    ];
+    for update in &test_cases {
+        peer.send_raw(update).await;
+    }
+
+    let expected = vec!["2001:db8:2::/48".to_string(), "2001:db8:3::/48".to_string()];
+    poll_until(
+        || async { route_prefixes(&server).await == expected },
+        "IPv6 routes in mixed UPDATEs not applied",
+    )
+    .await;
     assert!(verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await);
 }

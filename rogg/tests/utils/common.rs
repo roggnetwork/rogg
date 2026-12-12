@@ -2058,6 +2058,16 @@ pub struct FakePeer {
 }
 
 impl FakePeer {
+    /// AS_PATH attribute holding only this peer's ASN, encoded for the
+    /// negotiated ASN size. Valid for eBGP announcements (enforce-first-as).
+    pub fn as_path(&self) -> Vec<u8> {
+        if self.supports_4byte_asn {
+            attr_as_path_4byte(vec![self.asn])
+        } else {
+            attr_as_path_2byte(vec![self.asn as u16])
+        }
+    }
+
     /// Connect TCP only. Use local_ip to bind to specific address.
     pub async fn connect(local_ip: Option<&str>, peer: &TestServer) -> Self {
         use tokio::net::TcpSocket;
@@ -2600,8 +2610,10 @@ impl FakePeer {
             asn as u16
         };
 
-        // Check if we're advertising 4-byte ASN capability
-        let supports_4byte_asn = capabilities.is_some();
+        // Check if we're advertising 4-byte ASN capability (code 65)
+        let supports_4byte_asn = capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.iter().any(|cap| cap.first() == Some(&65)));
 
         // Send OPEN
         let open = build_raw_open(
@@ -2750,7 +2762,7 @@ pub async fn fake_announce_prefix(
         &[],
         &[
             &attr_origin_igp(),
-            &attr_as_path_empty(),
+            &fake.as_path(),
             &attr_next_hop(next_hop),
             &attr_local_pref(100),
         ],

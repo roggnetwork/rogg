@@ -25,10 +25,6 @@ use crate::telemetry::Unit;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-/// Flush pending route buffer immediately when it reaches this size,
-/// rather than waiting for the periodic flush timer.
-const ROUTE_FLUSH_WATERMARK: usize = 1000;
-
 impl Peer {
     /// Handle Established state transitions.
     pub(super) async fn handle_established_transitions(
@@ -132,8 +128,12 @@ impl Peer {
         let mut flush_interval = tokio::time::interval(Duration::from_millis(10));
         flush_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+        let route_update_permits = self.route_update_permits.clone();
+
         loop {
             let has_pending_routes = self.pending_route_count() > 0;
+            // Stop reading while the server is behind on our route updates.
+            let no_route_update_permit = self.no_route_update_permit();
             let conn = match self.conn.as_mut() {
                 Some(c) => c,
                 None => {
@@ -159,7 +159,7 @@ impl Peer {
             };
 
             tokio::select! {
-                result = conn.msg_rx.recv() => {
+                result = conn.msg_rx.recv(), if !no_route_update_permit => {
                     match result {
                         Some(Ok(bytes)) => {
                             let format = self.capabilities.receive_format(self.session_type);
@@ -172,7 +172,7 @@ impl Peer {
                                     }
 
                                     // Don't wait for the flush timer under heavy load
-                                    if self.pending_route_count() >= ROUTE_FLUSH_WATERMARK {
+                                    if self.pending_route_count() >= self.route_flush_watermark {
                                         self.flush_pending_routes();
                                     }
                                 }
@@ -361,7 +361,15 @@ impl Peer {
                     }
                 }
 
+                // The server processed one of our route updates
+                _ = route_update_permits.acquire(), if no_route_update_permit => {}
+
                 _ = timer_interval.tick() => {
+                    // Messages left unread while the server is behind count
+                    // as received for the hold timer.
+                    if no_route_update_permit && self.conn.as_ref().is_some_and(|c| !c.msg_rx.is_empty()) {
+                        self.fsm.timers.reset_hold_timer();
+                    }
                     // Hold timer check
                     if self.fsm.timers.hold_timer_expired() {
                         error!(peer_ip = %peer_ip, "hold timer expired");
@@ -380,7 +388,7 @@ impl Peer {
                 }
 
                 // Flush coalesced route updates to server
-                _ = flush_interval.tick(), if has_pending_routes => {
+                _ = flush_interval.tick(), if has_pending_routes && !no_route_update_permit => {
                     self.flush_pending_routes();
                 }
 
@@ -406,11 +414,20 @@ mod tests {
     use super::*;
     use crate::bgp::peer::states::tests::create_test_peer_with_state;
     use crate::bgp::peer::BgpOpenParams;
-    use crate::bgp::peer::PeerCapabilities;
+    use crate::bgp::peer::{PeerCapabilities, PendingRoute, TcpConnection};
+    use crate::bgp::server::ops::ServerOp;
     use crate::bgp::wire::msg_notification::{
         CeaseSubcode, MessageHeaderError, OpenMessageError, UpdateMessageError,
     };
-    use tokio::sync::mpsc;
+    use crate::bgp::wire::msg_update::UpdateMessage;
+    use crate::bgp::wire::msg_update_types::Nlri;
+    use crate::bgp::wire::DEFAULT_FORMAT;
+    use crate::net::{IpNetwork, Ipv4Net};
+    use std::future;
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{mpsc, Semaphore};
     use tokio::time::timeout;
 
     #[tokio::test]
@@ -980,5 +997,72 @@ mod tests {
             assert_eq!(peer.statistics.update_sent, sent, "{name}: sent");
             assert_eq!(peer.send_queue.len(), queued, "{name}: queued");
         }
+    }
+
+    #[tokio::test]
+    async fn test_established_stops_reading_while_server_behind() {
+        const ROUTES: usize = 50;
+
+        let mut peer = create_test_peer_with_state(BgpState::Established).await;
+        // One route update of at most 10 routes at the server
+        peer.route_flush_watermark = 10;
+        peer.route_update_permits = Arc::new(Semaphore::new(1));
+        let (server_tx, mut server_rx) = mpsc::unbounded_channel();
+        peer.server_tx = server_tx;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut remote, _) = listener.accept().await.unwrap();
+        let (tcp_rx, tcp_tx) = client.into_split();
+        peer.conn = Some(TcpConnection::new(tcp_tx, tcp_rx));
+
+        // One UPDATE per route
+        let updates: Vec<UpdateMessage> = (0..ROUTES as u32)
+            .flat_map(|i| {
+                let nlri = Nlri {
+                    prefix: IpNetwork::V4(Ipv4Net {
+                        address: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
+                        prefix_length: 24,
+                    }),
+                    path_id: None,
+                };
+                UpdateMessage::new_withdraws(vec![nlri], DEFAULT_FORMAT)
+            })
+            .collect();
+        let _writer = tokio::spawn(async move {
+            for update in updates {
+                remote.write_all(&update.serialize()).await.unwrap();
+            }
+            // Keep the connection open.
+            future::pending::<()>().await;
+        });
+        let _peer_task = tokio::spawn(async move { peer.handle_established().await });
+
+        // The server is busy: hold every batch unprocessed.
+        let mut held = Vec::new();
+        let mut routes = 0;
+        while let Ok(Some(op)) = timeout(Duration::from_secs(1), server_rx.recv()).await {
+            if let ServerOp::PeerUpdate { routes: batch, .. } = &op {
+                assert!(batch.iter().all(|r| matches!(r, PendingRoute::Withdraw(_))));
+                routes += batch.len();
+                held.push(op);
+            }
+        }
+        assert_eq!(held.len(), 1);
+        assert!(routes < ROUTES, "peer read all {routes} routes");
+
+        // The server catches up: the rest arrives.
+        drop(held);
+        while routes < ROUTES {
+            let op = timeout(Duration::from_secs(5), server_rx.recv())
+                .await
+                .expect("peer did not read again after the server caught up")
+                .unwrap();
+            if let ServerOp::PeerUpdate { routes: batch, .. } = op {
+                routes += batch.len();
+            }
+        }
+        assert_eq!(routes, ROUTES);
     }
 }

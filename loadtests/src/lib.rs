@@ -20,6 +20,10 @@ pub mod sender;
 mod load_test;
 #[cfg(test)]
 mod route_refresh_test;
+#[cfg(test)]
+mod update_flood_test;
+#[cfg(test)]
+mod utils;
 
 // Re-export for convenience
 pub use route_generator::calculate_expected_best_paths;

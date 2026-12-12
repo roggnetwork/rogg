@@ -370,8 +370,6 @@ pub struct PeerInfo {
     pub peer_tx: mpsc::UnboundedSender<PeerOp>,
     /// Session state reported by the peer task.
     pub conn: ConnectionState,
-    /// AFI/SAFIs disabled due to non-negotiated UPDATE (RFC 4760 Section 7)
-    pub disabled_afi_safi: HashSet<AfiSafi>,
     /// RFC 9494: Running LLGR stale timers per AFI/SAFI
     pub llgr_timers: ServerOpTimers<AfiSafi>,
     /// RFC 7313: Running enhanced route refresh stale timers per AFI/SAFI
@@ -454,7 +452,6 @@ impl PeerInfo {
             export_policies: HashMap::new(),
             peer_tx,
             conn: ConnectionState::default(),
-            disabled_afi_safi: HashSet::new(),
             llgr_timers: ServerOpTimers::new(),
             rr_stale_timers: ServerOpTimers::new(),
             last_resend: HashMap::new(),
