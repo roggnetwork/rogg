@@ -2393,3 +2393,80 @@ async fn test_update_unnegotiated_afi_safi_discarded() {
     assert_eq!(route_prefixes(&server).await, expected);
     assert!(verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await);
 }
+
+/// RFC 4760 Section 7: IPv4 NLRI from a peer that negotiated only IPv6
+/// unicast is ignored, but the IPv6 routes in the same UPDATE are applied.
+#[tokio::test]
+async fn test_update_unnegotiated_nlri_mixed_with_mp() {
+    let server = start_test_server(bgp_config(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        90,
+    ))
+    .await;
+    let mut peer = FakePeer::new("127.0.0.2:0", 65002).await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                port: Some(peer.port() as u32),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    peer.accept_and_handshake(
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_multiprotocol_capability_ipv6_unicast()]),
+    )
+    .await;
+    poll_peer_established(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.address).await;
+
+    peer.send_raw(&announce(Afi::Ipv6, Safi::Unicast, "2001:db8:1::/48", None))
+        .await;
+    peer.send_raw(&announce(Afi::Ipv6, Safi::Unicast, "2001:db8:2::/48", None))
+        .await;
+    poll_until(
+        || async { route_prefixes(&server).await.len() == 2 },
+        "IPv6 routes not installed",
+    )
+    .await;
+
+    let origin = attr_origin_igp();
+    let as_path = attr_as_path_2byte(vec![65002]);
+    let next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
+    let unreach = mp_unreach(Afi::Ipv6, Safi::Unicast, &nlri("2001:db8:1::/48", None));
+    let reach = mp_reach(Afi::Ipv6, Safi::Unicast, &nlri("2001:db8:3::/48", None));
+    let test_cases = [
+        // IPv4 NLRI + IPv6 withdraw: 2001:db8:1::/48 is withdrawn
+        build_raw_update(
+            &[],
+            &[&origin, &as_path, &next_hop, &unreach],
+            &nlri("10.1.1.0/24", None),
+            None,
+        ),
+        // IPv4 NLRI + IPv6 announce: 2001:db8:3::/48 is installed
+        build_raw_update(
+            &[],
+            &[&origin, &as_path, &next_hop, &reach],
+            &nlri("10.1.2.0/24", None),
+            None,
+        ),
+    ];
+    for update in &test_cases {
+        peer.send_raw(update).await;
+    }
+
+    let expected = vec!["2001:db8:2::/48".to_string(), "2001:db8:3::/48".to_string()];
+    poll_until(
+        || async { route_prefixes(&server).await == expected },
+        "IPv6 routes in mixed UPDATEs not applied",
+    )
+    .await;
+    assert!(verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await);
+}

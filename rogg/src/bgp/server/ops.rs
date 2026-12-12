@@ -13,14 +13,14 @@
 // limitations under the License.
 
 use super::metrics::MetricsSnapshot;
-use super::{AdminState, BgpServer, BmpOp, BmpPeerIdentity, BmpPeerStats, PeerInfo};
+use super::{AdminState, BgpServer, BmpOp, BmpPeerIdentity, BmpPeerStats};
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::metrics;
 use crate::bgp::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
 use crate::bgp::policy::{AfiSafiPolicies, PolicyResult};
 use crate::bgp::rpki::vrp::{Vrp, VrpTable};
 use crate::bgp::table::rib_loc::RouteDelta;
-use crate::bgp::table::{Path, PathAttrs, RouteKey, RoutePath, DEFAULT_LOCAL_PREF};
+use crate::bgp::table::{Path, PathAttrs, RouteKey, DEFAULT_LOCAL_PREF};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::community;
 use crate::bgp::wire::ext_community::is_rpki_state_community;
@@ -356,9 +356,6 @@ impl BgpServer {
         peer.conn.reset();
         self.rib.clear_adj_rib_out(peer_ip);
         peer.rr_stale_timers.cancel_all();
-        if gr_afi_safis.is_empty() {
-            peer.disabled_afi_safi.clear();
-        }
         info!(%peer_ip, ?gr_afi_safis, "peer session ended");
 
         // RFC 4724 Section 4.2: only families in the GR capability are retained
@@ -626,7 +623,6 @@ impl BgpServer {
 
         // Server handles all state cleanup
         peer.admin_state = AdminState::PrefixLimitReached;
-        peer.disabled_afi_safi.clear();
         self.rib.clear_adj_rib_out(peer_ip);
         // PeerDown is sent below, not again when the peer reports the disconnect
         peer.bmp_session = None;
@@ -795,6 +791,9 @@ impl BgpServer {
         let local_address = conn.conn_info.as_ref().map(|ci| ci.local_address);
         let bmp_peer = (conn.asn, conn.bgp_id);
 
+        // AFI/SAFI validation (RFC 4760 Section 7)
+        drop_unnegotiated_routes(peer_ip, &mut routes, &negotiated_afi_safis);
+
         let local_asn = self.config.asn;
         let is_ebgp = peer_asn != local_asn;
         let peer_cfg = self.config.find_peer(peer_ip).cloned().unwrap_or_default();
@@ -811,21 +810,6 @@ impl BgpServer {
             .collect();
         let local_bgp_id = self.config.router_id;
         let cluster_id = self.config.cluster_id();
-
-        // AFI/SAFI validation (RFC 4760 Section 7), before the UPDATE touches
-        // Adj-RIB-In
-        let (announced, _) = PendingRoute::split(&routes);
-        if let Err(disabled) = validate_afi_safi(peer, &announced, &negotiated_afi_safis) {
-            if let Some(afi_safi) = disabled {
-                let delta = self.rib.remove_family(peer_ip, afi_safi);
-                if !delta.changed.is_empty() {
-                    warn!(%afi_safi, deleted_count = delta.changed.len(),
-                          "cleared adj-rib-in for non-negotiated AFI/SAFI");
-                }
-                self.propagate_routes(delta).await;
-            }
-            return;
-        }
 
         // Store routes in adj-rib-in in arrival order (RFC 4271 3.2:
         // "unprocessed"), treat-as-withdraw the ones that fail a check, then
@@ -925,31 +909,26 @@ impl BgpServer {
     }
 }
 
-/// Validate AFI/SAFI for announced routes against negotiated capabilities.
-/// Returns Err if the UPDATE should be ignored entirely, with the AFI/SAFI
-/// it disabled, if any.
-fn validate_afi_safi(
-    peer: &mut PeerInfo,
-    announced: &[RoutePath],
+/// Drop announcements in AFI/SAFIs not negotiated with the peer.
+fn drop_unnegotiated_routes(
+    peer_ip: IpAddr,
+    routes: &mut Vec<PendingRoute>,
     negotiated: &HashSet<AfiSafi>,
-) -> Result<(), Option<AfiSafi>> {
-    for pp in announced {
-        let afi_safi = pp.key.afi_safi();
-
-        if peer.disabled_afi_safi.contains(&afi_safi) {
-            return Err(None);
-        }
-
-        if !negotiated.is_empty() && !negotiated.contains(&afi_safi) {
-            warn!(
-                %afi_safi,
-                "received UPDATE for non-negotiated AFI/SAFI, disabling"
-            );
-            peer.disabled_afi_safi.insert(afi_safi);
-            return Err(Some(afi_safi));
-        }
+) {
+    if negotiated.is_empty() {
+        return;
     }
-    Ok(())
+    let mut dropped = HashSet::new();
+    routes.retain(|route| match route {
+        PendingRoute::Announce(route_path) if !negotiated.contains(&route_path.key.afi_safi()) => {
+            dropped.insert(route_path.key.afi_safi());
+            false
+        }
+        _ => true,
+    });
+    for afi_safi in dropped {
+        warn!(%peer_ip, %afi_safi, "ignoring routes for non-negotiated AFI/SAFI");
+    }
 }
 
 /// RFC 4271 Section 6.3: Check first AS in path matches peer ASN. The path

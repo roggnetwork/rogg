@@ -375,26 +375,6 @@ impl<K: TableKind> RouteTable<K> {
             None => {}
         }
     }
-
-    /// Remove and return every route of one family.
-    fn drain_family(&mut self, family: AfiSafi) -> Vec<Route> {
-        match Family::of(family) {
-            Some(Family::Ipv4Unicast) => self
-                .ipv4_unicast
-                .drain()
-                .into_iter()
-                .map(|(_, route)| route)
-                .collect(),
-            Some(Family::Ipv6Unicast) => self
-                .ipv6_unicast
-                .drain()
-                .into_iter()
-                .map(|(_, route)| route)
-                .collect(),
-            Some(Family::LinkState) => self.link_state.drain().map(|(_, route)| route).collect(),
-            None => vec![],
-        }
-    }
 }
 
 impl<K> RouteTable<K>
@@ -507,8 +487,5 @@ mod tests {
         assert!(table.contains_key(&key(1)));
         table.remove_path(&key(1), Some(2));
         assert!(!table.contains_key(&key(1)));
-
-        assert_eq!(table.drain_family(v4).len(), 1);
-        assert_eq!(table.len(), 0);
     }
 }
