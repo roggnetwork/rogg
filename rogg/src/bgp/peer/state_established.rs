@@ -211,8 +211,14 @@ impl Peer {
 
                 Some(msg) = self.peer_rx.recv() => {
                     match msg {
-                        PeerOp::SendUpdate(update_bytes) => {
-                            self.send_queue.push(QueuedMessage::Update(update_bytes));
+                        PeerOp::SendUpdate { session, update } => {
+                            // The server resends its routes for this session.
+                            if session != self.session {
+                                debug!(peer_ip = %peer_ip, session, current = self.session,
+                                       "dropping UPDATE built for an earlier session");
+                                continue;
+                            }
+                            self.send_queue.push(QueuedMessage::Update(update));
                             if !self.send_queue_if_mrai_open().await {
                                 return false;
                             }
@@ -323,7 +329,10 @@ impl Peer {
                             self.try_process_event(&FsmEvent::ManualStop).await;
                             return false;
                         }
-                        PeerOp::LocalRibSent { afi_safi } => {
+                        PeerOp::LocalRibSent { session, afi_safi } => {
+                            if session != self.session {
+                                continue;
+                            }
                             debug!(peer_ip = %peer_ip, %afi_safi, "loc-rib sent");
 
                             if let Some(gr_state) = &mut self.gr_state {
@@ -414,15 +423,17 @@ mod tests {
     use super::*;
     use crate::bgp::peer::states::tests::create_test_peer_with_state;
     use crate::bgp::peer::BgpOpenParams;
-    use crate::bgp::peer::{PeerCapabilities, PendingRoute, TcpConnection};
+    use crate::bgp::peer::{GracefulRestartState, PeerCapabilities, PendingRoute, TcpConnection};
     use crate::bgp::server::ops::ServerOp;
     use crate::bgp::wire::msg_notification::{
         CeaseSubcode, MessageHeaderError, OpenMessageError, UpdateMessageError,
     };
     use crate::bgp::wire::msg_update::UpdateMessage;
     use crate::bgp::wire::msg_update_types::Nlri;
+    use crate::bgp::wire::multiprotocol::{Afi, Safi};
     use crate::bgp::wire::DEFAULT_FORMAT;
     use crate::net::{IpNetwork, Ipv4Net};
+    use std::collections::{HashMap, HashSet};
     use std::future;
     use std::net::Ipv4Addr;
     use std::sync::Arc;
@@ -969,27 +980,42 @@ mod tests {
         // RFC 4271 Section 9.2.1.1: an UPDATE goes out at once when MRAI allows,
         // even if more are already waiting in the channel.
         let mrai = Duration::from_secs(30);
-        // (name, mrai, last_update_sent, expected sent, expected queued)
+        // (name, mrai, last_update_sent, UPDATE sessions, expected sent, expected queued)
         let tests = [
-            ("MRAI 0 sends all", Duration::ZERO, None, 2, 0),
-            ("MRAI window open sends first", mrai, None, 1, 1),
+            ("MRAI 0 sends all", Duration::ZERO, None, vec![2, 2], 2, 0),
+            ("MRAI window open sends first", mrai, None, vec![2, 2], 1, 1),
             (
                 "MRAI window closed queues all",
                 mrai,
                 Some(Instant::now()),
+                vec![2, 2],
                 0,
                 2,
             ),
+            (
+                "UPDATEs for an earlier session dropped",
+                Duration::ZERO,
+                None,
+                vec![1, 2, 1],
+                1,
+                0,
+            ),
         ];
 
-        for (name, mrai_interval, last_update_sent, sent, queued) in tests {
+        for (name, mrai_interval, last_update_sent, sessions, sent, queued) in tests {
             let mut peer = create_test_peer_with_state(BgpState::Established).await;
+            peer.session = 2;
             peer.mrai_interval = mrai_interval;
             peer.last_update_sent = last_update_sent;
             let (peer_tx, peer_rx) = mpsc::unbounded_channel();
             peer.peer_rx = peer_rx;
-            for _ in 0..2 {
-                peer_tx.send(PeerOp::SendUpdate(vec![0; 19])).unwrap();
+            for session in sessions {
+                peer_tx
+                    .send(PeerOp::SendUpdate {
+                        session,
+                        update: vec![0; 19],
+                    })
+                    .unwrap();
             }
 
             let _ = timeout(Duration::from_millis(500), peer.handle_established()).await;
@@ -1064,5 +1090,35 @@ mod tests {
             }
         }
         assert_eq!(routes, ROUTES);
+    }
+
+    #[tokio::test]
+    async fn test_established_ignores_local_rib_sent_for_earlier_session() {
+        // No End-of-RIB before the server resends its routes for this session.
+        let afi_safi = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        let mut peer = create_test_peer_with_state(BgpState::Established).await;
+        peer.session = 2;
+        peer.gr_state = Some(GracefulRestartState {
+            in_restart: HashMap::new(),
+            restart_timer: None,
+            eor_received: HashSet::new(),
+            afi_safis: HashSet::from([afi_safi]),
+            eor_sent: HashSet::new(),
+            loc_rib_received: HashMap::new(),
+        });
+        let (peer_tx, peer_rx) = mpsc::unbounded_channel();
+        peer.peer_rx = peer_rx;
+        peer_tx
+            .send(PeerOp::LocalRibSent {
+                session: 1,
+                afi_safi,
+            })
+            .unwrap();
+
+        let _ = timeout(Duration::from_millis(200), peer.handle_established()).await;
+
+        let gr_state = peer.gr_state.as_ref().unwrap();
+        assert!(gr_state.loc_rib_received.is_empty());
+        assert_eq!(peer.statistics.update_sent, 0);
     }
 }

@@ -396,7 +396,11 @@ const MAX_IDLE_HOLD_TIME: Duration = Duration::from_secs(120);
 
 /// Operations that can be sent to a peer task
 pub enum PeerOp {
-    SendUpdate(Vec<u8>),
+    /// An UPDATE built for the given session.
+    SendUpdate {
+        session: u64,
+        update: Vec<u8>,
+    },
     SendRouteRefresh {
         afi: Afi,
         safi: Safi,
@@ -428,6 +432,7 @@ pub enum PeerOp {
     },
     /// Server notifies that loc-rib has been sent for an AFI/SAFI
     LocalRibSent {
+        session: u64,
         afi_safi: crate::bgp::wire::multiprotocol::AfiSafi,
     },
 }
@@ -543,6 +548,8 @@ pub struct Peer {
     manually_stopped: bool,
     /// Timestamp when Established state was entered (for stability-based damping reset)
     established_at: Option<Instant>,
+    /// Number of the current or last Established session, counted from 1.
+    session: u64,
     /// RFC 4271 9.2.1.1: Last time we sent an UPDATE
     last_update_sent: Option<Instant>,
     /// UPDATEs and ROUTE-REFRESHes, sent in order by the MRAI timer so none
@@ -609,6 +616,7 @@ impl Peer {
             manually_stopped: config.admin_down,
             config,
             established_at: None,
+            session: 0,
             sent_open: None,
             received_open: None,
             capabilities: PeerCapabilities::default(),
@@ -896,6 +904,7 @@ impl Peer {
         let _ = self.server_tx.send(ServerOp::PeerStateChanged {
             peer_ip: self.addr,
             state: self.fsm.state(),
+            session: self.session,
         });
     }
 
@@ -1179,6 +1188,7 @@ pub mod test_helpers {
             capabilities_suppressed: false,
             manually_stopped: false,
             established_at: None,
+            session: 0,
             mrai_interval: Duration::from_secs(0),
             last_update_sent: None,
             send_queue: Vec::new(),

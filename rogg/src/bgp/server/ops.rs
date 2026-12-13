@@ -46,6 +46,8 @@ pub enum ServerOp {
     PeerStateChanged {
         peer_ip: IpAddr,
         state: BgpState,
+        /// The peer task's session number.
+        session: u64,
     },
     PeerHandshakeComplete {
         peer_ip: IpAddr,
@@ -143,8 +145,13 @@ pub enum ServerOp {
 impl BgpServer {
     pub(crate) async fn handle_server_op(&mut self, op: ServerOp) {
         match op {
-            ServerOp::PeerStateChanged { peer_ip, state } => {
-                self.handle_peer_state_changed(peer_ip, state).await;
+            ServerOp::PeerStateChanged {
+                peer_ip,
+                state,
+                session,
+            } => {
+                self.handle_peer_state_changed(peer_ip, state, session)
+                    .await;
             }
             ServerOp::PeerHandshakeComplete { peer_ip, asn } => {
                 self.handle_peer_handshake_complete(peer_ip, asn);
@@ -222,12 +229,13 @@ impl BgpServer {
                     .await;
             }
             ServerOp::LocalRibSent { peer_ip, afi_safi } => {
-                if let Some(peer_tx) = self
-                    .peers
-                    .get(&peer_ip)
-                    .and_then(|peer| peer.established_peer_tx())
-                {
-                    let _ = peer_tx.send(PeerOp::LocalRibSent { afi_safi });
+                if let Some(peer) = self.peers.get(&peer_ip) {
+                    if let Some(peer_tx) = peer.established_peer_tx() {
+                        let _ = peer_tx.send(PeerOp::LocalRibSent {
+                            session: peer.conn.session,
+                            afi_safi,
+                        });
+                    }
                 }
             }
             ServerOp::GetBmpStatistics { response } => {
@@ -243,12 +251,13 @@ impl BgpServer {
         }
     }
 
-    async fn handle_peer_state_changed(&mut self, peer_ip: IpAddr, state: BgpState) {
+    async fn handle_peer_state_changed(&mut self, peer_ip: IpAddr, state: BgpState, session: u64) {
         let Some(peer) = self.peers.get_mut(&peer_ip) else {
             return;
         };
 
         peer.conn.state = state;
+        peer.conn.session = session;
         peer.conn.state_changed_at = Some(Instant::now());
         info!(%peer_ip, ?state, "peer state changed");
 
@@ -448,6 +457,7 @@ impl BgpServer {
             return;
         };
         let peer_tx = peer.peer_tx.clone();
+        let session = conn.session;
 
         // BMP PeerUp: emit once per session.
         let peer_up = if peer.bmp_session.is_none() {
@@ -513,6 +523,7 @@ impl BgpServer {
         // Signal that loc-rib has been sent for all negotiated AFI/SAFIs
         for afi_safi in &negotiated_afi_safis {
             let _ = peer_tx.send(PeerOp::LocalRibSent {
+                session,
                 afi_safi: *afi_safi,
             });
         }
