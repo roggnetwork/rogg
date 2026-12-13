@@ -22,6 +22,7 @@ use rogg::bgp::grpc::proto::{
     LlgrConfig as ProtoLlgrConfig, RibType, SessionConfig,
 };
 use std::net::Ipv4Addr;
+use std::time::Instant;
 
 const LLGR_STALE: u32 = 0xFFFF0006;
 const NO_LLGR: u32 = 0xFFFF0007;
@@ -395,7 +396,7 @@ async fn test_llgr_timer_expiry() {
     let (server, mut fake) = setup_llgr(1, 1).await;
     announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
 
-    let start = std::time::Instant::now();
+    let start = Instant::now();
 
     // Drop TCP -> GR phase (1s), then LLGR phase (1s)
     drop(fake);
@@ -795,6 +796,51 @@ async fn test_consecutive_restart() {
         )
         .await;
     }
+}
+
+/// Connect with the LLGR F-bit set, so stale routes are kept, then drop before EoR.
+async fn flap_llgr_peer(server: &TestServer, gr_restart_time: u16, llgr_stale_time: u32) {
+    let mut fake = FakePeer::connect(Some("127.0.0.2"), server).await;
+    fake.read_open().await;
+    let open = build_raw_open(
+        65002,
+        90,
+        u32::from(Ipv4Addr::new(2, 2, 2, 2)),
+        RawOpenOptions {
+            capabilities: Some(vec![
+                build_multiprotocol_capability_ipv4_unicast(),
+                build_gr_capability(gr_restart_time, false),
+                build_llgr_capability(true, llgr_stale_time),
+            ]),
+            ..Default::default()
+        },
+    );
+    fake.send_raw(&open).await;
+    fake.asn = 65002;
+    fake.send_keepalive().await;
+    fake.read_keepalive().await;
+}
+
+/// RFC 9494 Section 4.2: a running LLST timer is not updated until the peer
+/// has established and synchronized a new session.
+#[tokio::test]
+async fn test_llgr_timer_kept_across_second_gr_expiry() {
+    // Session 1: GR 1s, LLST 3s.
+    let (server, mut fake) = setup_llgr(1, 3).await;
+    announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
+
+    // Session 1 drops. 1s later the route goes LLGR stale and the 3s LLST
+    // timer starts.
+    drop(fake.stream.take());
+    poll_llgr_stale(&server, "10.0.0.0/24").await;
+
+    // Session 2 comes up and drops before EoR. It advertises GR 0s and LLST
+    // 3600s, so its GR timer expires at once and would start a 3600s timer.
+    poll_peer_not_established(&server, "127.0.0.2").await;
+    flap_llgr_peer(&server, 0, 3600).await;
+
+    // Session 1's 3s timer is kept, so the route is swept within seconds.
+    poll_routes_swept(&server, "LLST timer was restarted", Duration::from_secs(10)).await;
 }
 
 #[tokio::test]
