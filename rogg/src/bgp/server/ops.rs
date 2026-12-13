@@ -588,6 +588,10 @@ impl BgpServer {
 
         if let Some(peer_info) = self.peers.get_mut(&peer_ip) {
             for (afi_safi, llst) in llgr_map {
+                // RFC 9494 Section 4.2: a running LLST timer is not restarted.
+                if peer_info.llgr_timers.contains(&afi_safi) {
+                    continue;
+                }
                 peer_info.llgr_timers.run(
                     afi_safi,
                     llst as u64,
