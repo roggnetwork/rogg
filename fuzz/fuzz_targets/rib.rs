@@ -174,6 +174,7 @@ fn path(peer: u8, path_id: Option<u32>, attrs: &Attrs) -> Path {
                 .collect(),
             ls_attr: None,
             tunnel_encap: None,
+            partial_attrs: vec![],
         }),
     }
 }

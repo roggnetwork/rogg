@@ -52,10 +52,6 @@ New file `wire/tunnel_encap.rs`.
 ```rust
 pub struct TunnelEncap {
     pub tunnels: Vec<Tunnel>,
-    /// Partial flag as received. RFC 4271 Section 5: never cleared.
-    pub partial: bool,
-    /// IP-in-IP tunnels removed by validation. Not encoded.
-    pub removed: u16,
 }
 
 pub struct Tunnel {
@@ -104,8 +100,10 @@ pub enum TunnelEndpoint { NextHop, Addr(IpAddr), Other { afi: u16 } }
   attributes elsewhere, so no interning here either. Policy that changes it
   makes a new `TunnelEncap`.
 - Encoding: optional transitive, extended length when over 255 bytes,
-  Partial as received. A tunnel attached by policy to a learned route sets
-  Partial; on a route we originate it is clear (RFC 4271 Section 5).
+  Partial as received, like every recognized optional transitive
+  attribute (`PathAttrs::partial_attrs`). A tunnel attached by policy to a
+  learned route sets Partial; on a route we originate it is clear (RFC 4271
+  Section 5).
 
 ## Validation
 
@@ -142,8 +140,7 @@ Kept, but not used (`SubTlvValue::Ignored`, Section 13):
   than 8; a DS of a length other than 1;
 - later copies of DS (once-only: use the first, keep all).
 
-Removed tunnels are counted in `TunnelEncap::removed` (not encoded), logged
-at debug, and shown by ggsh. BMP pre-policy Adj-RIB-In shows the attribute
+Removed tunnels are logged at debug. BMP pre-policy Adj-RIB-In shows the attribute
 after removal. The AS check of Section 3.1.1 is a MAY: not done.
 
 ## Scoping
@@ -176,7 +173,6 @@ after removal. The AS check of Section 3.1.1 is a MAY: not done.
 ```proto
 message TunnelEncapAttribute {
     repeated Tunnel tunnels = 1;
-    uint32 removed = 2;                 // tunnels dropped on receipt
     bool partial = 3;
 }
 

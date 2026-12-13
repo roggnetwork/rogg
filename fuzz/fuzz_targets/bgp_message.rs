@@ -88,12 +88,8 @@ fn update_checks(fmt: MessageFormat, body: &[u8], first: &UpdateMessage, second:
     same("ls_attr", first.ls_attr(), second.ls_attr());
     same(
         "tunnel_encap",
-        first
-            .tunnel_encap()
-            .map(|attr| (attr.to_bytes(), attr.partial)),
-        second
-            .tunnel_encap()
-            .map(|attr| (attr.to_bytes(), attr.partial)),
+        first.tunnel_encap().map(|attr| attr.to_bytes()),
+        second.tunnel_encap().map(|attr| attr.to_bytes()),
     );
     same(
         "unknown_attrs",

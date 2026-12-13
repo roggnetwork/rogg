@@ -189,6 +189,7 @@ pub fn create_update_message(
             cluster_list: vec![],
             ls_attr: None,
             tunnel_encap: None,
+            partial_attrs: vec![],
         }),
     };
 
@@ -328,6 +329,7 @@ pub fn proto_path_to_rib_path(proto_path: &rogg::bgp::grpc::proto::Path) -> Resu
             cluster_list: vec![],
             ls_attr: None,
             tunnel_encap: None,
+            partial_attrs: vec![],
         }),
     })
 }

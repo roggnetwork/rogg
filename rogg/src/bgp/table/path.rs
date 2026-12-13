@@ -58,6 +58,9 @@ pub struct PathAttrs {
     pub ls_attr: Option<LsAttr>,
     /// RFC 9012: Tunnel Encapsulation attribute (type 23)
     pub tunnel_encap: Option<Arc<TunnelEncap>>,
+    /// RFC 4271 Section 5: type codes of recognized optional transitive
+    /// attributes received with Partial set.
+    pub partial_attrs: Vec<u8>,
 }
 
 impl PathAttrs {
@@ -81,6 +84,7 @@ impl PathAttrs {
             cluster_list: vec![],
             ls_attr: None,
             tunnel_encap: None,
+            partial_attrs: vec![],
         }
     }
 }
@@ -228,6 +232,7 @@ impl Path {
                 cluster_list: update_msg.cluster_list().unwrap_or_default(),
                 ls_attr: update_msg.ls_attr(),
                 tunnel_encap: update_msg.tunnel_encap().map(Arc::new),
+                partial_attrs: update_msg.partial_attrs(),
             }),
         })
     }
@@ -546,6 +551,7 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         }
     }
@@ -874,6 +880,7 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
         let prefix: IpNetwork = "10.0.0.0/24".parse().unwrap();

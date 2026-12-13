@@ -1462,7 +1462,7 @@ async fn test_mixed_asn_propagation() {
 
 /// RFC 9012 Sections 2 and 13: the Tunnel Encapsulation attribute is passed on
 /// byte for byte, without the IP-in-IP tunnels whose egress endpoint is
-/// malformed, and with Partial as received.
+/// malformed.
 #[tokio::test]
 async fn test_tunnel_encap_propagation() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
@@ -1503,7 +1503,7 @@ async fn test_tunnel_encap_propagation() {
     // IP-in-IP to a loopback address: removed
     let removed = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 127, 0, 0, 1];
     let value = [kept_ip_in_ip.clone(), removed, kept_other.clone()].concat();
-    let flags = attr_flags::OPTIONAL | attr_flags::TRANSITIVE | attr_flags::PARTIAL;
+    let flags = attr_flags::OPTIONAL | attr_flags::TRANSITIVE;
 
     sender
         .send_raw(&build_raw_update(
@@ -1532,8 +1532,94 @@ async fn test_tunnel_encap_propagation() {
         tunnel_encap.to_bytes(),
         [kept_ip_in_ip, kept_other].concat()
     );
-    assert!(tunnel_encap.partial);
     assert!(update.unknown_attrs().is_empty());
+}
+
+/// RFC 4271 Section 5: Partial set by a previous AS on a recognized optional
+/// transitive attribute is passed on.
+#[tokio::test]
+async fn test_partial_bit_kept() {
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        add_passive_peer(&mut config, addr);
+    }
+    let server = start_test_server(config).await;
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        apply_permit_all(&server, addr).await;
+    }
+    let mut sender = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        None,
+    )
+    .await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    // (type code, value, Partial)
+    let cases = [
+        (
+            attr_type_code::AGGREGATOR,
+            vec![0xfd, 0xea, 10, 0, 0, 9],
+            true,
+        ),
+        (attr_type_code::COMMUNITIES, vec![0xfd, 0xea, 0, 1], true),
+        (
+            attr_type_code::EXTENDED_COMMUNITIES,
+            vec![0, 2, 0xfd, 0xea, 0, 0, 0, 1],
+            false,
+        ),
+        (
+            attr_type_code::LARGE_COMMUNITIES,
+            vec![0, 0, 0xfd, 0xea, 0, 0, 0, 1, 0, 0, 0, 2],
+            true,
+        ),
+        (
+            attr_type_code::TUNNEL_ENCAPSULATION,
+            vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 10, 0, 0, 1],
+            true,
+        ),
+    ];
+    let mut attrs = vec![
+        attr_origin_igp(),
+        attr_as_path_2byte(vec![65002]),
+        attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+    ];
+    for (type_code, value, partial) in &cases {
+        let partial_flag = if *partial { attr_flags::PARTIAL } else { 0 };
+        attrs.push(build_attr_bytes(
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE | partial_flag,
+            *type_code,
+            value.len() as u8,
+            value,
+        ));
+    }
+    let attr_refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+    sender
+        .send_raw(&build_raw_update(&[], &attr_refs, &[24, 192, 168, 1], None))
+        .await;
+
+    let update = receiver.read_update().await;
+    for (type_code, _, partial) in cases {
+        let attr = update
+            .path_attributes()
+            .iter()
+            .find(|attr| attr.type_code() == type_code)
+            .unwrap_or_else(|| panic!("attribute {type_code} not sent"));
+        assert_eq!(
+            attr.flags.0 & attr_flags::PARTIAL != 0,
+            partial,
+            "attribute {type_code}"
+        );
+    }
 }
 
 /// RFC 6793: Test 4-byte ASN route propagation to OLD and NEW speakers

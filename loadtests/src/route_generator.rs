@@ -160,6 +160,7 @@ impl PeerRoute {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         }
     }

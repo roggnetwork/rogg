@@ -221,7 +221,7 @@ pub enum PathAttrValue {
 
 #[derive(Debug, PartialEq, Clone, Eq, Hash)]
 pub struct PathAttribute {
-    pub(super) flags: PathAttrFlag,
+    pub flags: PathAttrFlag,
     pub value: PathAttrValue,
 }
 
@@ -238,7 +238,7 @@ impl PathAttribute {
         }
     }
 
-    pub(super) fn type_code(&self) -> u8 {
+    pub fn type_code(&self) -> u8 {
         match &self.value {
             PathAttrValue::Origin(_) => attr_type_code::ORIGIN,
             PathAttrValue::AsPath(_) => attr_type_code::AS_PATH,

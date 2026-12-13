@@ -117,6 +117,7 @@ pub(crate) mod test_helpers {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         })
     }
@@ -151,6 +152,7 @@ pub(crate) mod test_helpers {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
         f(&mut path);

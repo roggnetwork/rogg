@@ -15,7 +15,6 @@
 //! Tunnel Encapsulation attribute (RFC 9012), IP-in-IP tunnels.
 
 use super::byte_reader::{ByteReader, Truncated};
-use super::msg_update_types::PathAttrFlag;
 use crate::net::is_martian;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -47,8 +46,6 @@ const ENDPOINT_HEADER_LEN: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TunnelEncap {
     pub tunnels: Vec<Tunnel>,
-    /// Partial flag as received. RFC 4271 Section 5: never cleared.
-    pub partial: bool,
 }
 
 /// One Tunnel TLV (RFC 9012 Section 2).
@@ -100,31 +97,15 @@ pub struct IpInIp {
 }
 
 impl TunnelEncap {
-    pub fn new(tunnels: Vec<Tunnel>) -> Self {
-        TunnelEncap {
-            tunnels,
-            partial: false,
-        }
-    }
-
     /// Decode the attribute value. None when a TLV or sub-TLV overruns its
     /// container (RFC 9012 Section 13).
-    pub fn from_bytes(data: &[u8], partial: bool) -> Option<Self> {
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
         let mut reader = ByteReader::new(data);
         let mut tunnels = Vec::new();
         while !reader.is_empty() {
             tunnels.push(read_tunnel(&mut reader).ok()?);
         }
-        Some(TunnelEncap { tunnels, partial })
-    }
-
-    /// Optional transitive (RFC 9012 Section 2), Partial as received.
-    pub fn flags(&self) -> u8 {
-        let partial = match self.partial {
-            true => PathAttrFlag::PARTIAL,
-            false => 0,
-        };
-        PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE | partial
+        Some(TunnelEncap { tunnels })
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -497,7 +478,7 @@ mod tests {
             ),
         ];
         for (name, bytes, want) in cases {
-            let encap = TunnelEncap::from_bytes(&bytes, false).unwrap();
+            let encap = TunnelEncap::from_bytes(&bytes).unwrap();
             assert_eq!(values(&encap), want, "{name}");
             assert_eq!(encap.to_bytes(), bytes, "{name}");
         }
@@ -524,7 +505,7 @@ mod tests {
             ),
         ];
         for (name, bytes) in cases {
-            assert_eq!(TunnelEncap::from_bytes(&bytes, false), None, "{name}");
+            assert_eq!(TunnelEncap::from_bytes(&bytes), None, "{name}");
         }
     }
 
@@ -628,7 +609,7 @@ mod tests {
             ("Section 13: no TLV", vec![], 0, 0),
         ];
         for (name, bytes, kept, removed) in cases {
-            let mut encap = TunnelEncap::from_bytes(&bytes, false).unwrap();
+            let mut encap = TunnelEncap::from_bytes(&bytes).unwrap();
             assert_eq!(encap.is_valid(), kept > 0, "{name}");
             assert_eq!(encap.remove_invalid_tunnels(), removed, "{name}");
             assert_eq!(encap.tunnels.len(), kept, "{name}");
@@ -670,7 +651,7 @@ mod tests {
                     extra,
                 ],
             );
-            let encap = TunnelEncap::from_bytes(&bytes, false).unwrap();
+            let encap = TunnelEncap::from_bytes(&bytes).unwrap();
             assert_eq!(
                 encap.tunnels[0].sub_tlvs()[2].value(),
                 &SubTlvValue::Ignored,
@@ -698,8 +679,8 @@ mod tests {
             Tunnel::new_ip_in_ip(TunnelEndpoint::Addr(IpAddr::V6(v6))),
             Tunnel::new_ip_in_ip(TunnelEndpoint::NextHop),
         ];
-        let encap = TunnelEncap::new(tunnels);
-        let decoded = TunnelEncap::from_bytes(&encap.to_bytes(), false).unwrap();
+        let encap = TunnelEncap { tunnels };
+        let decoded = TunnelEncap::from_bytes(&encap.to_bytes()).unwrap();
         assert_eq!(decoded, encap);
         assert_eq!(
             encap.tunnels[0].ip_in_ip(),
@@ -714,7 +695,7 @@ mod tests {
             encap.tunnels[1].ip_in_ip().unwrap().endpoint,
             Some(TunnelEndpoint::Addr(IpAddr::V6(v6)))
         );
-        let other = TunnelEncap::from_bytes(&tlv(8, &[]), false).unwrap();
+        let other = TunnelEncap::from_bytes(&tlv(8, &[])).unwrap();
         assert_eq!(other.tunnels[0].ip_in_ip(), None);
     }
 }

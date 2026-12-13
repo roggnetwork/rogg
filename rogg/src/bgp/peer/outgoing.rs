@@ -620,6 +620,7 @@ fn build_export_attrs(
         cluster_list,
         ls_attr: path.attrs.ls_attr.clone(),
         tunnel_encap: path.attrs.tunnel_encap.clone(),
+        partial_attrs: path.attrs.partial_attrs.clone(),
     }))
 }
 
@@ -976,6 +977,7 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         }
     }
@@ -2019,6 +2021,7 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
 
@@ -2225,6 +2228,7 @@ mod tests {
                     cluster_list: vec![],
                     ls_attr: None,
                     tunnel_encap: None,
+                    partial_attrs: vec![],
                 }),
             };
 
@@ -2520,6 +2524,7 @@ mod tests {
                     cluster_list: vec![],
                     ls_attr: None,
                     tunnel_encap: None,
+                    partial_attrs: vec![],
                 }),
             };
 
@@ -2779,6 +2784,7 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
 

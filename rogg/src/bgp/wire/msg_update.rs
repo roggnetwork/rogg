@@ -407,9 +407,16 @@ impl UpdateMessage {
 
         if let Some(tunnel_encap) = &path.attrs.tunnel_encap {
             attrs.push(PathAttribute {
-                flags: PathAttrFlag(tunnel_encap.flags()),
+                flags: PathAttrFlag(PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE),
                 value: PathAttrValue::TunnelEncap(TunnelEncap::clone(tunnel_encap)),
             });
+        }
+
+        // RFC 4271 Section 5: Partial set by a previous AS stays set
+        for attr in &mut attrs {
+            if path.attrs.partial_attrs.contains(&attr.type_code()) {
+                attr.flags.0 |= PathAttrFlag::PARTIAL;
+            }
         }
 
         attrs.extend(path.unknown_attrs().clone());
@@ -741,6 +748,20 @@ impl UpdateMessage {
         self.path_attributes
             .iter()
             .any(|attr| attr.value == PathAttrValue::AtomicAggregate)
+    }
+
+    /// Type codes of recognized optional transitive attributes received with
+    /// Partial set.
+    pub fn partial_attrs(&self) -> Vec<u8> {
+        let partial = PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE | PathAttrFlag::PARTIAL;
+        self.path_attributes
+            .iter()
+            .filter(|attr| {
+                !matches!(attr.value, PathAttrValue::Unknown { .. })
+                    && attr.flags.0 & partial == partial
+            })
+            .map(PathAttribute::type_code)
+            .collect()
     }
 
     pub fn unknown_attrs(&self) -> Vec<PathAttribute> {
@@ -1198,6 +1219,7 @@ mod tests {
                 cluster_list: vec![],
                 ls_attr: None,
                 tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         }
     }
@@ -2456,9 +2478,9 @@ mod tests {
 
         // Over 255 bytes: extended length
         let big = [good.clone(), vec![0, 8, 0, 254], vec![0; 254]].concat();
-        let encap = TunnelEncap::from_bytes(&big, false).unwrap();
+        let encap = TunnelEncap::from_bytes(&big).unwrap();
         let attr = PathAttribute {
-            flags: PathAttrFlag(encap.flags()),
+            flags: PathAttrFlag(opt_trans),
             value: PathAttrValue::TunnelEncap(encap),
         };
         let bytes = write_path_attribute(&attr, true);

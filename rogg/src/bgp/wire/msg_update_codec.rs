@@ -764,7 +764,6 @@ fn parse_attr_value(
     attr_type: &AttrType,
     attr_data: &[u8],
     format: MessageFormat,
-    partial: bool,
 ) -> Option<PathAttrValue> {
     let use_4byte_asn = format.use_4byte_asn;
 
@@ -899,7 +898,7 @@ fn parse_attr_value(
                 return None;
             }
         },
-        AttrType::TunnelEncap => match TunnelEncap::from_bytes(attr_data, partial) {
+        AttrType::TunnelEncap => match TunnelEncap::from_bytes(attr_data) {
             Some(tunnel_encap) => PathAttrValue::TunnelEncap(tunnel_encap),
             None => {
                 warn!("malformed Tunnel Encapsulation attribute per RFC 9012 Section 13");
@@ -1069,8 +1068,7 @@ pub(super) fn read_path_attribute(
                 ));
             }
 
-            let partial = attribute_flag.0 & PathAttrFlag::PARTIAL != 0;
-            match parse_attr_value(&attr_type, attr_data, format, partial) {
+            match parse_attr_value(&attr_type, attr_data, format) {
                 Some(value) => value,
                 None => {
                     // RFC 7606 Section 7.11: MP_REACH_NLRI -> session reset
@@ -1331,7 +1329,6 @@ pub(super) fn write_path_attribute(attr: &PathAttribute, use_4byte_asn: bool) ->
     // Set EXTENDED_LENGTH when the value exceeds 255 bytes (Unknown keeps its own flags).
     let base_flags = match &attr.value {
         PathAttrValue::Unknown { flags, .. } => *flags,
-        PathAttrValue::TunnelEncap(tunnel_encap) => tunnel_encap.flags(),
         _ => attr.flags.0,
     };
     let extended_len =

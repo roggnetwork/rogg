@@ -22,7 +22,7 @@ use rogg::bgp::wire::tunnel_encap::TunnelEncap;
 use rogg_fuzz::{check, hex};
 
 fuzz_target!(|data: &[u8]| {
-    let Some(attr) = TunnelEncap::from_bytes(data, false) else {
+    let Some(attr) = TunnelEncap::from_bytes(data) else {
         return;
     };
     let out = attr.to_bytes();
@@ -46,7 +46,7 @@ fuzz_target!(|data: &[u8]| {
         "{} cleans up to {valid:?}",
         hex(data)
     );
-    let again = TunnelEncap::from_bytes(&valid.to_bytes(), false);
+    let again = TunnelEncap::from_bytes(&valid.to_bytes());
     check!(
         "tunnel-encap-cleanup-decode",
         again.as_ref().map(|again| &again.tunnels) == Some(&valid.tunnels),
