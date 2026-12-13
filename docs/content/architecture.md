@@ -212,9 +212,14 @@ peer task owns both and picks one:
   (higher ASN on a tie, RFC 6286). The losing connection gets a CEASE.
 - If the dial fails, or the dialed connection dies first, the held one takes
   over.
-- An incoming connection while Established replaces the old session if
-  graceful restart was negotiated, so the routes are kept. Otherwise it is
-  rejected.
+- With graceful restart negotiated, a new connection from the peer while
+  Established is either the peer coming back after a restart, or the
+  losing connection of a simultaneous dial that the peer is about to
+  close. We keep the session and run the OPEN and KEEPALIVE exchange on
+  the new connection. If the peer completes it, the peer has restarted:
+  the new connection replaces the old session and the routes are kept.
+  If the peer closes it instead, we drop it and keep the session.
+  Without graceful restart, the new connection is rejected.
 
 ## Errors in UPDATEs (RFC 7606)
 

@@ -143,6 +143,8 @@ impl Peer {
                 }
             };
 
+            let pending_rx = self.conn_pending.as_mut().map(|p| &mut p.conn_mut().msg_rx);
+
             // RFC 4271 Section 9.2.1.1: send the queue once MRAI allows
             let next_send_time = if !self.send_queue.is_empty() {
                 Some(
@@ -206,6 +208,14 @@ impl Peer {
                             self.disconnect(true, PeerDownReason::RemoteNoNotification);
                             return false;
                         }
+                    }
+                }
+
+                // The held connection. If the peer restarted, the session
+                // moves to it, so leave this loop for the new session.
+                result = async { match pending_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+                    if self.on_pending_msg(result).await {
+                        return false;
                     }
                 }
 
