@@ -22,6 +22,7 @@ use crate::net::create_and_bind_tcp_socket;
 use crate::telemetry::Unit;
 use std::net::SocketAddr;
 use std::time::Duration;
+use tokio::time::sleep;
 
 const INITIAL_HOLD_TIME: Duration = Duration::from_secs(240);
 
@@ -73,42 +74,57 @@ impl Peer {
                 }
                 None => None,
             };
-            tokio::select! {
-                result = create_and_bind_tcp_socket(self.local_config.addr, peer_addr, md5_key.as_deref(), ttl_min, if_index) => {
-                    match result {
-                        Ok(stream) => {
-                            info!(peer_ip = %self.addr, "TCP connection established");
-                            let (rx, tx) = stream.into_split();
-                            self.conn = Some(TcpConnection::new(tx, rx));
-                            self.conn_dialed = true;
-                            self.connection_ready().await;
+            let dial = create_and_bind_tcp_socket(
+                self.local_config.addr,
+                peer_addr,
+                md5_key.as_deref(),
+                ttl_min,
+                if_index,
+            );
+            tokio::pin!(dial);
+            let connect_retry = sleep(Duration::from_secs(self.connect_retry_secs));
+            tokio::pin!(connect_retry);
+            loop {
+                tokio::select! {
+                    result = &mut dial => {
+                        match result {
+                            Ok(stream) => {
+                                info!(peer_ip = %self.addr, "TCP connection established");
+                                let (rx, tx) = stream.into_split();
+                                self.conn = Some(TcpConnection::new(tx, rx));
+                                self.conn_dialed = true;
+                                self.connection_ready().await;
+                            }
+                            Err(e) => {
+                                debug!(peer_ip = %self.addr, error = %e, "TCP connection failed");
+                                self.dial_ended(FsmEvent::TcpConnectionFails).await;
+                            }
                         }
-                        Err(e) => {
-                            debug!(peer_ip = %self.addr, error = %e, "TCP connection failed");
-                            self.try_process_event(&FsmEvent::TcpConnectionFails).await;
-                        }
+                        return false;
                     }
-                }
-                _ = tokio::time::sleep(Duration::from_secs(self.connect_retry_secs)) => {
-                    debug!(peer_ip = %self.addr, "ConnectRetryTimer expired");
-                    self.try_process_event(&FsmEvent::ConnectRetryTimerExpires).await;
-                }
-                op = self.peer_rx.recv() => {
-                    match op {
+                    _ = &mut connect_retry => {
+                        debug!(peer_ip = %self.addr, "ConnectRetryTimer expired");
+                        self.dial_ended(FsmEvent::ConnectRetryTimerExpires).await;
+                        return false;
+                    }
+                    op = self.peer_rx.recv() => match op {
                         Some(PeerOp::ManualStop) => {
                             self.try_process_event(&FsmEvent::ManualStop).await;
+                            return false;
                         }
-                        Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx }) => {
-                            // Adopt the accepted connection; the in-flight dial
-                            // is cancelled when its future drops.
-                            self.on_conn_accepted(tcp_tx, tcp_rx).await;
+                        // RFC 4271 Section 6.8: keep dialing. The peer may already
+                        // see our dial and resolve the collision on it.
+                        Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx })
+                            if self.conn_pending.is_none() =>
+                        {
+                            self.hold_collision_candidate(tcp_tx, tcp_rx);
                         }
                         Some(PeerOp::Shutdown(subcode)) => {
                             return self.shutdown_before_open(subcode).await;
                         }
                         None => return true,
                         _ => {}
-                    }
+                    },
                 }
             }
         }
