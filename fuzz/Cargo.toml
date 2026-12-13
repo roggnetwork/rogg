@@ -68,3 +68,10 @@ path = "fuzz_targets/conf_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tunnel_encap"
+path = "fuzz_targets/tunnel_encap.rs"
+test = false
+doc = false
+bench = false

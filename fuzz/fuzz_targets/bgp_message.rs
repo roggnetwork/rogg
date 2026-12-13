@@ -87,6 +87,11 @@ fn update_checks(fmt: MessageFormat, body: &[u8], first: &UpdateMessage, second:
     same("cluster_list", first.cluster_list(), second.cluster_list());
     same("ls_attr", first.ls_attr(), second.ls_attr());
     same(
+        "tunnel_encap",
+        first.tunnel_encap().map(|attr| attr.to_bytes()),
+        second.tunnel_encap().map(|attr| attr.to_bytes()),
+    );
+    same(
         "unknown_attrs",
         first.unknown_attrs(),
         second.unknown_attrs(),

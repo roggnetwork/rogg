@@ -23,6 +23,7 @@ use super::msg_update_types::{
     PathAttrFlag, PathAttrValue, PathAttribute,
 };
 use super::multiprotocol::{Afi, AfiSafi, Safi};
+use super::tunnel_encap::TunnelEncap;
 use super::utils::{is_valid_unicast_ipv4, parse_nlri_list, parse_nlri_v6_list, ParserError};
 use crate::bgp::log::warn;
 use crate::net::IpNetwork;
@@ -96,6 +97,7 @@ pub(super) fn validate_attribute_length(
         AttrType::As4Path => true,       // Variable length (RFC 6793)
         AttrType::As4Aggregator => true, // Variable length - validation in parser (RFC 6793)
         AttrType::LinkState => true,     // Variable length (RFC 9552)
+        AttrType::TunnelEncap => true,   // Validated when decoded (RFC 9012 Section 13)
         AttrType::LargeCommunities => attr_len > 0 && attr_len.is_multiple_of(12), // Non-zero multiple of 12
     };
 
@@ -896,6 +898,13 @@ fn parse_attr_value(
                 return None;
             }
         },
+        AttrType::TunnelEncap => match TunnelEncap::from_bytes(attr_data) {
+            Some(tunnel_encap) => PathAttrValue::TunnelEncap(tunnel_encap),
+            None => {
+                warn!("malformed Tunnel Encapsulation attribute per RFC 9012 Section 13");
+                return None;
+            }
+        },
         AttrType::LinkState => match parse_ls_attr(attr_data) {
             Some(ls_attr) => PathAttrValue::LsAttr(ls_attr),
             None => {
@@ -1313,6 +1322,7 @@ pub(super) fn write_path_attribute(attr: &PathAttribute, use_4byte_asn: bool) ->
             agg_bytes
         }
         PathAttrValue::LsAttr(ls_attr) => ls_attr.raw.clone(),
+        PathAttrValue::TunnelEncap(tunnel_encap) => tunnel_encap.to_bytes(),
         PathAttrValue::Unknown { data, .. } => data.clone(),
     };
 
@@ -1349,6 +1359,7 @@ pub(super) fn write_path_attribute(attr: &PathAttribute, use_4byte_asn: bool) ->
         PathAttrValue::As4Aggregator(_) => AttrType::As4Aggregator as u8,
         PathAttrValue::LargeCommunities(_) => AttrType::LargeCommunities as u8,
         PathAttrValue::LsAttr(_) => AttrType::LinkState as u8,
+        PathAttrValue::TunnelEncap(_) => AttrType::TunnelEncap as u8,
         PathAttrValue::Unknown { type_code, .. } => *type_code,
     };
     bytes.push(attr_type);
