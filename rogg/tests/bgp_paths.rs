@@ -812,83 +812,93 @@ async fn test_atomic_aggregate_propagation() {
 }
 
 #[tokio::test]
-async fn test_unknown_optional_attribute_handling_transitive() {
-    test_unknown_optional_attribute_handling(
-        attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
-        vec![UnknownAttribute {
-            attr_type: 200,
-            flags: (attr_flags::OPTIONAL | attr_flags::TRANSITIVE | attr_flags::PARTIAL) as u32,
-            value: vec![0xde, 0xad, 0xbe, 0xef],
-        }],
-    )
-    .await;
-}
+async fn test_unknown_optional_attribute_propagation() {
+    // RFC 4271 Section 5: unrecognized transitive attributes are passed along
+    // with the Partial bit set, non-transitive ones are not, iBGP included.
+    //
+    // Topology: FakePeer(AS65001) -> S2(AS65002) -> S3(AS65002) -> S4(AS65003)
+    //                            eBGP            iBGP            eBGP
+    let cases = [
+        (
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
+            vec![UnknownAttribute {
+                attr_type: 200,
+                flags: (attr_flags::OPTIONAL | attr_flags::TRANSITIVE | attr_flags::PARTIAL) as u32,
+                value: vec![0xde, 0xad, 0xbe, 0xef],
+            }],
+        ),
+        (attr_flags::OPTIONAL, vec![]),
+    ];
 
-#[tokio::test]
-async fn test_unknown_optional_attribute_handling_non_transitive() {
-    test_unknown_optional_attribute_handling(attr_flags::OPTIONAL, vec![]).await;
-}
+    for (flags, expected_unknown_attrs) in cases {
+        let [server2, server3, server4] =
+            &mut create_asn_chain([65002, 65002, 65003], Some(300)).await;
 
-async fn test_unknown_optional_attribute_handling(
-    attr_flags: u8,
-    expected_unknown_attrs: Vec<UnknownAttribute>,
-) {
-    // Topology: FakePeer(S1) -> S2(AS65002) -> S3(AS65003)
-    //                            iBGP            eBGP
-    let [server2, server3] = &mut create_asn_chain([65002, 65003], Some(300)).await;
+        server2
+            .client
+            .add_peer(
+                "127.0.0.1".to_string(),
+                Some(SessionConfig {
+                    passive_mode: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        // RFC 8212: eBGP peers need explicit accept-all policies
+        apply_permit_all(server2, "127.0.0.1").await;
 
-    // Add passive peer for FakePeer connection
-    server2
-        .client
-        .add_peer(
-            "127.0.0.1".to_string(),
-            Some(SessionConfig {
-                passive_mode: Some(true),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let mut server1 = FakePeer::connect(None, server2).await;
+        server1
+            .handshake_open(65001, Ipv4Addr::new(9, 9, 9, 9), 300)
+            .await;
+        server1.handshake_keepalive().await;
 
-    let mut server1 = FakePeer::connect(None, server2).await;
-    server1
-        // iBGP with server2: router-id must differ from server2's own
-        // (RFC 6286 2.2 rejects an internal peer presenting our identifier)
-        .handshake_open(65002, std::net::Ipv4Addr::new(9, 9, 9, 9), 300)
+        let unknown_attr = build_attr_bytes(flags, 200, 4, &[0xde, 0xad, 0xbe, 0xef]);
+        let msg = build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_2byte(vec![65001]),
+                &attr_next_hop(Ipv4Addr::new(10, 0, 0, 1)),
+                &unknown_attr,
+            ],
+            &[24, 192, 168, 1],
+            None,
+        );
+        server1.send_raw(&msg).await;
+
+        poll_rib(&[
+            (
+                &*server3,
+                vec![expected_route(
+                    "192.168.1.0/24",
+                    PathParams {
+                        as_path: vec![as_sequence(vec![65001])],
+                        next_hop: "10.0.0.1".to_string(),
+                        peer_address: server2.address.to_string(),
+                        origin: Some(Origin::Igp),
+                        local_pref: Some(100),
+                        unknown_attributes: expected_unknown_attrs.clone(),
+                        ..Default::default()
+                    },
+                )],
+            ),
+            (
+                &*server4,
+                vec![expected_route(
+                    "192.168.1.0/24",
+                    PathParams {
+                        as_path: vec![as_sequence(vec![65002, 65001])],
+                        origin: Some(Origin::Igp),
+                        unknown_attributes: expected_unknown_attrs,
+                        ..PathParams::from_peer(server3)
+                    },
+                )],
+            ),
+        ])
         .await;
-    server1.handshake_keepalive().await;
-
-    let origin_attr = build_attr_bytes(attr_flags::TRANSITIVE, attr_type_code::ORIGIN, 1, &[0]);
-    let as_path_attr = build_attr_bytes(attr_flags::TRANSITIVE, attr_type_code::AS_PATH, 0, &[]);
-    let next_hop_attr = build_attr_bytes(
-        attr_flags::TRANSITIVE,
-        attr_type_code::NEXT_HOP,
-        4,
-        &[10, 0, 0, 1],
-    );
-    let unknown_attr = build_attr_bytes(attr_flags, 200, 4, &[0xde, 0xad, 0xbe, 0xef]);
-
-    let nlri = vec![24, 192, 168, 1];
-    let msg = build_raw_update(
-        &[],
-        &[&origin_attr, &as_path_attr, &next_hop_attr, &unknown_attr],
-        &nlri,
-        None,
-    );
-
-    server1.send_raw(&msg).await;
-
-    poll_rib(&[(
-        server3,
-        vec![expected_route(
-            "192.168.1.0/24",
-            PathParams {
-                unknown_attributes: expected_unknown_attrs,
-                ..PathParams::from_peer(server2)
-            },
-        )],
-    )])
-    .await;
+    }
 }
 
 #[tokio::test]
