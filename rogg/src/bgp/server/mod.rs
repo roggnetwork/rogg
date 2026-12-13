@@ -439,6 +439,11 @@ impl<K: Eq + Hash + Copy> ServerOpTimers<K> {
         }
     }
 
+    /// True if a timer exists for the key.
+    pub fn contains(&self, key: &K) -> bool {
+        self.timers.contains_key(key)
+    }
+
     /// Keys with running timers.
     pub fn keys(&self) -> Vec<K> {
         self.timers.keys().copied().collect()
@@ -1663,5 +1668,24 @@ mod tests {
             ..Default::default()
         };
         assert!(conn.has_enhanced_route_refresh());
+    }
+
+    #[tokio::test]
+    async fn test_server_op_timers_contains() {
+        let (op_tx, _op_rx) = mpsc::unbounded_channel();
+        let ipv4 = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
+        let ipv6 = AfiSafi::new(Afi::Ipv6, Safi::Unicast);
+        let op = ServerOp::LlgrTimerExpired {
+            peer_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            afi_safi: ipv4,
+        };
+        let mut timers = ServerOpTimers::new();
+
+        assert!(!timers.contains(&ipv4));
+        timers.run(ipv4, 3600, op, op_tx);
+        assert!(timers.contains(&ipv4));
+        assert!(!timers.contains(&ipv6));
+        timers.cancel(&ipv4);
+        assert!(!timers.contains(&ipv4));
     }
 }
