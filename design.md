@@ -27,7 +27,7 @@ anything that should last into `docs/content/architecture.md`.
   daemon runs.
 - Changes made through the API are saved to `rogg.conf`, so they survive a
   restart. Rejected: keeping them only in memory and having the caller
-  replay them after a restart, like GoBGP.
+  replay them after a restart.
 - Plain text in the `rogg.conf` language, kept as written.
   Rejected: SQLite. Policy as tables is too complex, and plain text is
   better for people and AI.

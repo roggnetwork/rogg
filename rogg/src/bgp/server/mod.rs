@@ -863,10 +863,7 @@ impl BgpServer {
     /// removed, restart changed. Admin-down, graceful shutdown and policy
     /// changes keep the session. Returns the peers whose graceful shutdown
     /// or policies changed.
-    pub(crate) async fn reconfigure_peers(
-        &mut self,
-        new: &BgpConfig,
-    ) -> Vec<IpAddr> {
+    pub(crate) async fn reconfigure_peers(&mut self, new: &BgpConfig) -> Vec<IpAddr> {
         let old_ips: Vec<IpAddr> = self
             .config
             .peers
@@ -932,7 +929,7 @@ impl BgpServer {
             return false;
         };
         entry.admin_state = AdminState::Up;
-        // RFC 4271: ManualStart for admin-enabled peers
+        // RFC 4271 Section 8.1.2: ManualStart for admin-enabled peers.
         let _ = entry.peer_tx.send(if passive {
             PeerOp::ManualStartPassive
         } else {
@@ -962,12 +959,12 @@ impl BgpServer {
         let new_by_addr: HashMap<SocketAddr, &BmpConfig> = new
             .bmp_servers
             .iter()
-            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|bmp| bmp.addr.parse::<SocketAddr>().ok().map(|addr| (addr, bmp)))
             .collect();
         let old_by_addr: HashMap<SocketAddr, &BmpConfig> = old
             .bmp_servers
             .iter()
-            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|bmp| bmp.addr.parse::<SocketAddr>().ok().map(|addr| (addr, bmp)))
             .collect();
 
         for addr in old_by_addr.keys() {
@@ -1025,12 +1022,24 @@ impl BgpServer {
         let new_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = new
             .rpki_caches
             .iter()
-            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|cache| {
+                cache
+                    .addr
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .map(|addr| (addr, cache))
+            })
             .collect();
         let old_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = old
             .rpki_caches
             .iter()
-            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|cache| {
+                cache
+                    .addr
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .map(|addr| (addr, cache))
+            })
             .collect();
 
         for addr in old_by_addr.keys() {
@@ -1378,6 +1387,7 @@ mod tests {
     use crate::bgp::policy::{Policy, DEFAULT_DENY_ALL, DEFAULT_PERMIT_ALL};
     use crate::bgp::wire::multiprotocol::{Afi, Safi};
     use crate::conf::testutil::TempDir;
+    use std::fs;
     use std::net::{Ipv4Addr, SocketAddrV6};
 
     #[cfg(target_os = "linux")]
@@ -1407,7 +1417,7 @@ mod tests {
             .with_listen_addr("127.0.0.1:0".parse().unwrap());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rogg.conf");
-        std::fs::write(&path, config.to_conf_str().unwrap()).unwrap();
+        fs::write(&path, config.to_conf_str().unwrap()).unwrap();
         let server = BgpServer::new(path).expect("valid config");
         (server, dir)
     }

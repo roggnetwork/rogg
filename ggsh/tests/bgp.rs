@@ -278,7 +278,7 @@ commit
 #[tokio::test]
 async fn configure_exit_discards() {
     let rogg = Rogg::new(SEED_EMPTY).await;
-    let before = std::fs::read_to_string(rogg.config_path()).unwrap();
+    let before = fs::read_to_string(rogg.config_path()).unwrap();
 
     rogg.ggsh(
         "configure
@@ -289,7 +289,7 @@ exit
 ",
     );
 
-    let after = std::fs::read_to_string(rogg.config_path()).unwrap();
+    let after = fs::read_to_string(rogg.config_path()).unwrap();
     assert_eq!(before, after, "exit must not touch rogg.conf");
     assert!(rogg.client.get_peers().await.unwrap().is_empty());
 }
@@ -375,7 +375,7 @@ commit
 ",
     );
 
-    let text = std::fs::read_to_string(rogg.config_path()).unwrap();
+    let text = fs::read_to_string(rogg.config_path()).unwrap();
     assert!(text.starts_with(head), "{}", text);
     assert!(text.ends_with(tail), "{}", text);
     assert!(text.contains(own_lines), "{}", text);

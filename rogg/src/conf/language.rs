@@ -579,10 +579,12 @@ pub fn blocks(input: &str) -> Result<Vec<Block>, ParseError> {
             TokenKind::Newline if depth == 0 => header.clear(),
             TokenKind::OpenBrace => {
                 if depth == 0 {
-                    let start = header.first().map_or(token.span.start, |t| t.span.start);
+                    let start = header
+                        .first()
+                        .map_or(token.span.start, |first| first.span.start);
                     let words = header
                         .drain(..)
-                        .filter_map(|t| match &t.kind {
+                        .filter_map(|header_token| match &header_token.kind {
                             TokenKind::Word(word) => Some(word.clone()),
                             _ => None,
                         })

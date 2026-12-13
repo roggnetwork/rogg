@@ -324,8 +324,7 @@ impl BgpServer {
                 statements,
                 response,
             } => {
-                self.handle_add_policy(name, statements, response)
-                    .await;
+                self.handle_add_policy(name, statements, response).await;
             }
             MgmtOp::RemovePolicy { name, response } => {
                 self.handle_remove_policy(name, response).await;
@@ -385,9 +384,7 @@ impl BgpServer {
                 expected_hash,
                 response,
             } => {
-                let result = self
-                    .handle_apply_config(text, expected_hash)
-                    .await;
+                let result = self.handle_apply_config(text, expected_hash).await;
                 let _ = response.send(result);
             }
             // Handled by the server loop, which exits after it.
@@ -667,10 +664,7 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    async fn handle_add_routes(
-        &mut self,
-        routes: Vec<(RouteKey, PathAttrs)>,
-    ) -> Result<(), Error> {
+    async fn handle_add_routes(&mut self, routes: Vec<(RouteKey, PathAttrs)>) -> Result<(), Error> {
         let identifier = self.config.bgp_ls.instance_id;
         let mut ip_entries = Vec::new();
         let mut ls_entries = Vec::new();
@@ -692,10 +686,7 @@ impl BgpServer {
         save_originates(self, ip_entries, ls_entries).await
     }
 
-    async fn handle_remove_route(
-        &mut self,
-        key: RouteKey,
-    ) -> Result<(), Error> {
+    async fn handle_remove_route(&mut self, key: RouteKey) -> Result<(), Error> {
         info!(?key, "removing route via request");
         let key = match key {
             RouteKey::LinkState(nlri) => {
@@ -913,7 +904,7 @@ impl BgpServer {
             .config
             .rpki_caches
             .iter()
-            .any(|c| c.addr.parse::<SocketAddr>().ok() == Some(addr));
+            .any(|cache| cache.addr.parse::<SocketAddr>().ok() == Some(addr));
         if !exists {
             let _ = response.send(Err(Error::NotFound(format!(
                 "RPKI cache {} not found",

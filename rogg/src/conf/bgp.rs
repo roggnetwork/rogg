@@ -2497,9 +2497,8 @@ fn large_community_set_block_to_config(block: &LargeCommunitySetBlock) -> LargeC
     }
 }
 
-/// Convert a runtime `PrefixSetConfig` into a `PrefixListBlock`. Entries
-/// whose `masklength_range` string fails to parse fall back to no range
-/// (rare; grammar accepts the same shapes the runtime emits).
+/// The `prefix-list` block for `set`. An entry whose `masklength_range`
+/// doesn't parse gets no range.
 fn prefix_set_to_block(set: &PrefixSetConfig) -> Result<PrefixListBlock, String> {
     let mut prefixes = Vec::new();
     for entry in &set.prefixes {

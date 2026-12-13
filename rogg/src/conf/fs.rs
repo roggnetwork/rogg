@@ -109,7 +109,10 @@ fn splice_service_block(text: &str, kind: &str, block: &str) -> Result<String, S
 /// newline after its closing brace.
 fn find_service_block(text: &str, kind: &str) -> Result<Option<Range<usize>>, String> {
     let blocks = blocks(text).map_err(|e| e.to_string())?;
-    let Some(block) = blocks.into_iter().find(|b| b.header == ["service", kind]) else {
+    let Some(block) = blocks
+        .into_iter()
+        .find(|found| found.header == ["service", kind])
+    else {
         return Ok(None);
     };
     let mut end = block.span.end;
@@ -174,9 +177,7 @@ pub fn prev_path_for(path: &Path) -> PathBuf {
     PathBuf::from(prev)
 }
 
-/// Default path for `rogg.conf`: `/etc/rogg/rogg.conf`. System daemon
-/// config lives under `/etc/`, matching FRR (`/etc/frr/`) and BIRD
-/// (`/etc/bird/`). Callers can override with `--config <path>`.
+/// Default path for `rogg.conf`: `/etc/rogg/rogg.conf`.
 pub fn default_config_path() -> PathBuf {
     PathBuf::from("/etc/rogg/rogg.conf")
 }
@@ -284,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bind_socket() {
+    fn test_bind_socket_replaces_only_a_stale_socket() {
         let dir = TestDir::new();
         let path = dir.0.path().join("run").join("rogg-bgpd.sock");
 

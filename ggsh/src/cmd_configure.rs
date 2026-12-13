@@ -120,7 +120,10 @@ async fn rebase_candidate(shell: &mut Shell) -> Result<(), String> {
 /// candidate stays as it was.
 fn rebase_onto(shell: &mut Shell, config: ConfigSnapshot) -> Result<(), String> {
     let old = shell.candidate.take();
-    let edits = old.as_ref().map(|c| c.edits.clone()).unwrap_or_default();
+    let edits = old
+        .as_ref()
+        .map(|candidate| candidate.edits.clone())
+        .unwrap_or_default();
     let replayed = replay_edits(shell, config, edits);
     if replayed.is_err() {
         shell.candidate = old;
@@ -167,7 +170,7 @@ pub async fn show_diff(shell: &mut Shell) -> Result<(), String> {
     let candidate = shell
         .candidate
         .as_ref()
-        .map(|c| c.config.clone())
+        .map(|candidate| candidate.config.clone())
         .ok_or_else(|| "no candidate config".to_string())?;
     let running = parse_config(&fetch_config(shell).await?.text)?;
 

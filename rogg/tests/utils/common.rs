@@ -3291,8 +3291,7 @@ pub async fn apply_permit_all_routes(server1: &TestServer, server2: &TestServer)
 }
 
 /// Attach `policy_name` to whichever of the peer's IPv4-unicast,
-/// IPv6-unicast and BGP-LS families it has, in `direction`. Tests that need
-/// single-family attachment should call `set_policy_assignment` directly.
+/// IPv6-unicast and BGP-LS families it has, in `direction`.
 pub async fn apply_policy_to_common_families(
     server: &TestServer,
     peer_addr: &str,

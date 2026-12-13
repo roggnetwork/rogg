@@ -15,7 +15,6 @@
 //! BGP-side commit orchestration. `commit_config` validates the new config,
 //! writes `rogg.conf`, then applies it in memory. Also converts between
 //! `originate` and `originate-ls` config and Loc-RIB routes.
-//! Disk primitives live in `crate::conf::fs`.
 
 use super::Error;
 use super::{rpki_cache_to_transport, BgpServer, SERVICE_KIND};
@@ -98,10 +97,7 @@ pub(crate) async fn change_config(
 
 /// Validate, write and apply a `service bgp` block. A failed validation or
 /// write changes nothing.
-async fn apply_body(
-    server: &mut BgpServer,
-    body: BgpServiceBody,
-) -> Result<(), Error> {
+async fn apply_body(server: &mut BgpServer, body: BgpServiceBody) -> Result<(), Error> {
     let new_config = BgpConfig::from_body(&body).map_err(Error::InvalidArgument)?;
     let validated = validate_config(&server.config, new_config)?;
     write_config(server, &block_text(&body))?;
@@ -149,11 +145,7 @@ fn write_config(server: &BgpServer, text: &str) -> Result<(), Error> {
 
 /// Apply a validated config, written as `body`, in memory. Runtime
 /// failures, such as a listener bind, are logged.
-async fn apply_config(
-    server: &mut BgpServer,
-    validated: ValidatedConfig,
-    body: BgpServiceBody,
-) {
+async fn apply_config(server: &mut BgpServer, validated: ValidatedConfig, body: BgpServiceBody) {
     let ValidatedConfig { config, policy_ctx } = validated;
     server.config_body = body;
     let old_config = server.config.clone();

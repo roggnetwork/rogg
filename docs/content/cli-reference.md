@@ -185,7 +185,7 @@ show candidate          # The in-memory candidate (config-bgp only)
 
 ### Commit Constraints
 
-A commit that changes `asn`, `router-id` or `listen-addr` is rejected. Edit `rogg.conf` and restart the daemon instead. A commit that changes a peer's settings resets that peer's session. Changes to `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
+A commit that changes `asn`, `router-id` or `listen-addr` is rejected. Stop the daemon, edit `rogg.conf` and start it again instead. A commit that changes a peer's settings resets that peer's session. Changes to the peer's name, `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
 
 ## Scripting
 

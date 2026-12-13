@@ -63,7 +63,7 @@ service bgp {
 
 `listen-addr` is only where we accept connections. A `listen-addr` of `[::]` accepts both IPv4 and IPv6 peers. To set the source IP of the connections we open, use `local-addr` on the peer.
 
-Every field can change at runtime. Changing `asn` or `router-id` resets all sessions.
+`asn`, `router-id` and `listen-addr` can't change while the daemon runs, since they affect every session. To change them, stop the daemon, edit `rogg.conf` and start it again. Everything else can change at runtime.
 
 ## Peer Block
 
@@ -143,7 +143,7 @@ To peer with an IPv6 link-local address, add the interface it is on after a `%`,
 
 `llgr { ... }` sets Long-Lived Graceful Restart (RFC 9494): `enabled` (default `true`), `stale-time` in seconds, and one `family <afi> <safi>` line per family. LLGR needs Graceful Restart. An `llgr` block in `service bgp` applies to every peer without its own.
 
-Changing a peer resets its session, except for `admin-down`, `graceful-shutdown` and policy assignment, which apply to the running session.
+Changing a peer resets its session, except for its name, `admin-down`, `graceful-shutdown` and policy assignment, which apply to the running session.
 
 A peer cannot be both `rr-client` and `rs-client`. `rs-client` is also incompatible with receiving multiple paths (route servers use send-only ADD-PATH per RFC 7947).
 

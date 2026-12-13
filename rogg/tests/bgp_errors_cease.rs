@@ -448,10 +448,7 @@ async fn test_remove_peer_sends_cease_notification() {
         assert_metric(
             &server,
             metrics::TCP_CONNECTION_COUNT,
-            &[
-                ("Peer", &peer.addr.to_string()),
-                ("Direction", direction),
-            ],
+            &[("Peer", &peer.addr.to_string()), ("Direction", direction)],
             &[],
         )
         .await;

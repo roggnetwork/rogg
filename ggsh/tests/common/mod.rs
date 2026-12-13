@@ -20,8 +20,8 @@
 #![allow(dead_code)]
 
 use std::env;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -50,11 +50,11 @@ impl Rogg {
     pub async fn new(seed_conf: &str) -> Self {
         let tempdir = TempDir::new().expect("create harness tempdir");
         let config_path = tempdir.path().join("rogg.conf");
-        std::fs::write(&config_path, seed_conf).expect("write seed rogg.conf");
+        fs::write(&config_path, seed_conf).expect("write seed rogg.conf");
 
         let grpc_socket = tempdir.path().join("rogg-bgpd.sock");
         let state_dir = tempdir.path().join("state");
-        std::fs::create_dir_all(&state_dir).expect("create harness scratch dir");
+        fs::create_dir_all(&state_dir).expect("create harness scratch dir");
 
         let bgpd_bin = bgpd_bin_path();
         let mut daemon = Command::new(&bgpd_bin)
@@ -182,7 +182,7 @@ impl Rogg {
                 std::ptr::null_mut(),
             )
         };
-        assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+        assert_eq!(rc, 0, "openpty: {}", io::Error::last_os_error());
 
         let pty = unsafe { File::from_raw_fd(pty_fd) };
         let tty = unsafe { OwnedFd::from_raw_fd(tty_fd) };
@@ -199,10 +199,10 @@ impl Rogg {
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
+                    return Err(io::Error::last_os_error());
                 }
                 if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
+                    return Err(io::Error::last_os_error());
                 }
                 Ok(())
             });
@@ -273,7 +273,7 @@ impl Rogg {
     pub fn stop(&mut self) -> ExitStatus {
         // SAFETY: kill(2) on our own child's pid.
         let rc = unsafe { libc::kill(self.daemon.id() as libc::pid_t, libc::SIGTERM) };
-        assert_eq!(rc, 0, "kill: {}", std::io::Error::last_os_error());
+        assert_eq!(rc, 0, "kill: {}", io::Error::last_os_error());
         self.daemon.wait().expect("wait daemon")
     }
 
@@ -328,8 +328,8 @@ fn bin_path(env_var: &str, name: &str) -> PathBuf {
     );
 }
 
-/// Wait until the daemon answers gRPC at `url`. Aborts early if the
-/// process exited, so failures point at the daemon rather than a timeout.
+/// Wait until the daemon answers gRPC at `url`. Fails early if the daemon
+/// exited.
 async fn wait_for_grpc(
     url: &str,
     daemon: &mut Child,
