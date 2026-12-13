@@ -82,7 +82,8 @@ async fn setup_llgr(gr_restart_time: u16, llgr_stale_time: u32) -> (TestServer, 
     (server, fake)
 }
 
-/// Helper: announce 10.0.0.0/24 from a FakePeer and wait for it to appear.
+/// Helper: announce 10.0.0.0/24 from a FakePeer and wait for it to appear
+/// with the next hop.
 async fn announce_default_route(server: &TestServer, fake: &mut FakePeer, next_hop: Ipv4Addr) {
     let update = build_raw_update(
         &[],
@@ -103,7 +104,12 @@ async fn announce_default_route(server: &TestServer, fake: &mut FakePeer, next_h
                 .client
                 .list_routes(ListRoutesRequest::default())
                 .await
-                .is_ok_and(|routes| routes.iter().any(|r| route_has_prefix(r, "10.0.0.0/24")))
+                .is_ok_and(|routes| {
+                    routes.iter().any(|r| {
+                        route_has_prefix(r, "10.0.0.0/24")
+                            && r.paths.iter().any(|p| p.next_hop == next_hop.to_string())
+                    })
+                })
         },
         "Timeout waiting for route 10.0.0.0/24 to appear",
     )
@@ -739,14 +745,19 @@ async fn test_llgr_restart_time_zero() {
 }
 
 /// Peer restarts again before re-sending its routes or EoR.
-/// GR: the stale route is deleted at the second drop (RFC 4724 Section 4.2).
+/// GR: the stale route is deleted at the next drop (RFC 4724 Section 4.2),
+/// also when it was re-sent after an earlier restart.
 /// LLGR: the LLGR timer is not reset (RFC 9494 Section 4.2).
 #[tokio::test]
 async fn test_consecutive_restart() {
-    // (phase, gr_restart_time, llgr_stale_time)
-    let cases = [("GR", 120, 0), ("LLGR", 1, 2)];
+    // (phase, gr_restart_time, llgr_stale_time, re-send the route per restart)
+    let cases: [(&str, u16, u32, &[bool]); 3] = [
+        ("GR", 120, 0, &[false]),
+        ("GR re-sent once", 120, 0, &[true, false]),
+        ("LLGR", 1, 2, &[false]),
+    ];
 
-    for (phase, gr_restart_time, llgr_stale_time) in cases {
+    for (phase, gr_restart_time, llgr_stale_time, resends) in cases {
         let (server, mut fake) = setup_llgr(gr_restart_time, llgr_stale_time).await;
         announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 2)).await;
         drop(fake.stream.take());
@@ -757,24 +768,25 @@ async fn test_consecutive_restart() {
             // the first drop. A reset timer would push it past the timeout.
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        poll_peer_not_established(&server, "127.0.0.2").await;
 
-        let mut fake2 = FakePeer::connect(Some("127.0.0.2"), &server).await;
-        fake2.read_open().await;
-        fake2
-            .send_open_with_llgr(
+        for &resend in resends {
+            poll_peer_not_established(&server, "127.0.0.2").await;
+            let mut fake = FakePeer::connect_and_handshake_llgr(
+                Some("127.0.0.2"),
+                &server,
                 65002,
                 Ipv4Addr::new(2, 2, 2, 2),
-                90,
                 gr_restart_time,
                 llgr_stale_time,
             )
             .await;
-        fake2.asn = 65002;
-        fake2.send_keepalive().await;
-        fake2.read_keepalive().await;
-        poll_peer_established(&server, "127.0.0.2").await;
-        drop(fake2.stream.take());
+            poll_peer_established(&server, "127.0.0.2").await;
+            if resend {
+                // New next hop, so we wait until the re-sent route is installed.
+                announce_default_route(&server, &mut fake, Ipv4Addr::new(127, 0, 0, 3)).await;
+            }
+            drop(fake.stream.take());
+        }
 
         poll_routes_swept(
             &server,

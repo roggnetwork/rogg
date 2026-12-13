@@ -167,7 +167,10 @@ routes while it sends them again, then remove the ones it didn't resend.
 ```
 
 - **Graceful restart** marks when the session drops and sweeps when the
-  peer sends End-of-RIB or the restart timer expires.
+  peer sends End-of-RIB or the restart timer expires. If the session drops
+  again first, routes still stale from the last restart are removed. The
+  server remembers which families a restart marked, so routes stale only
+  from a route refresh are kept.
 - **LLGR** keeps stale routes longer at low preference. When it starts,
   routes tagged NO_LLGR are dropped and the rest are tagged LLGR_STALE.
 - **Route refresh** marks when the peer sends a BoRR and sweeps on EoRR or
@@ -207,7 +210,8 @@ peer task owns both and picks one:
   as a candidate.
 - When the peer's first OPEN arrives, the side with the higher BGP ID wins
   (higher ASN on a tie, RFC 6286). The losing connection gets a CEASE.
-- If the dialed connection dies first, the held one takes over.
+- If the dial fails, or the dialed connection dies first, the held one takes
+  over.
 - An incoming connection while Established replaces the old session if
   graceful restart was negotiated, so the routes are kept. Otherwise it is
   rejected.

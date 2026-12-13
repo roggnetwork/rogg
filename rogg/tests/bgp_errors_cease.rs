@@ -333,6 +333,67 @@ async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
     }
 }
 
+/// Routes we treat as withdraw don't count toward max-prefix.
+#[tokio::test]
+async fn test_max_prefix_ignores_withdrawn_routes() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                passive_mode: Some(true),
+                max_prefix: Some(MaxPrefixSetting {
+                    limit: 2,
+                    action: MaxPrefixAction::Terminate as i32,
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    apply_permit_all(&server, "127.0.0.2").await;
+    let mut peer = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_capability_4byte_asn(65002)]),
+    )
+    .await;
+
+    // 3 prefixes with our AS in the AS_PATH, then 2 valid ones
+    let next_hop = attr_next_hop(Ipv4Addr::new(127, 0, 0, 2));
+    for (as_path, nlri) in [
+        (
+            vec![65002, 65001],
+            vec![24, 10, 9, 1, 24, 10, 9, 2, 24, 10, 9, 3],
+        ),
+        (vec![65002], vec![24, 10, 0, 1, 24, 10, 0, 2]),
+    ] {
+        let attrs = [
+            attr_origin_igp(),
+            attr_as_path_4byte(as_path),
+            next_hop.clone(),
+        ];
+        let attrs: Vec<&[u8]> = attrs.iter().map(|attr| attr.as_slice()).collect();
+        peer.send_raw(&build_raw_update(&[], &attrs, &nlri, None))
+            .await;
+    }
+
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .is_ok_and(|routes| routes.len() == 2)
+        },
+        "Timeout waiting for the 2 valid routes",
+    )
+    .await;
+}
+
 /// RemovePeer sends Cease/PeerDeconfigured and closes the connection. During
 /// DelayOpen (Connect/Active) Cease is only sent with SendNOTIFICATIONwithoutOPEN
 /// (RFC 4271 Section 8.2.2).

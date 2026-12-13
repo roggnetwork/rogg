@@ -362,6 +362,52 @@ async fn test_enhanced_rr_stale_ttl_expiry() {
     .await;
 }
 
+/// A GR peer that drops after BoRR keeps its routes as GR-stale. BoRR
+/// staleness is not a previous restart (RFC 4724 Section 4.2).
+#[tokio::test]
+async fn test_gr_drop_after_borr_keeps_routes() {
+    let mut config = test_config(65001, 1);
+    config
+        .insert_peer(ConfPeerConfig {
+            address: "127.0.0.2".to_string(),
+            passive_mode: true,
+            idle_hold_time_secs: Some(0),
+            ..Default::default()
+        })
+        .unwrap();
+    let server = start_test_server(config).await;
+    let mut fake = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            vec![2, 0],
+            build_enhanced_route_refresh_capability(),
+            build_capability_4byte_asn(65002),
+            build_gr_capability(120, false),
+        ]),
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_permit_all(&server, "127.0.0.2").await;
+
+    fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+    fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await;
+
+    // Drop TCP without NOTIFICATION mid refresh.
+    drop(fake.stream.take());
+    poll_peer_not_established(&server, "127.0.0.2").await;
+
+    poll_while(
+        || async { has_route(&server, "10.0.1.0/24").await },
+        Duration::from_secs(2),
+        "GR drop after BoRR deleted the route",
+    )
+    .await;
+}
+
 /// RFC 7313: EoRR sweeps all stale routes when none are re-advertised.
 #[tokio::test]
 async fn test_eorr_sweeps_all_routes() {
