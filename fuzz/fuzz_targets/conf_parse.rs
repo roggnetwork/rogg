@@ -33,14 +33,22 @@ fuzz_target!(|data: &[u8]| {
     };
     let printed = root.to_string();
     let again = parse(&printed);
-    // One id per kind of parse error, digits dropped: one per printer bug.
+    // One id per kind of parse error, digits and quoted tokens dropped: one
+    // per printer bug.
     let id = match &again {
         Ok(_) => "conf-roundtrip:differs".to_string(),
         Err(err) => {
+            let mut in_quote = false;
             let kind: String = err
                 .message
                 .chars()
-                .filter(|c| !c.is_ascii_digit())
+                .filter(|c| {
+                    if *c == '\'' {
+                        in_quote = !in_quote;
+                        return false;
+                    }
+                    !in_quote && !c.is_ascii_digit()
+                })
                 .take(40)
                 .collect();
             format!(
