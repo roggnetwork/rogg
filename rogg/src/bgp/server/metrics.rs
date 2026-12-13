@@ -218,8 +218,8 @@ impl BgpServer {
     }
 }
 
-/// Cap on how long one collection waits for peer-task statistics replies.
-const STATS_FANOUT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Cap on how long we wait for peer-task statistics replies.
+pub(super) const STATS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Fan out `PeerOp::GetStatistics` to every established peer. Requests are
 /// all sent up front and replies awaited against one shared deadline, so a
@@ -237,7 +237,7 @@ pub(crate) async fn collect_peer_statistics(
             pending.push((peer.peer_ip, stats_rx));
         }
     }
-    let deadline = Instant::now() + STATS_FANOUT_TIMEOUT;
+    let deadline = Instant::now() + STATS_TIMEOUT;
     let mut stats = Vec::with_capacity(pending.len());
     for (peer_ip, stats_rx) in pending {
         if let Ok(Ok(peer_stats)) = timeout_at(deadline, stats_rx).await {

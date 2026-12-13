@@ -28,6 +28,7 @@ use rogg::bgp::metrics;
 use rogg::bgp::peer::BgpState as FsmState;
 use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
+use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::{Error as ApiError, Table};
 use rogg::conf::bgp::{Afi, AfiSafiConfig, BgpConfig, PeerConfig as ConfPeerConfig, Safi};
 use rogg::conf::language_bgp::OriginateRoute;
@@ -35,6 +36,7 @@ use rogg::telemetry::CaptureSink;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::net::TcpSocket;
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn test_add_peer_failure() {
@@ -391,6 +393,96 @@ async fn test_get_peer_success() {
     let stats = stats_opt.unwrap();
     assert!(stats.open_sent > 0);
     assert!(stats.open_received > 0);
+}
+
+/// GetPeer for a peer whose task is stuck writing to a full socket must not
+/// stall the server loop: routes from other peers are still processed.
+#[tokio::test]
+async fn test_get_peer_stalled_peer_does_not_block_server() {
+    let hub = start_test_server(bgp_config(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        300,
+    ))
+    .await;
+    // Never reads, so the hub's writes to it fill the socket and block.
+    let stalled = FakePeer::new_with_recv_buffer("127.0.0.2:0", 65002, 4096).await;
+    let stalled = handshake_fake_peer(&hub, stalled).await;
+    // iBGP, so the hub sends it nothing back to fill its socket too.
+    let mut sender = connect_fake_peer(&hub, "127.0.0.3", 65001).await;
+
+    // About 6 MB of UPDATEs, more than the stalled peer's socket holds: one
+    // prefix each, padded with large communities.
+    let routes = 1500u32;
+    for num in 0..routes {
+        let mut large = Vec::new();
+        for idx in 0..330u32 {
+            for word in [65001, num, idx] {
+                large.extend_from_slice(&word.to_be_bytes());
+            }
+        }
+        let mut attr_large = vec![
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE | attr_flags::EXTENDED_LENGTH,
+            attr_type_code::LARGE_COMMUNITIES,
+        ];
+        attr_large.extend_from_slice(&(large.len() as u16).to_be_bytes());
+        attr_large.extend_from_slice(&large);
+        let msg = build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_empty(),
+                &attr_next_hop(Ipv4Addr::new(127, 0, 0, 3)),
+                &attr_local_pref(100),
+                &attr_large,
+            ],
+            &[24, 10, (num >> 8) as u8, num as u8],
+            None,
+        );
+        sender.send_raw(&msg).await;
+    }
+    let total = u64::from(routes);
+    poll_until(
+        || async {
+            hub.client
+                .get_server_info()
+                .await
+                .is_ok_and(|info| info.num_routes == total)
+        },
+        "hub did not install the flood",
+    )
+    .await;
+
+    let client = hub.client.clone();
+    let stalled_addr = stalled.address.clone();
+    let get_peer = tokio::spawn(async move { client.get_peer(stalled_addr).await });
+
+    let msg = build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &attr_as_path_empty(),
+            &attr_next_hop(Ipv4Addr::new(127, 0, 0, 3)),
+            &attr_local_pref(100),
+        ],
+        &[24, 192, 0, 2],
+        None,
+    );
+    sender.send_raw(&msg).await;
+    poll_until(
+        || async {
+            // Bounded, so a stalled server loop fails the test instead of hanging it.
+            timeout(Duration::from_secs(5), hub.client.get_server_info())
+                .await
+                .is_ok_and(|info| info.is_ok_and(|info| info.num_routes == total + 1))
+        },
+        "server loop stalled behind GetPeer",
+    )
+    .await;
+
+    let (peer, _) = get_peer.await.unwrap().unwrap();
+    assert_eq!(peer.unwrap().state, BgpState::Established as i32);
 }
 
 #[tokio::test]
