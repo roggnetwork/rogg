@@ -364,6 +364,10 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
             .send_rpki_community
             .unwrap_or(defaults.send_rpki_community),
         extended_next_hop: cfg.extended_next_hop.unwrap_or(defaults.extended_next_hop),
+        tunnel_encap_accept: cfg
+            .tunnel_encap_accept
+            .unwrap_or(defaults.tunnel_encap_accept),
+        tunnel_encap_send: cfg.tunnel_encap_send.unwrap_or(defaults.tunnel_encap_send),
         afi_safis: proto_to_afi_safis(&cfg.afi_safis)?,
         interface: cfg.interface.or(defaults.interface.clone()),
         admin_down: defaults.admin_down,
@@ -495,6 +499,8 @@ fn peer_config_to_proto(config: &PeerConfig) -> ProtoSessionConfig {
         llgr,
         send_rpki_community: Some(config.send_rpki_community),
         extended_next_hop: Some(config.extended_next_hop),
+        tunnel_encap_accept: Some(config.tunnel_encap_accept),
+        tunnel_encap_send: Some(config.tunnel_encap_send),
         interface: config.interface.clone(),
         afi_safis: config
             .afi_safis

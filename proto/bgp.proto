@@ -150,6 +150,8 @@ message SessionConfig {
     optional string interface = 24;  // Network interface for link-local IPv6 peers (e.g., "eth0")
     optional bool extended_next_hop = 25;  // RFC 8950: IPv4 Unicast routes with IPv6 next hops
     optional string local_addr = 26;  // Source IP of connections to the peer. Unset lets the OS pick it
+    optional bool tunnel_encap_accept = 27;  // RFC 9012 Section 11: keep Tunnel Encapsulation on received routes (default: false)
+    optional bool tunnel_encap_send = 28;  // RFC 9012 Section 11: keep Tunnel Encapsulation on sent routes (default: false)
 }
 
 // Add peer request/response

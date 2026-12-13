@@ -141,6 +141,12 @@ pub const fn from_encapsulation(tunnel_type: u16) -> u64 {
         | (tunnel_type as u64)
 }
 
+/// Whether an extended community is an Encapsulation community (RFC 9012
+/// Section 4.1).
+pub const fn is_encapsulation(extcomm: u64) -> bool {
+    ext_type(extcomm) == TYPE_TRANSITIVE_OPAQUE && ext_subtype(extcomm) == SUBTYPE_ENCAPSULATION
+}
+
 /// Create a Router's MAC extended community (RFC 9012, EVPN)
 /// Type 0x06: [Type][Subtype][MAC address (6 bytes)]
 pub const fn from_router_mac(mac: [u8; 6]) -> u64 {

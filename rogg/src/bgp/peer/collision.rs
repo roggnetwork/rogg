@@ -184,7 +184,7 @@ impl Peer {
         result: Option<Result<Vec<u8>, ParserError>>,
     ) -> bool {
         let message = match &result {
-            Some(Ok(bytes)) => Self::parse_bgp_message(bytes, PRE_OPEN_FORMAT).ok(),
+            Some(Ok(bytes)) => Self::parse_bgp_message(bytes, PRE_OPEN_FORMAT, &[]).ok(),
             _ => None,
         };
         match message {

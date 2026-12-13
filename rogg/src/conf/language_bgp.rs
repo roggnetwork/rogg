@@ -273,6 +273,8 @@ pub enum Setting {
     EnforceFirstAs(bool),
     SendRpkiCommunity(bool),
     ExtendedNextHop(bool),
+    TunnelEncapAccept(bool),
+    TunnelEncapSend(bool),
     AdminDown(bool),
     AddPathReceive(bool),
 }
@@ -1862,6 +1864,8 @@ impl fmt::Display for Setting {
             }
             Setting::EnforceFirstAs(v) => write!(f, "enforce-first-as {}", v),
             Setting::SendRpkiCommunity(v) => write!(f, "send-rpki-community {}", v),
+            Setting::TunnelEncapAccept(v) => write!(f, "tunnel-encap-accept {}", v),
+            Setting::TunnelEncapSend(v) => write!(f, "tunnel-encap-send {}", v),
             Setting::ExtendedNextHop(v) => write!(f, "extended-next-hop {}", v),
             Setting::AdminDown(v) => write!(f, "admin-down {}", v),
             Setting::AddPathReceive(v) => write!(f, "add-path-receive {}", v),
@@ -2334,6 +2338,8 @@ impl Setting {
             }
             "enforce-first-as" => Setting::EnforceFirstAs(parse_value(key, value)?),
             "send-rpki-community" => Setting::SendRpkiCommunity(parse_value(key, value)?),
+            "tunnel-encap-accept" => Setting::TunnelEncapAccept(parse_value(key, value)?),
+            "tunnel-encap-send" => Setting::TunnelEncapSend(parse_value(key, value)?),
             "extended-next-hop" => Setting::ExtendedNextHop(parse_value(key, value)?),
             "admin-down" => Setting::AdminDown(parse_value(key, value)?),
             "add-path-receive" => Setting::AddPathReceive(parse_value(key, value)?),
@@ -3898,6 +3904,8 @@ pub enum PeerKey {
     EnforceFirstAs,
     SendRpkiCommunity,
     ExtendedNextHop,
+    TunnelEncapAccept,
+    TunnelEncapSend,
     AdminDown,
     AddPathReceive,
 }
@@ -3936,6 +3944,8 @@ impl PeerKey {
                 | (PeerKey::EnforceFirstAs, Setting::EnforceFirstAs(_))
                 | (PeerKey::SendRpkiCommunity, Setting::SendRpkiCommunity(_))
                 | (PeerKey::ExtendedNextHop, Setting::ExtendedNextHop(_))
+                | (PeerKey::TunnelEncapAccept, Setting::TunnelEncapAccept(_))
+                | (PeerKey::TunnelEncapSend, Setting::TunnelEncapSend(_))
                 | (PeerKey::AdminDown, Setting::AdminDown(_))
                 | (PeerKey::AddPathReceive, Setting::AddPathReceive(_))
         )
@@ -3963,6 +3973,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs,
             PeerKey::SendRpkiCommunity,
             PeerKey::ExtendedNextHop,
+            PeerKey::TunnelEncapAccept,
+            PeerKey::TunnelEncapSend,
             PeerKey::AdminDown,
             PeerKey::AddPathReceive,
         ]
@@ -3990,6 +4002,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs => "enforce-first-as",
             PeerKey::SendRpkiCommunity => "send-rpki-community",
             PeerKey::ExtendedNextHop => "extended-next-hop",
+            PeerKey::TunnelEncapAccept => "tunnel-encap-accept",
+            PeerKey::TunnelEncapSend => "tunnel-encap-send",
             PeerKey::AdminDown => "admin-down",
             PeerKey::AddPathReceive => "add-path-receive",
         }
@@ -4017,6 +4031,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs => ValueKind::Bool,
             PeerKey::SendRpkiCommunity => ValueKind::Bool,
             PeerKey::ExtendedNextHop => ValueKind::Bool,
+            PeerKey::TunnelEncapAccept => ValueKind::Bool,
+            PeerKey::TunnelEncapSend => ValueKind::Bool,
             PeerKey::AdminDown => ValueKind::Bool,
             PeerKey::AddPathReceive => ValueKind::Bool,
         }
@@ -4044,6 +4060,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs => "Reject UPDATE if peer ASN is not first in AS_PATH",
             PeerKey::SendRpkiCommunity => "Append RPKI validation community to outbound",
             PeerKey::ExtendedNextHop => "IPv4 routes with IPv6 next hops (RFC 8950)",
+            PeerKey::TunnelEncapAccept => "Keep tunnel encapsulation on received routes (RFC 9012)",
+            PeerKey::TunnelEncapSend => "Keep tunnel encapsulation on sent routes (RFC 9012)",
             PeerKey::AdminDown => "Administratively disable the peer",
             PeerKey::AddPathReceive => "Accept multiple paths per prefix (RFC 7911)",
         }

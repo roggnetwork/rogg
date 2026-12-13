@@ -21,6 +21,7 @@ pub use super::msg_update_types::{
 use super::bgpls_attr::LsAttr;
 use super::bgpls_nlri::{write_ls_nlri_list, LsNlri};
 use super::byte_reader::ByteReader;
+use super::ext_community::is_encapsulation;
 use super::msg::{Message, MessageFormat, MessageType, MAX_MESSAGE_SIZE, MIN_UPDATE_SIZE};
 use super::msg_notification::{BgpError, UpdateMessageError};
 use super::msg_update_codec::{
@@ -653,6 +654,15 @@ impl UpdateMessage {
         });
     }
 
+    /// Remove Encapsulation extended communities (RFC 9012 Section 4.1).
+    pub fn strip_encapsulation_communities(&mut self) {
+        for attr in &mut self.path_attributes {
+            if let PathAttrValue::ExtendedCommunities(communities) = &mut attr.value {
+                communities.retain(|extcomm| !is_encapsulation(*extcomm));
+            }
+        }
+    }
+
     pub fn path_attributes(&self) -> &[PathAttribute] {
         &self.path_attributes
     }
@@ -853,7 +863,13 @@ impl UpdateMessage {
         self.format.use_4byte_asn
     }
 
-    pub fn from_bytes(bytes: Vec<u8>, format: MessageFormat) -> Result<UpdateMessage, ParserError> {
+    /// Parse an UPDATE body. Attributes whose type is in `skip_attrs` are
+    /// skipped without being parsed.
+    pub fn from_bytes(
+        bytes: Vec<u8>,
+        format: MessageFormat,
+        skip_attrs: &[u8],
+    ) -> Result<UpdateMessage, ParserError> {
         let data = bytes.as_slice();
 
         // Standard withdrawn/NLRI fields are always IPv4 Unicast (RFC 4271)
@@ -887,7 +903,8 @@ impl UpdateMessage {
                 }
             };
 
-        let (mut path_attributes, attr_treat_as_withdraw) = read_path_attributes(attrs, format)?;
+        let (mut path_attributes, attr_treat_as_withdraw) =
+            read_path_attributes(attrs, format, skip_attrs)?;
         treat_as_withdraw |= attr_treat_as_withdraw;
 
         let nlri_list: Vec<Nlri> = match total_path_attributes_len {
@@ -1324,7 +1341,7 @@ mod tests {
         ($name: ident, $input: expr, expected $expected:expr) => {
             #[test]
             fn $name() {
-                let message = UpdateMessage::from_bytes($input, DEFAULT_FORMAT).unwrap();
+                let message = UpdateMessage::from_bytes($input, DEFAULT_FORMAT, &[]).unwrap();
                 assert_eq!(message, $expected)
             }
         };
@@ -1510,7 +1527,7 @@ mod tests {
     #[test]
     fn test_update_message_encode_decode() {
         // Decode the message
-        let message = UpdateMessage::from_bytes(INPUT_BODY.to_vec(), DEFAULT_FORMAT).unwrap();
+        let message = UpdateMessage::from_bytes(INPUT_BODY.to_vec(), DEFAULT_FORMAT, &[]).unwrap();
 
         // Encode it back
         let encoded = message.to_bytes();
@@ -1522,7 +1539,7 @@ mod tests {
     #[test]
     fn test_update_message_serialize() {
         // Decode the message
-        let message = UpdateMessage::from_bytes(INPUT_BODY.to_vec(), DEFAULT_FORMAT).unwrap();
+        let message = UpdateMessage::from_bytes(INPUT_BODY.to_vec(), DEFAULT_FORMAT, &[]).unwrap();
 
         // Serialize it (includes BGP header)
         let serialized = message.serialize();
@@ -1697,7 +1714,7 @@ mod tests {
             for update in &updates {
                 let bytes = update.serialize();
                 assert!(bytes.len() <= MAX_MESSAGE_SIZE as usize, "{}", bytes.len());
-                let decoded = UpdateMessage::from_bytes(update.to_bytes(), format).unwrap();
+                let decoded = UpdateMessage::from_bytes(update.to_bytes(), format, &[]).unwrap();
                 assert_eq!(decoded.communities(), Some(path.communities().clone()));
                 sent.extend(decoded.nlri_prefixes());
             }
@@ -1737,7 +1754,8 @@ mod tests {
             for update in &updates {
                 let bytes = update.serialize();
                 assert!(bytes.len() <= MAX_MESSAGE_SIZE as usize, "{}", bytes.len());
-                let decoded = UpdateMessage::from_bytes(update.to_bytes(), DEFAULT_FORMAT).unwrap();
+                let decoded =
+                    UpdateMessage::from_bytes(update.to_bytes(), DEFAULT_FORMAT, &[]).unwrap();
                 sent.extend(decoded.ls_nlri_list());
             }
             assert_eq!(sent, ls_nlri, "{count}");
@@ -1823,7 +1841,7 @@ mod tests {
             let msg = UpdateMessage::new(&path, vec![], DEFAULT_FORMAT);
 
             let bytes = msg.to_bytes();
-            let parsed = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT).unwrap();
+            let parsed = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT, &[]).unwrap();
 
             assert_eq!(parsed.origin(), Some(origin));
             assert_eq!(parsed.as_path(), Some(vec![]));
@@ -1848,7 +1866,7 @@ mod tests {
         let msg = UpdateMessage::new(&path, vec![], DEFAULT_FORMAT);
 
         let bytes = msg.to_bytes();
-        let parsed = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT).unwrap();
+        let parsed = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT, &[]).unwrap();
 
         assert_eq!(parsed.originator_id(), Some(originator_id));
         assert_eq!(parsed.cluster_list(), Some(cluster_list));
@@ -1921,7 +1939,7 @@ mod tests {
             };
 
             let bytes = msg.to_bytes();
-            let parsed = UpdateMessage::from_bytes(bytes, format).unwrap();
+            let parsed = UpdateMessage::from_bytes(bytes, format, &[]).unwrap();
 
             // Each NLRI field keeps its own next hop.
             assert_eq!(
@@ -2013,7 +2031,7 @@ mod tests {
         };
 
         let bytes = msg.to_bytes();
-        let decoded = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT).unwrap();
+        let decoded = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT, &[]).unwrap();
         // MP_REACH next-hop (192.168.1.1) is used, NEXT_HOP (10.0.0.1) ignored
         assert_eq!(
             decoded.next_hop(),
@@ -2038,7 +2056,7 @@ mod tests {
         ];
 
         for (name, input) in test_cases {
-            match UpdateMessage::from_bytes(input, DEFAULT_FORMAT) {
+            match UpdateMessage::from_bytes(input, DEFAULT_FORMAT, &[]) {
                 Err(ParserError::BgpError { error, data }) => {
                     assert_eq!(
                         error,
@@ -2075,7 +2093,7 @@ mod tests {
             let mut input = vec![PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE, attr_type];
             input.extend_from_slice(&attr_data);
 
-            let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+            let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
             assert!(
                 !matches!(result, PathAttrResult::Parsed(_)),
                 "Failed for {}",
@@ -2089,7 +2107,7 @@ mod tests {
             AttrType::AtomicAggregate as u8,
             0x00,
         ];
-        let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(!matches!(result, PathAttrResult::Parsed(_)));
     }
 
@@ -2115,7 +2133,7 @@ mod tests {
             let mut input = vec![PathAttrFlag::TRANSITIVE | PathAttrFlag::PARTIAL, attr_type];
             input.extend_from_slice(&attr_data);
 
-            let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+            let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
             assert!(
                 !matches!(result, PathAttrResult::Parsed(_)),
                 "Failed for {}",
@@ -2129,7 +2147,7 @@ mod tests {
             AttrType::AtomicAggregate as u8,
             0x00,
         ];
-        let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(!matches!(result, PathAttrResult::Parsed(_)));
     }
 
@@ -2155,7 +2173,7 @@ mod tests {
             let mut input = vec![wrong_flags, attr_type];
             input.extend_from_slice(&attr_data);
 
-            let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+            let (result, _) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
             assert!(
                 !matches!(result, PathAttrResult::Parsed(_)),
                 "Failed for {}",
@@ -2175,7 +2193,7 @@ mod tests {
             0x00,
         ];
 
-        let (result, _) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(!matches!(result, PathAttrResult::Parsed(_)));
     }
 
@@ -2199,7 +2217,7 @@ mod tests {
             0x0d,
         ];
 
-        let (result, offset) = read_path_attribute(input, format_2byte).unwrap();
+        let (result, offset) = read_path_attribute(input, format_2byte, &[]).unwrap();
         let attr = result.unwrap();
         assert_eq!(
             attr.flags.0,
@@ -2220,7 +2238,7 @@ mod tests {
             0x01,
         ];
 
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let attr = result.unwrap();
         assert_eq!(attr.flags.0, PathAttrFlag::OPTIONAL | PathAttrFlag::PARTIAL);
         assert_eq!(offset, 7);
@@ -2270,7 +2288,7 @@ mod tests {
         for (name, input, _expected_missing_type) in test_cases {
             // RFC 7606: missing well-known mandatory -> treat-as-withdraw
             // Parser moves NLRI to withdrawn_routes and clears path_attributes
-            let msg = UpdateMessage::from_bytes(input, DEFAULT_FORMAT).unwrap();
+            let msg = UpdateMessage::from_bytes(input, DEFAULT_FORMAT, &[]).unwrap();
             assert!(
                 !msg.withdrawn_routes.is_empty(),
                 "Failed for {}: expected withdrawn routes",
@@ -2306,7 +2324,7 @@ mod tests {
 
         // Only MP_REACH_NLRI, missing ORIGIN and AS_PATH -> treat-as-withdraw
         let input = build_update_body(&[&mp_reach_bytes], &[]);
-        let msg = UpdateMessage::from_bytes(input, DEFAULT_FORMAT).unwrap();
+        let msg = UpdateMessage::from_bytes(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(
             !msg.withdrawn_routes.is_empty(),
             "MP_REACH_NLRI routes should be withdrawn"
@@ -2321,7 +2339,7 @@ mod tests {
     fn test_no_missing_well_known_attribute_without_nlri() {
         let input = build_update_body(&[], &[]);
 
-        let result = UpdateMessage::from_bytes(input, DEFAULT_FORMAT);
+        let result = UpdateMessage::from_bytes(input, DEFAULT_FORMAT, &[]);
         assert!(result.is_ok());
     }
 
@@ -2336,7 +2354,7 @@ mod tests {
         let mut input = vec![flags, attr_type, attr_len];
         input.extend_from_slice(&attr_value);
 
-        let result = read_path_attribute(&input, DEFAULT_FORMAT);
+        let result = read_path_attribute(&input, DEFAULT_FORMAT, &[]);
 
         match result {
             Err(ParserError::BgpError { error, data }) => {
@@ -2373,7 +2391,7 @@ mod tests {
             let mut input = vec![input_flags, attr_type, attr_value.len() as u8];
             input.extend_from_slice(&attr_value);
 
-            let (result, offset) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+            let (result, offset) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
             let attr = result.unwrap();
 
             assert_eq!(
@@ -2391,7 +2409,7 @@ mod tests {
 
             // Roundtrip test
             let output = write_path_attribute(&attr, false);
-            let (result, _) = read_path_attribute(&output, DEFAULT_FORMAT).unwrap();
+            let (result, _) = read_path_attribute(&output, DEFAULT_FORMAT, &[]).unwrap();
             let parsed_attr = result.unwrap();
             assert_eq!(parsed_attr, attr);
         }
@@ -2449,7 +2467,7 @@ mod tests {
                 ],
                 NLRI_SINGLE,
             );
-            let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT).unwrap();
+            let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT, &[]).unwrap();
             let Some(want) = want else {
                 assert!(msg.nlri_list().is_empty(), "{name}");
                 assert_eq!(msg.withdrawn_routes().len(), 1, "{name}");
@@ -2463,7 +2481,7 @@ mod tests {
             let path =
                 Path::from_update_msg(&msg, NlriField::Classic, RouteSource::Local, true).unwrap();
             let sent = UpdateMessage::new(&path, msg.nlri_prefixes(), DEFAULT_FORMAT);
-            let sent = UpdateMessage::from_bytes(sent.to_bytes(), DEFAULT_FORMAT).unwrap();
+            let sent = UpdateMessage::from_bytes(sent.to_bytes(), DEFAULT_FORMAT, &[]).unwrap();
             let sent_attr = sent
                 .path_attributes()
                 .iter()
@@ -2485,7 +2503,7 @@ mod tests {
         };
         let bytes = write_path_attribute(&attr, true);
         assert_eq!(bytes[0], opt_trans | PathAttrFlag::EXTENDED_LENGTH);
-        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT, &[]).unwrap();
         assert_eq!(result.unwrap().value, attr.value);
     }
 
@@ -2547,7 +2565,7 @@ mod tests {
         // RFC 7606: duplicate non-MP attributes are silently discarded (keep first)
         let input = build_update_body(&[PATH_ATTR_ORIGIN_IGP, PATH_ATTR_ORIGIN_IGP], &[]);
 
-        let result = UpdateMessage::from_bytes(input, DEFAULT_FORMAT).unwrap();
+        let result = UpdateMessage::from_bytes(input, DEFAULT_FORMAT, &[]).unwrap();
         // Should parse successfully, keeping only the first ORIGIN
         assert_eq!(result.origin(), Some(Origin::IGP));
     }
@@ -2564,7 +2582,7 @@ mod tests {
             NLRI_SINGLE,
         );
 
-        let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT).unwrap();
+        let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT, &[]).unwrap();
 
         assert_eq!(msg.origin(), Some(Origin::IGP));
         assert_eq!(msg.communities(), Some(vec![0x00010064, 0xFFFFFF01]));
@@ -2593,7 +2611,7 @@ mod tests {
             NLRI_SINGLE,
         );
 
-        let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT).unwrap();
+        let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT, &[]).unwrap();
 
         assert_eq!(msg.communities(), None);
     }
@@ -2610,7 +2628,7 @@ mod tests {
             NLRI_SINGLE,
         );
 
-        let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT).unwrap();
+        let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT, &[]).unwrap();
 
         assert_eq!(msg.origin(), Some(Origin::IGP));
         assert_eq!(
@@ -2652,7 +2670,7 @@ mod tests {
         let msg = UpdateMessage::new(&path, vec![ipv6_prefix], DEFAULT_FORMAT);
 
         let bytes = msg.to_bytes();
-        let decoded = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT).unwrap();
+        let decoded = UpdateMessage::from_bytes(bytes, DEFAULT_FORMAT, &[]).unwrap();
 
         assert_eq!(decoded.nlri_prefixes(), vec![ipv6_prefix]);
         assert_eq!(decoded.next_hop(), Some(next_hop));
@@ -2685,7 +2703,7 @@ mod tests {
                 .iter()
                 .any(|attr| matches!(attr.value, PathAttrValue::NextHop(_))));
 
-            let decoded = UpdateMessage::from_bytes(msg.to_bytes(), format).unwrap();
+            let decoded = UpdateMessage::from_bytes(msg.to_bytes(), format, &[]).unwrap();
             assert_eq!(decoded.nlri_prefixes(), vec![prefix]);
             assert_eq!(decoded.next_hop(), Some(next_hop));
             let mp_reach = decoded
@@ -2896,7 +2914,7 @@ mod tests {
             0x02,
             0x01, // IPv6 Unicast, no withdrawn routes
         ];
-        let msg = UpdateMessage::from_bytes(body, ipv4_only).unwrap();
+        let msg = UpdateMessage::from_bytes(body, ipv4_only, &[]).unwrap();
         assert!(msg.path_attributes.is_empty());
         assert_eq!(msg.eor_afi_safi(), None);
     }
@@ -2991,7 +3009,7 @@ mod tests {
             assert_eq!(msg.nlri_list(), expected_nlri, "{}", desc);
 
             let bytes = msg.to_bytes();
-            let decoded = UpdateMessage::from_bytes(bytes, ADDPATH_FORMAT).unwrap();
+            let decoded = UpdateMessage::from_bytes(bytes, ADDPATH_FORMAT, &[]).unwrap();
 
             assert_eq!(decoded.nlri_list(), expected_nlri, "{}", desc);
             assert_eq!(decoded.next_hop(), Some(next_hop), "{}", desc);
@@ -3028,7 +3046,7 @@ mod tests {
             let expected_nlri = withdrawn.clone();
             let msg = UpdateMessage::new_withdraw(withdrawn, ADDPATH_FORMAT);
             let bytes = msg.to_bytes();
-            let decoded = UpdateMessage::from_bytes(bytes, ADDPATH_FORMAT).unwrap();
+            let decoded = UpdateMessage::from_bytes(bytes, ADDPATH_FORMAT, &[]).unwrap();
 
             assert_eq!(decoded.withdrawn_routes(), expected_nlri, "{}", desc);
         }
@@ -3133,7 +3151,7 @@ mod tests {
         let msg = UpdateMessage::new(&test_path(), vec![], format);
         assert!(msg.nlri_list().is_empty());
 
-        let decoded = UpdateMessage::from_bytes(msg.to_bytes(), format).unwrap();
+        let decoded = UpdateMessage::from_bytes(msg.to_bytes(), format, &[]).unwrap();
         assert!(decoded.nlri_list().is_empty());
     }
 
@@ -3192,7 +3210,7 @@ mod tests {
             let expected_flags = tc.has_ls_attr.then_some(PathAttrFlag::OPTIONAL);
             assert_eq!(ls_flags, expected_flags, "case: {}", tc.name);
 
-            let decoded = UpdateMessage::from_bytes(msg.to_bytes(), DEFAULT_FORMAT).unwrap();
+            let decoded = UpdateMessage::from_bytes(msg.to_bytes(), DEFAULT_FORMAT, &[]).unwrap();
             assert_eq!(decoded.ls_nlri_list().len(), 1, "case: {}", tc.name);
             assert_eq!(
                 decoded.ls_nlri_list()[0].raw,
@@ -3231,7 +3249,7 @@ mod tests {
         let ls_family = AfiSafi::new(Afi::LinkState, Safi::LinkState);
         let msg = UpdateMessage::new_ls_withdraw(vec![ls_nlri.clone()], ls_family, DEFAULT_FORMAT);
 
-        let decoded = UpdateMessage::from_bytes(msg.to_bytes(), DEFAULT_FORMAT).unwrap();
+        let decoded = UpdateMessage::from_bytes(msg.to_bytes(), DEFAULT_FORMAT, &[]).unwrap();
         let decoded_ls = decoded.ls_withdrawn_list();
         assert_eq!(decoded_ls.len(), 1);
         assert_eq!(decoded_ls[0].raw, ls_nlri.raw);

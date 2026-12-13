@@ -228,6 +228,19 @@ pub async fn show_peer(client: &BgpClient, peer: &str) -> Result<(), Box<dyn std
                 if let Some(true) = config.extended_next_hop {
                     println!("  Extended Next Hop: yes");
                 }
+                println!(
+                    "  Tunnel Encap:   {}, {}",
+                    if config.tunnel_encap_accept == Some(true) {
+                        "accept in"
+                    } else {
+                        "filter in"
+                    },
+                    if config.tunnel_encap_send == Some(true) {
+                        "send out"
+                    } else {
+                        "filter out"
+                    }
+                );
                 if !config.afi_safis.is_empty() {
                     let families: Vec<String> = config
                         .afi_safis

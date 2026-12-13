@@ -1791,7 +1791,12 @@ async fn test_malformed_attribute_actions() {
         } else {
             valid_as_path.clone()
         };
-        let server = setup_server_with_passive_peer().await;
+        let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        add_passive_peer(&mut config, "127.0.0.1");
+        // RFC 9012 Section 11: filtered tunnels aren't validated
+        config.peers[0].tunnel_encap_accept = true;
+        let server = start_test_server(config).await;
+        apply_export_accept_all(&server, "127.0.0.1").await;
         let mut peer = FakePeer::connect_and_handshake(
             None,
             &server,

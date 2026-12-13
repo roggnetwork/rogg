@@ -35,6 +35,7 @@ const SEED_WITH_PEER: &str = "service bgp {
   peer edge1 {
     addr 192.0.2.1
     remote-as 65043
+    tunnel-encap-accept true
   }
 }
 ";
@@ -139,7 +140,12 @@ async fn show_bgp_peer() {
     assert_all_modes(
         &rogg,
         "show bgp peers edge1",
-        &["Address:        192.0.2.1", "65043", "Uptime:         -"],
+        &[
+            "Address:        192.0.2.1",
+            "65043",
+            "Uptime:         -",
+            "Tunnel Encap:   accept in, filter out",
+        ],
     );
     assert_all_modes(&rogg, "show bgp peers 192.0.2.1", &["Peer: edge1", "65043"]);
 }

@@ -86,7 +86,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let decoded = decode_update(body, add_path);
-    let rogg = match UpdateMessage::from_bytes(body.to_vec(), fmt) {
+    let rogg = match UpdateMessage::from_bytes(body.to_vec(), fmt, &[]) {
         Ok(rogg) => rogg,
         // bgpkit-parser skips some framing errors without a warning; only
         // trust it where our own decoder also finds the layout sound.
