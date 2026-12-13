@@ -66,7 +66,7 @@ impl Peer {
     /// Returns true if shutdown requested.
     async fn handle_active_delay_open_wait(&mut self) -> bool {
         let conn = self.conn.as_mut().expect("connection should exist");
-        let pending_rx = self.conn_pending.as_mut().map(|p| &mut p.msg_rx);
+        let pending_rx = self.conn_pending.as_mut().map(|p| &mut p.conn_mut().msg_rx);
         let mut timer_interval = tokio::time::interval(Duration::from_millis(100));
 
         tokio::select! {
@@ -74,7 +74,7 @@ impl Peer {
                 self.handle_delay_open_message(result).await;
             }
             result = async { match pending_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
-                self.handle_conn_pending_msg(result).await;
+                self.on_pending_msg(result).await;
             }
             _ = timer_interval.tick() => {
                 if self.fsm.timers.delay_open_timer_expired() {

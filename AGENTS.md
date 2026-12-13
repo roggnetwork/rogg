@@ -72,7 +72,10 @@ no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
 
 Read the relevant one before changing that area. Update it when you change
 behavior it describes. In `docs/`, write what a human would write: short,
-plain, and without every detail.
+plain, and without every detail. Readers care about behavior, not code:
+don't name source files, functions or types, and don't describe how the
+code works or what a file contains. Pointing at examples and test helpers
+is fine.
 
 ## Commands
 

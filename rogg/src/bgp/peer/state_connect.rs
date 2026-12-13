@@ -97,14 +97,14 @@ impl Peer {
                             }
                             Err(e) => {
                                 debug!(peer_ip = %self.addr, error = %e, "TCP connection failed");
-                                self.dial_ended(FsmEvent::TcpConnectionFails).await;
+                                self.on_dial_ended(FsmEvent::TcpConnectionFails).await;
                             }
                         }
                         return false;
                     }
                     _ = &mut connect_retry => {
                         debug!(peer_ip = %self.addr, "ConnectRetryTimer expired");
-                        self.dial_ended(FsmEvent::ConnectRetryTimerExpires).await;
+                        self.on_dial_ended(FsmEvent::ConnectRetryTimerExpires).await;
                         return false;
                     }
                     op = self.peer_rx.recv() => match op {
@@ -117,7 +117,7 @@ impl Peer {
                         Some(PeerOp::TcpConnectionAccepted { tcp_tx, tcp_rx })
                             if self.conn_pending.is_none() =>
                         {
-                            self.hold_collision_candidate(tcp_tx, tcp_rx);
+                            self.hold_collision(tcp_tx, tcp_rx);
                         }
                         Some(PeerOp::Shutdown(subcode)) => {
                             return self.shutdown_before_open(subcode).await;
@@ -136,7 +136,7 @@ impl Peer {
     /// Returns true if shutdown requested.
     async fn handle_connect_delay_open_wait(&mut self) -> bool {
         let conn = self.conn.as_mut().expect("connection should exist");
-        let pending_rx = self.conn_pending.as_mut().map(|p| &mut p.msg_rx);
+        let pending_rx = self.conn_pending.as_mut().map(|p| &mut p.conn_mut().msg_rx);
         let mut timer_interval = tokio::time::interval(Duration::from_millis(100));
 
         tokio::select! {
@@ -144,7 +144,7 @@ impl Peer {
                 self.handle_delay_open_message(result).await;
             }
             result = async { match pending_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
-                self.handle_conn_pending_msg(result).await;
+                self.on_pending_msg(result).await;
             }
             _ = timer_interval.tick() => {
                 // RFC 4271 8.2.2: Check ConnectRetryTimer first (Event 9 in Connect state)
