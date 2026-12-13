@@ -170,7 +170,7 @@ After `nexthop`, a line can set any of these path attributes:
 | `originator-id` | IPv4 address |
 | `cluster-list` | Comma-separated IPv4 addresses |
 
-AddRoute and RemoveRoute for IP prefixes change these lines: an added route is saved as an `originate` line (replacing the line for the same prefix), and a removed one loses its line, so routes added through the API survive a restart. BGP-LS routes added through the API are not saved.
+AddRoute and RemoveRoute change these lines: an added route is saved as an `originate` line (replacing the line for the same prefix), and a removed one loses its line, so routes added through the API survive a restart. BGP-LS routes are saved the same way as `originate-ls` blocks, see [BGP-LS](#bgp-ls).
 
 ## RPKI Cache
 
@@ -217,6 +217,52 @@ bgp-ls {
   instance-id 1
 }
 ```
+
+`instance-id` is the Identifier of the BGP-LS routes we originate.
+
+### Originate BGP-LS routes
+
+An `originate-ls` block originates one BGP-LS route. The type is `node`, `link`, `prefix-v4` or `prefix-v6`:
+
+```
+originate-ls link {
+  protocol ospfv2
+  nexthop 10.0.0.1
+  local-node {
+    as 65001
+    igp-router-id 0x0a000001
+  }
+  remote-node {
+    as 65001
+    igp-router-id 0x0a000002
+  }
+  link {
+    local-id 1
+    remote-id 2
+    ipv4-interface 10.0.0.1
+    ipv4-neighbor 10.0.0.2
+  }
+  attribute {
+    igp-metric 10
+    max-bandwidth 125000000
+    srlg 1,2
+    tlv 1099 0x0a0b
+  }
+}
+```
+
+| Line or block | Value |
+|---|---|
+| `protocol` | Required. `isis-l1`, `isis-l2`, `ospfv2`, `direct`, `static`, `ospfv3` or a number |
+| `nexthop`, `link-local` | Next hop, `0.0.0.0` when left out. `link-local` as for `originate` |
+| `local-node`, `remote-node` | `as`, `bgp-ls-id`, `ospf-area-id`, `igp-router-id` (hex). `remote-node` is for links only |
+| `link` | Links only. `local-id` and `remote-id` (together), `ipv4-interface`, `ipv4-neighbor`, `ipv6-interface`, `ipv6-neighbor`, `multi-topology-id` |
+| `prefix` | Prefixes only. `multi-topology-id`, `ospf-route-type`, `ip-reachability` (e.g. `10.1.0.0/16`) |
+| `attribute` | The BGP-LS attribute, one TLV per line, in order. Leave the block out to send no attribute |
+
+The `attribute` block takes the node, link and prefix attributes of RFC 9552 Section 5.3: `node-flags`, `node-opaque`, `node-name`, `isis-area-id`, `local-ipv4-router-id`, `local-ipv6-router-id`, `remote-ipv4-router-id`, `remote-ipv6-router-id`, `admin-group`, `max-bandwidth`, `max-reservable-bandwidth`, `unreserved-bandwidth` (8 values), `te-default-metric`, `link-protection`, `mpls-protocol-mask`, `igp-metric`, `srlg`, `link-opaque`, `link-name`, `igp-flags`, `route-tag`, `extended-route-tag`, `prefix-metric`, `ospf-forwarding-address` and `prefix-opaque`. Bandwidths are in bytes per second. Lists are comma-separated, and opaque values and router IDs are hex (`0x...`).
+
+The sub-blocks also take `tlv <type> <hex>` lines, for TLVs without a keyword.
 
 ## Telemetry
 

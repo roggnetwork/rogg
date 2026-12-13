@@ -16,7 +16,7 @@ pub(crate) mod config;
 mod handle;
 pub(crate) mod metrics;
 pub use config::build_telemetry_sink;
-use config::validate_values;
+use config::{originated_routes, validate_values};
 pub use handle::{ConfigSnapshot, Error, Server, ServerInfo};
 pub(crate) mod ops;
 pub(crate) mod ops_mgmt;
@@ -1117,58 +1117,41 @@ impl BgpServer {
     }
 
     fn init_configured_originate_routes(&mut self) {
-        let routes = self.config.originate.clone();
-        for entry in &routes {
-            let (prefix, attrs) = match entry.to_route() {
-                Ok(route) => route,
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, %err, "skipping invalid originate entry");
-                    continue;
-                }
-            };
-            match self.rib.add_local_route(RouteKey::Prefix(prefix), attrs) {
-                Ok(_) => info!(%prefix, nexthop = %entry.nexthop, "originated static route"),
-                Err(err) => warn!(%prefix, ?err, "loc-rib rejected static originate entry"),
+        for (key, attrs) in originated_routes(&self.config) {
+            match self.rib.add_local_route(key.clone(), attrs) {
+                Ok(_) => info!(?key, "originated static route"),
+                Err(err) => warn!(?key, ?err, "loc-rib rejected static originate entry"),
             }
         }
     }
 
-    /// Apply the change from `old.originate` to `new.originate` to the
+    /// Apply the change in originated routes from `old` to `new` to the
     /// Loc-RIB and propagate it. A changed entry replaces the route; an
     /// unchanged one is left alone.
     pub(crate) async fn reconfigure_originate_routes(&mut self, old: &BgpConfig, new: &BgpConfig) {
-        let routes = |config: &BgpConfig| -> HashMap<IpNetwork, PathAttrs> {
-            config
-                .originate
-                .iter()
-                .filter_map(|entry| entry.to_route().ok())
-                .collect()
-        };
-        let old_routes = routes(old);
-        let new_routes = routes(new);
+        let old_routes: HashMap<RouteKey, PathAttrs> = originated_routes(old).into_iter().collect();
+        let new_routes = originated_routes(new);
+        let new_keys: HashSet<&RouteKey> = new_routes.iter().map(|(key, _)| key).collect();
 
-        for prefix in old_routes.keys() {
-            if new_routes.contains_key(prefix) {
+        for key in old_routes.keys() {
+            if new_keys.contains(key) {
                 continue;
             }
-            let delta = self.rib.remove_local_route(&RouteKey::Prefix(*prefix));
+            let delta = self.rib.remove_local_route(key);
             self.propagate_routes(delta).await;
-            info!(%prefix, "withdrew configured originate");
+            info!(?key, "withdrew configured originate");
         }
 
-        for entry in &new.originate {
-            let Ok((prefix, attrs)) = entry.to_route() else {
-                continue;
-            };
-            if old_routes.get(&prefix) == Some(&attrs) {
+        for (key, attrs) in new_routes {
+            if old_routes.get(&key) == Some(&attrs) {
                 continue;
             }
-            match self.rib.add_local_route(RouteKey::Prefix(prefix), attrs) {
+            match self.rib.add_local_route(key.clone(), attrs) {
                 Ok(delta) => {
                     self.propagate_routes(delta).await;
-                    info!(%prefix, nexthop = %entry.nexthop, "originated configured route");
+                    info!(?key, "originated configured route");
                 }
-                Err(err) => warn!(%prefix, ?err, "loc-rib rejected configured originate"),
+                Err(err) => warn!(?key, ?err, "loc-rib rejected configured originate"),
             }
         }
     }
