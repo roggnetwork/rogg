@@ -24,7 +24,7 @@ The daemon keeps your lines in their order, with their `#` comments and blank li
 | `/etc/rogg/rogg.conf` | Daemon configuration. Override with `rogg-bgpd --config <path>`. |
 | `/etc/rogg/rogg.conf.prev` | The file as it was before the last write. |
 | `/etc/rogg/rogg.conf.lock` | Empty. A daemon locks it while it writes `rogg.conf`, so daemons sharing the file don't overwrite each other's changes. A write waits up to 5 seconds for the lock, then fails. |
-| `/run/rogg/rogg-bgpd.sock` | gRPC socket. `ggsh` connects here by default. Its file permissions decide who can use it. Override with `rogg-bgpd --socket <path>`. |
+| `/run/rogg/rogg-bgpd.sock` | gRPC socket when the daemon runs as root. As another user it's `$XDG_RUNTIME_DIR/rogg/rogg-bgpd.sock`, or `/tmp/rogg-<uid>/rogg-bgpd.sock` without `XDG_RUNTIME_DIR`. Owner and group can use it. Override with `rogg-bgpd --grpc-socket <path>`. |
 | `${XDG_STATE_HOME:-$HOME/.local/state}/rogg/ggsh_history` | Per-user `ggsh` command history. |
 
 ## Syntax
@@ -51,7 +51,6 @@ service bgp {
   asn 65000                          # Required: local ASN
   router-id 1.1.1.1                  # Required: IPv4 router ID
   listen-addr 0.0.0.0:179            # Optional: BGP listen address
-  grpc-listen-addr 127.0.0.1:50051   # Optional: gRPC over TCP, for remote clients
   log-level info                     # Optional: error|warn|info|debug|trace
   hold-time 180                      # Optional: BGP hold time (seconds)
   connect-retry 30                   # Optional: connect retry interval (seconds)
@@ -322,7 +321,6 @@ service bgp {
   asn 65000
   router-id 1.1.1.1
   listen-addr 0.0.0.0:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level info
 
   peer upstream1 {

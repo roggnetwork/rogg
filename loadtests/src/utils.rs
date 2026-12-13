@@ -16,6 +16,7 @@
 
 use crate::create_update_message;
 use crate::sender::{establish_connection, SenderConnection};
+use rogg::bgp::grpc::channel;
 use rogg::bgp::grpc::proto::bgp_service_client::BgpServiceClient;
 use rogg::bgp::grpc::proto::{
     ActionsConfig, AddPeerRequest, AddPolicyRequest, GetServerInfoRequest, ListPeersRequest,
@@ -204,15 +205,13 @@ impl BgpdProcess {
         let mut config_file = tempfile::NamedTempFile::new()?;
         let runtime_dir = tempfile::tempdir()?;
 
-        // Use port 0 for dynamic BGP port, but fixed gRPC port for easy connection
-        let grpc_port = 50051 + (asn - 65000); // Offset by ASN to avoid conflicts
-        let grpc_addr = format!("127.0.0.1:{}", grpc_port);
+        // Port 0 for a dynamic BGP port.
+        let socket = runtime_dir.path().join("rogg-bgpd.sock");
 
         let config = BgpConfig {
             asn: asn as u32,
             listen_addr: "127.0.0.1:0".to_string(),
             router_id,
-            grpc_listen_addr: grpc_addr.clone(),
             hold_time_secs: 3600, // 1 hour for long-running load tests
             connect_retry_secs: 30,
             peers: Vec::new(),
@@ -240,8 +239,8 @@ impl BgpdProcess {
         command
             .arg("--config")
             .arg(config_file.path())
-            .arg("--runtime-dir")
-            .arg(runtime_dir.path());
+            .arg("--grpc-socket")
+            .arg(&socket);
         unsafe {
             command.pre_exec(|| {
                 let limit = libc::rlimit {
@@ -264,15 +263,16 @@ impl BgpdProcess {
             _config_file: config_file,
             _runtime_dir: runtime_dir,
             bgp_port: 0, // Will be populated after connecting
-            grpc_addr: format!("http://{}", grpc_addr),
+            grpc_addr: format!("unix:{}", socket.display()),
         })
     }
 
     pub(crate) async fn connect_grpc(&mut self) -> Result<BgpClient, Box<dyn Error>> {
         // Try to connect to gRPC with retries
         for _ in 0..10 {
-            match BgpClient::connect(self.grpc_addr.clone()).await {
-                Ok(client) => {
+            match channel(self.grpc_addr.clone()).await {
+                Ok(channel) => {
+                    let client = BgpClient::new(channel);
                     // Get server info to find out the BGP port
                     let mut info_client = client.clone();
                     let info = info_client.get_server_info(GetServerInfoRequest {}).await?;

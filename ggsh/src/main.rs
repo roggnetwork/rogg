@@ -22,11 +22,9 @@ mod shell;
 mod util;
 
 use std::collections::HashMap;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::process;
 
-use rogg::conf::fs::DaemonKind;
+use rogg::conf::fs::{default_socket_path, system_socket_path};
 use shell::{Service, Shell};
 
 #[tokio::main]
@@ -43,7 +41,6 @@ async fn main() {
 fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
     let mut args = std::env::args().skip(1);
     let mut bgp_addr: Option<String> = None;
-    let mut runtime_dir_override: Option<PathBuf> = None;
     let mut command = Vec::new();
 
     while let Some(arg) = args.next() {
@@ -54,12 +51,6 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
                     process::exit(1);
                 }));
             }
-            "--runtime-dir" => {
-                runtime_dir_override = Some(PathBuf::from(args.next().unwrap_or_else(|| {
-                    eprintln!("--runtime-dir requires a value");
-                    process::exit(1);
-                })));
-            }
             _ => {
                 command.push(arg);
                 command.extend(args);
@@ -69,10 +60,26 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
     }
 
     let bgp_addr = bgp_addr.unwrap_or_else(|| {
-        read_bgpd_grpc_endpoint(runtime_dir_override.as_deref()).unwrap_or_else(|err| {
-            eprintln!("{}", err);
-            process::exit(1);
-        })
+        // The user's own daemon first, then the system one.
+        let mut sockets = vec![default_socket_path("rogg-bgpd")];
+        let system = system_socket_path("rogg-bgpd");
+        if !sockets.contains(&system) {
+            sockets.push(system);
+        }
+        match sockets.iter().find(|socket| socket.exists()) {
+            Some(socket) => format!("unix:{}", socket.display()),
+            None => {
+                let tried: Vec<String> = sockets
+                    .iter()
+                    .map(|socket| socket.display().to_string())
+                    .collect();
+                eprintln!(
+                    "no rogg-bgpd socket at {}; is it running? Or pass --bgp-addr <addr>",
+                    tried.join(" or ")
+                );
+                process::exit(1);
+            }
+        }
     });
 
     let mut grpc_addrs = HashMap::new();
@@ -85,24 +92,4 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
     };
 
     (grpc_addrs, command)
-}
-
-/// Read the rogg-bgpd runtime status file and turn its `grpc_addr` into a
-/// tonic-friendly URL. Lets operators skip `--bgp-addr` when the
-/// daemon is running on the same host.
-fn read_bgpd_grpc_endpoint(runtime_dir_override: Option<&Path>) -> Result<String, String> {
-    let runtime_dir = rogg::conf::fs::rogg_runtime_dir(runtime_dir_override);
-    let path = runtime_dir.join(DaemonKind::Bgp.filename());
-    match rogg::conf::fs::read_status(&runtime_dir, DaemonKind::Bgp) {
-        Ok(status) => Ok(format!("http://{}", status.grpc_addr)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!(
-            "no running rogg-bgpd found at {}; is it running? Or pass --bgp-addr <addr>",
-            path.display()
-        )),
-        Err(e) => Err(format!(
-            "failed to read {}: {}; pass --bgp-addr <addr>",
-            path.display(),
-            e
-        )),
-    }
 }

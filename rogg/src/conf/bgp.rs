@@ -1211,8 +1211,6 @@ pub struct BgpConfig {
     #[serde(default = "default_listen_addr")]
     pub listen_addr: String,
     pub router_id: Ipv4Addr,
-    #[serde(default = "default_grpc_listen_addr")]
-    pub grpc_listen_addr: String,
     #[serde(default = "default_hold_time")]
     pub hold_time_secs: u16,
     #[serde(default = "default_connect_retry_time")]
@@ -1264,10 +1262,6 @@ pub struct BgpConfig {
 
 fn default_listen_addr() -> String {
     "0.0.0.0:179".to_string()
-}
-
-fn default_grpc_listen_addr() -> String {
-    "127.0.0.1:50051".to_string()
 }
 
 /// RFC 4271 Section 4.2: Hold Time is 0 or at least 3 seconds.
@@ -1433,7 +1427,6 @@ impl BgpConfig {
                     has_router_id = true;
                 }
                 Setting::ListenAddr(val) => config.listen_addr = val.clone(),
-                Setting::GrpcListenAddr(val) => config.grpc_listen_addr = val.clone(),
                 Setting::LogLevel(val) => config.log_level = val.clone(),
                 Setting::HoldTime(val) => config.hold_time_secs = *val,
                 Setting::ConnectRetry(val) => config.connect_retry_secs = *val,
@@ -1539,7 +1532,6 @@ impl Default for BgpConfig {
             asn: 65000,
             listen_addr: "0.0.0.0:179".to_string(),
             router_id: Ipv4Addr::new(1, 1, 1, 1),
-            grpc_listen_addr: default_grpc_listen_addr(),
             hold_time_secs: default_hold_time(),
             connect_retry_secs: default_connect_retry_time(),
             peers: Vec::new(),
@@ -1580,9 +1572,6 @@ impl BgpConfig {
         let mut settings = vec![Setting::Asn(self.asn), Setting::RouterId(self.router_id)];
         if self.listen_addr != default_listen_addr() {
             settings.push(Setting::ListenAddr(self.listen_addr.clone()));
-        }
-        if self.grpc_listen_addr != default_grpc_listen_addr() {
-            settings.push(Setting::GrpcListenAddr(self.grpc_listen_addr.clone()));
         }
         if self.log_level != default_log_level() {
             settings.push(Setting::LogLevel(self.log_level.clone()));
@@ -2709,7 +2698,6 @@ service bgp {
   asn 4242423930
   router-id 172.23.211.1
   listen-addr [::]:179
-  grpc-listen-addr [::]:50051
   log-level debug
   hold-time 90
 
@@ -2768,7 +2756,7 @@ service bgp {
     #[test]
     fn test_to_conf_str_omits_default_settings() {
         // A file that doesn't mention connect-retry/hold-time/log-level/
-        // grpc-listen-addr/listen-addr should round-trip identically -- the
+        // listen-addr should round-trip identically -- the
         // renderer must not re-add the defaults that fill them in.
         let input = "\
 service bgp {
@@ -2783,7 +2771,6 @@ service bgp {
             "connect-retry",
             "hold-time",
             "log-level",
-            "grpc-listen-addr",
             "listen-addr",
             "telemetry",
         ] {
@@ -3510,7 +3497,6 @@ service bgp {
         assert_eq!(config.asn, 65000);
         assert_eq!(config.listen_addr, "0.0.0.0:179");
         assert_eq!(config.router_id, Ipv4Addr::new(1, 1, 1, 1));
-        assert_eq!(config.grpc_listen_addr, "127.0.0.1:50051");
     }
 
     #[test]
@@ -3949,7 +3935,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level debug
   hold-time 90
   connect-retry 10
@@ -3958,7 +3943,6 @@ service bgp {
         assert_eq!(config.asn, 65001);
         assert_eq!(config.router_id, Ipv4Addr::new(1, 1, 1, 1));
         assert_eq!(config.listen_addr, "127.0.0.1:179");
-        assert_eq!(config.grpc_listen_addr, "127.0.0.1:50051");
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.hold_time_secs, 90);
         assert_eq!(config.connect_retry_secs, 10);
@@ -3997,7 +3981,6 @@ service bgp {
         assert_eq!(config.asn, 65001);
         assert_eq!(config.router_id, Ipv4Addr::new(2, 2, 2, 2));
         assert_eq!(config.listen_addr, "0.0.0.0:179");
-        assert_eq!(config.grpc_listen_addr, "127.0.0.1:50051");
         assert_eq!(config.hold_time_secs, 180);
     }
 

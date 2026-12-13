@@ -16,13 +16,15 @@ use clap::Parser;
 use rogg::bgp::grpc::proto::bgp_service_server::BgpServiceServer;
 use rogg::bgp::grpc::BgpGrpcService;
 use rogg::bgp::server::BgpServer;
-use rogg::conf::fs::{self as conf_fs, DaemonKind, StatusFile};
+use rogg::conf::fs as conf_fs;
+use std::fs;
 use std::path::PathBuf;
 use std::process;
-use tokio::net::TcpListener;
+use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{signal, SignalKind};
-use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::wrappers::UnixListenerStream;
+use tonic::transport::Server;
 use tracing::{error, info};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -32,14 +34,13 @@ use tracing_subscriber::fmt::format::FmtSpan;
 #[command(about = "BGP daemon server", version)]
 struct Args {
     /// Path to rogg.conf. Defaults to `/etc/rogg/rogg.conf`.
-    #[arg(short, long, default_value_os_t = rogg::conf::fs::default_config_path())]
+    #[arg(short, long, default_value_os_t = conf_fs::default_config_path())]
     config: PathBuf,
 
-    /// Directory where the daemon publishes its discovery file
-    /// (`rogg-bgpd.json`). Defaults to `/run/rogg/`, provisioned in
-    /// production by `RuntimeDirectory=rogg` in the systemd unit.
-    #[arg(long)]
-    runtime_dir: Option<PathBuf>,
+    /// gRPC socket. Defaults to `/run/rogg/rogg-bgpd.sock` as root, else
+    /// `$XDG_RUNTIME_DIR/rogg/rogg-bgpd.sock` or `/tmp/rogg-<uid>/rogg-bgpd.sock`.
+    #[arg(long, default_value_os_t = conf_fs::default_socket_path("rogg-bgpd"))]
+    grpc_socket: PathBuf,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -75,37 +76,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run(args: Args, server: BgpServer) -> Result<(), Box<dyn std::error::Error>> {
-    let grpc_listener = TcpListener::bind(&server.config.grpc_listen_addr).await?;
-    let grpc_bound = grpc_listener.local_addr()?;
-
-    let runtime_dir = conf_fs::rogg_runtime_dir(args.runtime_dir.as_deref());
+    let socket = conf_fs::bind_socket(&args.grpc_socket).map_err(|e| {
+        format!(
+            "gRPC socket {}: {}; pick another path with --grpc-socket <path>",
+            args.grpc_socket.display(),
+            e
+        )
+    })?;
+    socket.set_nonblocking(true)?;
+    let socket = UnixListener::from_std(socket)?;
 
     info!(
         bgp_addr = %server.config.listen_addr,
-        grpc_addr = %grpc_bound,
+        grpc_socket = %args.grpc_socket.display(),
         asn = server.config.asn,
         router_id = %server.config.router_id,
-        status_file = %runtime_dir.join(DaemonKind::Bgp.filename()).display(),
         "BGP daemon starting"
     );
 
     let bgp = server.start().await?;
-    conf_fs::write_status(
-        &runtime_dir,
-        DaemonKind::Bgp,
-        &StatusFile {
-            grpc_addr: grpc_bound.to_string(),
-        },
-    )?;
     let grpc_service = BgpGrpcService::new(bgp.clone());
 
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
     tokio::select! {
-        result = tonic::transport::Server::builder()
+        result = Server::builder()
             .add_service(BgpServiceServer::new(grpc_service))
-            .serve_with_incoming(TcpListenerStream::new(grpc_listener)) => {
+            .serve_with_incoming(UnixListenerStream::new(socket)) => {
             if let Err(e) = result {
                 error!(error = %e, "gRPC server error");
             }
@@ -123,6 +121,8 @@ async fn run(args: Args, server: BgpServer) -> Result<(), Box<dyn std::error::Er
     if let Err(e) = bgp.shutdown().await {
         error!(error = %e, "BGP server shutdown failed");
     }
-    conf_fs::remove_status(&runtime_dir, DaemonKind::Bgp);
+    if let Err(e) = fs::remove_file(&args.grpc_socket) {
+        error!(error = %e, grpc_socket = %args.grpc_socket.display(), "failed to remove gRPC socket");
+    }
     Ok(())
 }

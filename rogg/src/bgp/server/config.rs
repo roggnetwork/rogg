@@ -237,7 +237,7 @@ pub fn build_telemetry_sink(config: &BgpConfig) -> Option<Arc<dyn Sink>> {
 }
 
 /// Reject changes to fields that require a daemon restart: identity (asn,
-/// router-id) and the bound listener addresses.
+/// router-id) and the BGP listen address.
 fn validate_changes(old: &BgpConfig, new: &BgpConfig) -> Result<(), String> {
     if old.asn != new.asn {
         return Err("changing 'asn' requires daemon restart".into());
@@ -247,9 +247,6 @@ fn validate_changes(old: &BgpConfig, new: &BgpConfig) -> Result<(), String> {
     }
     if old.listen_addr != new.listen_addr {
         return Err("changing 'listen-addr' requires daemon restart".into());
-    }
-    if old.grpc_listen_addr != new.grpc_listen_addr {
-        return Err("changing 'grpc-listen-addr' requires daemon restart".into());
     }
     Ok(())
 }

@@ -53,7 +53,7 @@ use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use rogg::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use rogg::bgp::Server;
 use rogg::conf::bgp::BgpConfig;
-use rogg::conf::fs::prev_path_for;
+use rogg::conf::fs::{bind_socket, prev_path_for};
 use rogg::conf::testutil::TempDir;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use rogg::net::apply_gtsm;
@@ -65,9 +65,10 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UnixListener};
 pub use tokio::time::Duration;
 use tokio::time::{sleep, timeout};
+use tokio_stream::wrappers::UnixListenerStream;
 
 /// Extract the IP prefix string from a Route's key. Panics if not an IP route.
 /// A server config listening on `listen_addr` ("ip:port").
@@ -561,8 +562,6 @@ pub async fn start_test_server_in_memory(config: BgpConfig) -> TestServer {
 }
 
 async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestServer {
-    use tokio::net::TcpListener;
-
     init_test_logging();
 
     // Use fast connect retry for tests (default 30s is too slow).
@@ -593,12 +592,10 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
             .expect("valid IPv4 address")
     };
 
-    // Bind gRPC listener to get port (no race - we keep the listener)
-    let grpc_listener = TcpListener::bind("[::1]:0").await.unwrap();
-    let grpc_port = grpc_listener.local_addr().unwrap().port();
-    let grpc_listener = grpc_listener.into_std().unwrap();
-
     let config_dir = TempDir::new().expect("create config tempdir");
+    let socket = config_dir.path().join("rogg-bgpd.sock");
+    let grpc_listener = bind_socket(&socket).expect("bind gRPC socket");
+    grpc_listener.set_nonblocking(true).unwrap();
     let config_path = config_dir.path().join("rogg.conf");
     let server = if with_file {
         fs::write(&config_path, config.to_conf_str().unwrap()).expect("write initial rogg.conf");
@@ -630,12 +627,10 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
 
     // Spawn gRPC server
     runtime.spawn(async move {
-        let grpc_listener = tokio::net::TcpListener::from_std(grpc_listener).unwrap();
+        let grpc_listener = UnixListener::from_std(grpc_listener).unwrap();
         tonic::transport::Server::builder()
             .add_service(BgpServiceServer::new(grpc_service))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
-                grpc_listener,
-            ))
+            .serve_with_incoming(UnixListenerStream::new(grpc_listener))
             .await
             .unwrap();
     });
@@ -643,7 +638,7 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
     // Retry connecting to gRPC server until it's ready
     let mut client = None;
     for _ in 0..50 {
-        match BgpClient::connect_with_router_id(format!("http://[::1]:{}", grpc_port), router_id)
+        match BgpClient::connect_with_router_id(format!("unix:{}", socket.display()), router_id)
             .await
         {
             Ok(c) => {

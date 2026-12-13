@@ -37,14 +37,17 @@ anything that should last into `docs/content/architecture.md`.
   The rest of the file stays byte for byte.
 - The config hash covers only the daemon's own block, so another
   daemon's write doesn't conflict.
-- Each daemon serves gRPC on a fixed Unix socket,
-  `/run/rogg/rogg-<protocol>d.sock` (`--socket` overrides). ggsh connects
-  there by default, so it needs no discovery. File permissions decide who
-  can use it. TCP (`grpc-listen-addr`) is off unless set, for remote
-  clients. Rejected: the discovery file `/run/rogg/rogg-bgpd.json`.
-- Every field can change at runtime. `asn` and `router-id` reset all
-  sessions. A new `listen-addr` or `grpc-listen-addr` binds in the check
-  step and replaces the old listener in apply.
+- Each daemon serves gRPC only on a Unix socket,
+  `/run/rogg/rogg-<protocol>d.sock` as root, else
+  `$XDG_RUNTIME_DIR/rogg/` or `/tmp/rogg-<uid>/` (`--grpc-socket` overrides).
+  ggsh tries the user's socket, then the root one, so it needs no
+  discovery. File permissions decide who can use it. Remote clients
+  forward the socket over SSH. Rejected: the discovery file
+  `/run/rogg/rogg-bgpd.json`, and gRPC over TCP (`grpc-listen-addr`),
+  which has no authentication.
+- `asn`, `router-id` and `listen-addr` don't change at runtime: they
+  affect every session. The operator stops the daemon, edits the file and
+  starts it.
 - Routes are added and removed in batches, with one write per batch:
   `AddRouteStream`, a new `RemoveRouteStream`, and `add_routes` and
   `remove_routes` on the Rust handle. A single `AddRoute` is a batch of
@@ -101,8 +104,8 @@ prints them that way.
 `SaveConfig`, `CommitConfig`, `GetRunningConfig`, `RollbackConfig`,
 `ListConfigSnapshots`, session UUIDs, the `rogg.conf.lock` session lock,
 snapshot rotation (`rogg.N.conf`), `ggsh show config history`,
-`ggsh --config`, the discovery file `rogg-bgpd.json` (`StatusFile`) and
-`--runtime-dir`. Undo is `rogg.conf.prev` or `ApplyConfig`.
+`ggsh --config`, the discovery file `rogg-bgpd.json` (`StatusFile`),
+`--runtime-dir` and `grpc-listen-addr`. Undo is `rogg.conf.prev` or `ApplyConfig`.
 
 ## Plan
 
@@ -115,9 +118,9 @@ One PR per step into `epic/config`.
 4. Versioned `GetConfig` and `ApplyConfig` replace the locks and
    snapshots. The daemon splices only its own block.
 5. Keep `#` comments.
-6. gRPC on a Unix socket. Remove the discovery file and `--runtime-dir`.
-7. Every field changes at runtime: `asn`, `router-id` and the listeners.
-8. Save routes: `originate` with path attributes, and BGP-LS routes.
+6. gRPC only on a Unix socket. Remove the discovery file, `--runtime-dir`
+   and `grpc-listen-addr`.
+7. Save routes: `originate` with path attributes, and BGP-LS routes.
    Batch calls write once per batch. Syntax still open.
 
 Every write holds a short flock on `rogg.conf.lock` (empty, no UUID)

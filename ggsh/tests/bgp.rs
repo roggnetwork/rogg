@@ -14,15 +14,15 @@
 
 mod common;
 
+use std::fs;
 use std::io::{Read, Write};
-use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::{poll_until_ok, Rogg};
 use rogg::bgp::grpc::proto::{
     add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
 };
-use rogg::conf::fs::{read_status, DaemonKind};
 use tonic::Code;
 
 /// Seed for read-only/show tests: includes a configured peer so
@@ -31,7 +31,6 @@ const SEED_WITH_PEER: &str = "service bgp {
   asn 65042
   router-id 4.4.4.4
   listen-addr 127.0.0.1:0
-  grpc-listen-addr 127.0.0.1:0
 
   peer edge1 {
     addr 192.0.2.1
@@ -46,7 +45,6 @@ const SEED_EMPTY: &str = "service bgp {
   asn 65000
   router-id 5.5.5.5
   listen-addr 127.0.0.1:0
-  grpc-listen-addr 127.0.0.1:0
 }
 ";
 
@@ -161,16 +159,32 @@ async fn running_config_round_trips() {
     assert_eq!(cfg.asn, 65042);
 }
 
-/// rogg-bgpd publishes a status file under the runtime dir that ggsh uses
-/// for autodiscovery. The grpc_addr field must be a real socket address
-/// with a bound (non-zero) port.
+/// The daemon serves gRPC on a socket that owner and group can use, and
+/// removes it on SIGTERM. ggsh then fails and names the socket.
 #[tokio::test]
-async fn status_file_advertises_grpc_addr() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-    let status =
-        read_status(rogg.runtime_dir(), DaemonKind::Bgp).expect("status file should exist");
-    let bound: SocketAddr = status.grpc_addr.parse().expect("parse grpc_addr");
-    assert_ne!(bound.port(), 0, "status file must advertise bound port");
+async fn daemon_removes_socket_on_shutdown() {
+    let mut rogg = Rogg::new(SEED_EMPTY).await;
+    let mode = fs::metadata(rogg.grpc_socket())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o660);
+
+    assert!(rogg.stop().success());
+    assert!(!rogg.grpc_socket().exists());
+
+    let out = rogg
+        .ggsh_command()
+        .args(["show", "bgp", "summary"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&rogg.grpc_socket().display().to_string()),
+        "{}",
+        stderr
+    );
 }
 
 /// Type `exit` at the interactive prompt and the ggsh process exits cleanly.

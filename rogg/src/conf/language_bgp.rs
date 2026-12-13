@@ -245,7 +245,6 @@ pub enum Setting {
     Asn(u32),
     RouterId(Ipv4Addr),
     ListenAddr(String),
-    GrpcListenAddr(String),
     LogLevel(String),
     HoldTime(u16),
     ConnectRetry(u64),
@@ -1815,7 +1814,6 @@ impl fmt::Display for Setting {
             Setting::Asn(v) => write!(f, "asn {}", v),
             Setting::RouterId(v) => write!(f, "router-id {}", v),
             Setting::ListenAddr(v) => write!(f, "listen-addr {}", v),
-            Setting::GrpcListenAddr(v) => write!(f, "grpc-listen-addr {}", v),
             Setting::LogLevel(v) => write!(f, "log-level {}", v),
             Setting::HoldTime(v) => write!(f, "hold-time {}", v),
             Setting::ConnectRetry(v) => write!(f, "connect-retry {}", v),
@@ -2248,7 +2246,6 @@ impl Setting {
             "asn" => Setting::Asn(parse_value(key, value)?),
             "router-id" => Setting::RouterId(parse_value(key, value)?),
             "listen-addr" => Setting::ListenAddr(parse_value(key, value)?),
-            "grpc-listen-addr" => Setting::GrpcListenAddr(parse_value(key, value)?),
             "log-level" => Setting::LogLevel(parse_value(key, value)?),
             "hold-time" => Setting::HoldTime(parse_value(key, value)?),
             "connect-retry" => Setting::ConnectRetry(parse_value(key, value)?),
@@ -3733,7 +3730,6 @@ pub enum TopKey {
     Asn,
     RouterId,
     ListenAddr,
-    GrpcListenAddr,
     LogLevel,
     HoldTime,
     ConnectRetry,
@@ -3751,7 +3747,6 @@ impl TopKey {
             (TopKey::Asn, Setting::Asn(_))
                 | (TopKey::RouterId, Setting::RouterId(_))
                 | (TopKey::ListenAddr, Setting::ListenAddr(_))
-                | (TopKey::GrpcListenAddr, Setting::GrpcListenAddr(_))
                 | (TopKey::LogLevel, Setting::LogLevel(_))
                 | (TopKey::HoldTime, Setting::HoldTime(_))
                 | (TopKey::ConnectRetry, Setting::ConnectRetry(_))
@@ -3767,7 +3762,6 @@ impl TopKey {
             TopKey::Asn,
             TopKey::RouterId,
             TopKey::ListenAddr,
-            TopKey::GrpcListenAddr,
             TopKey::LogLevel,
             TopKey::HoldTime,
             TopKey::ConnectRetry,
@@ -3783,7 +3777,6 @@ impl TopKey {
             TopKey::Asn => "asn",
             TopKey::RouterId => "router-id",
             TopKey::ListenAddr => "listen-addr",
-            TopKey::GrpcListenAddr => "grpc-listen-addr",
             TopKey::LogLevel => "log-level",
             TopKey::HoldTime => "hold-time",
             TopKey::ConnectRetry => "connect-retry",
@@ -3799,7 +3792,6 @@ impl TopKey {
             TopKey::Asn => ValueKind::Asn,
             TopKey::RouterId => ValueKind::Ipv4,
             TopKey::ListenAddr => ValueKind::AddrPort,
-            TopKey::GrpcListenAddr => ValueKind::AddrPort,
             TopKey::LogLevel => ValueKind::LogLevel,
             TopKey::HoldTime => ValueKind::U64,
             TopKey::ConnectRetry => ValueKind::U64,
@@ -3815,7 +3807,6 @@ impl TopKey {
             TopKey::Asn => "Local autonomous system number",
             TopKey::RouterId => "BGP router ID (IPv4)",
             TopKey::ListenAddr => "BGP listen address (host:port)",
-            TopKey::GrpcListenAddr => "gRPC management listen address (host:port)",
             TopKey::LogLevel => "Daemon log level (e.g. debug, info)",
             TopKey::HoldTime => "Hold time in seconds",
             TopKey::ConnectRetry => "Connect retry interval in seconds",
@@ -4325,7 +4316,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level debug
   hold-time 90
   connect-retry 10
@@ -4652,7 +4642,6 @@ service bgp {
   asn 4242423930
   router-id 172.23.211.1
   listen-addr [::]:179
-  grpc-listen-addr [::]:50051
   log-level debug
   hold-time 90
 
@@ -4816,7 +4805,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level debug
   hold-time 90
   connect-retry 10

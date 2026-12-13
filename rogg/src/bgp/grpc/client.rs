@@ -57,9 +57,29 @@ use super::proto::{
 };
 use super::{config_chunks, CONFIG_CHUNK_BYTES};
 use crate::bgp::server::ConfigSnapshot;
+use hyper_util::rt::TokioIo;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
+use tokio::net::UnixStream;
 use tokio_stream::StreamExt;
-use tonic::transport::Channel;
+use tonic::transport::{Channel, Endpoint, Uri};
+use tower::service_fn;
+
+/// Channel to `unix:<path>` or a URL such as `http://host:port`.
+pub async fn channel(addr: String) -> Result<Channel, tonic::transport::Error> {
+    let Some(path) = addr.strip_prefix("unix:") else {
+        return Endpoint::from_shared(addr)?.connect().await;
+    };
+    let path = PathBuf::from(path);
+    // The URL is unused: the connector dials the socket.
+    Endpoint::from_static("http://localhost")
+        .connect_with_connector(service_fn(move |_: Uri| {
+            let path = path.clone();
+            async move { Ok::<_, io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
+        }))
+        .await
+}
 
 /// Simplified wrapper around the gRPC client that hides boilerplate
 /// Result of GetServerInfo.
@@ -79,9 +99,10 @@ pub struct BgpClient {
 }
 
 impl BgpClient {
-    /// Connect to a BGP gRPC server
+    /// Connect to a BGP gRPC server at `unix:<path>` or a URL such as
+    /// `http://host:port`.
     pub async fn connect(addr: impl Into<String>) -> Result<Self, tonic::transport::Error> {
-        let inner = BgpServiceClient::connect(addr.into()).await?;
+        let inner = BgpServiceClient::new(channel(addr.into()).await?);
         Ok(Self {
             inner,
             router_id: Ipv4Addr::UNSPECIFIED,
@@ -93,7 +114,7 @@ impl BgpClient {
         addr: impl Into<String>,
         router_id: Ipv4Addr,
     ) -> Result<Self, tonic::transport::Error> {
-        let inner = BgpServiceClient::connect(addr.into()).await?;
+        let inner = BgpServiceClient::new(channel(addr.into()).await?);
         Ok(Self { inner, router_id })
     }
 

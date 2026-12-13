@@ -60,7 +60,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr ${p1_ip}:${p1_port}
-  grpc-listen-addr ${p1_grpc#http://}
 }
 CONF
 
@@ -69,16 +68,15 @@ service bgp {
   asn 65001
   router-id 2.2.2.2
   listen-addr ${p2_ip}:${p2_port}
-  grpc-listen-addr ${p2_grpc#http://}
 }
 CONF
 
     echo "Starting peer1 (ASN 65001, $p1_ip:$p1_port, router-id 1.1.1.1)..."
-    "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    "$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
     PEER1_PID=$!
 
     echo "Starting peer2 (ASN 65001, $p2_ip:$p2_port, router-id 2.2.2.2)..."
-    "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    "$BGPD" --config "$TMPDIR/peer2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
     PEER2_PID=$!
 
     echo "Waiting for gRPC..."
@@ -88,8 +86,8 @@ CONF
 
 test_basic_peering() {
     echo "=== Basic peering ==="
-    local p1_grpc=http://127.0.0.1:50051
-    local p2_grpc=http://127.0.0.2:50052
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
     start_peers "$p1_grpc" "$p2_grpc" 11179 11179
 
     echo "Adding peers..."
@@ -132,8 +130,8 @@ test_basic_peering() {
 
 test_tcp_md5() {
     echo "=== TCP MD5 ==="
-    local p1_grpc=http://127.0.0.1:50061
-    local p2_grpc=http://127.0.0.2:50062
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
     local key_file
     key_file=$(mktemp)
     chmod 600 "$key_file"

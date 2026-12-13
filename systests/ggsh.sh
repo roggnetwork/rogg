@@ -50,8 +50,8 @@ poll_until() {
     return 1
 }
 
-P1_GRPC=http://127.0.0.1:50081
-P2_GRPC=http://127.0.0.2:50082
+P1_GRPC=unix:$TMPDIR/peer1.sock
+P2_GRPC=unix:$TMPDIR/peer2.sock
 
 # Short connect-retry: loser of TCP collision otherwise waits 30s
 # (BGP default), racing the script's 30s poll below.
@@ -60,7 +60,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:14179
-  grpc-listen-addr 127.0.0.1:50081
   connect-retry 1
 }
 EOF
@@ -70,17 +69,16 @@ service bgp {
   asn 65001
   router-id 2.2.2.2
   listen-addr 127.0.0.2:14179
-  grpc-listen-addr 127.0.0.2:50082
   connect-retry 1
 }
 EOF
 
 echo "Starting peer1 (ASN 65001, 127.0.0.1:14179, router-id 1.1.1.1)..."
-"$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+"$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
 PEER1_PID=$!
 
 echo "Starting peer2 (ASN 65001, 127.0.0.2:14179, router-id 2.2.2.2)..."
-"$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+"$BGPD" --config "$TMPDIR/peer2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
 PEER2_PID=$!
 
 echo "Waiting for gRPC..."
@@ -142,7 +140,7 @@ echo "$OUTPUT" | grep -q "65001" || { echo "FAIL: expected ASN in peer detail"; 
 echo "  ok"
 
 echo "=== ggsh one-shot: show version ==="
-OUTPUT=$("$GGSH" --runtime-dir "$TMPDIR/peer1-run" show version)
+OUTPUT=$("$GGSH" --bgp-addr "unix:$TMPDIR/peer1.sock" show version)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "ggsh" || { echo "FAIL: expected ggsh in version"; exit 1; }
 echo "  ok"

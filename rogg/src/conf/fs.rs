@@ -13,18 +13,19 @@
 // limitations under the License.
 
 //! Filesystem primitives shared across rogg daemons: writing a daemon's
-//! `service` block into `rogg.conf`, and the runtime status file.
+//! `service` block into `rogg.conf`, and the gRPC socket.
 //!
 //! All daemons share one `rogg.conf`. Each daemon writes only its own
 //! `service <kind> { ... }` block and leaves the rest of the file byte for
 //! byte, including blocks of daemons it can't parse.
 
 use crate::conf::language::blocks;
-use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::env;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::ops::Range;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -187,92 +188,75 @@ pub fn user_state_dir() -> PathBuf {
     xdg_dir("XDG_STATE_HOME", ".local/state").join("rogg")
 }
 
-/// Runtime directory for the daemon's discovery file (`rogg-bgpd.json`).
-/// Returns `override_path` if set (the `--runtime-dir` CLI flag), else
-/// `/run/rogg/` (provisioned by systemd `RuntimeDirectory=rogg` in
-/// production).
-pub fn rogg_runtime_dir(override_path: Option<&Path>) -> PathBuf {
-    override_path
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("/run/rogg"))
+/// gRPC socket of `daemon` when it runs as root: `/run/rogg/<daemon>.sock`.
+pub fn system_socket_path(daemon: &str) -> PathBuf {
+    PathBuf::from(format!("/run/rogg/{}.sock", daemon))
 }
 
-/// Which rogg daemon a status file belongs to. Each daemon publishes
-/// its own runtime file under `rogg_runtime_dir()` so a single host
-/// can run any combination without filename collisions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DaemonKind {
-    Bgp,
+/// Default gRPC socket of `daemon` for the current user.
+pub fn default_socket_path(daemon: &str) -> PathBuf {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let uid = unsafe { libc::geteuid() };
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
+    socket_dir(uid, runtime_dir.as_deref().map(Path::new)).join(format!("{}.sock", daemon))
 }
 
-impl DaemonKind {
-    pub fn filename(self) -> &'static str {
-        match self {
-            DaemonKind::Bgp => "rogg-bgpd.json",
+/// Socket directory of user `uid`: `/run/rogg` for root, else
+/// `$XDG_RUNTIME_DIR/rogg`, or `/tmp/rogg-<uid>` without one.
+fn socket_dir(uid: u32, runtime_dir: Option<&Path>) -> PathBuf {
+    match (uid, runtime_dir) {
+        (0, _) => PathBuf::from("/run/rogg"),
+        (_, Some(dir)) => dir.join("rogg"),
+        (_, None) => PathBuf::from(format!("/tmp/rogg-{}", uid)),
+    }
+}
+
+/// Bind the gRPC socket at `path`, creating its directory. Fails if the
+/// directory belongs to another user, or a daemon is still listening
+/// there. Replaces a stale socket left by a daemon that died. Owner and
+/// group can connect.
+pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+        // SAFETY: geteuid has no preconditions and can't fail.
+        let uid = unsafe { libc::geteuid() };
+        let owner = fs::metadata(dir)?.uid();
+        if owner != uid && owner != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} belongs to another user", dir.display()),
+            ));
         }
     }
-}
-
-/// Daemon-published runtime info: written by the daemon after listeners
-/// bind; read by ggsh and tooling for endpoint discovery. JSON schema is
-/// intentionally minimal so additive fields don't break existing readers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StatusFile {
-    pub grpc_addr: String,
-}
-
-/// Atomically write the status file under `dir`. The directory's mode
-/// is left to the deployment (systemd `RuntimeDirectory=rogg` in
-/// production; the developer's umask in dev). The file mode is 0644:
-/// the JSON only contains a gRPC listen address, which is already
-/// visible via `ss -tlnp`, so there is nothing to keep private.
-pub fn write_status(dir: &Path, daemon: DaemonKind, status: &StatusFile) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-
-    let final_path = dir.join(daemon.filename());
-    let tmp_path = dir.join(format!("{}.tmp", daemon.filename()));
-
-    let json = serde_json::to_vec_pretty(status)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o644)
-        .open(&tmp_path)?;
-    file.write_all(&json)?;
-    file.sync_all()?;
-    drop(file);
-
-    fs::rename(&tmp_path, &final_path)?;
-    Ok(())
-}
-
-pub fn read_status(dir: &Path, daemon: DaemonKind) -> io::Result<StatusFile> {
-    let bytes = fs::read(dir.join(daemon.filename()))?;
-    serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-/// Best-effort delete on graceful shutdown. Missing file is not an error.
-pub fn remove_status(dir: &Path, daemon: DaemonKind) {
-    let path = dir.join(daemon.filename());
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => tracing::debug!(path = %path.display(), error = %e, "remove_status failed"),
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("{} is in use by a running daemon", path.display()),
+        ));
     }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", path.display()),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, Permissions::from_mode(0o660))?;
+    Ok(listener)
 }
 
 fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
-    if let Some(v) = std::env::var_os(var) {
+    if let Some(v) = env::var_os(var) {
         if !v.is_empty() {
             return PathBuf::from(v);
         }
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     home.join(fallback)
 }
 
@@ -282,29 +266,49 @@ mod tests {
     use crate::conf::testutil::TempDir;
 
     #[test]
-    fn status_file_round_trip() {
-        let dir = TempDir::new().unwrap();
-        let written = StatusFile {
-            grpc_addr: "127.0.0.1:50123".into(),
-        };
-        write_status(dir.path(), DaemonKind::Bgp, &written).unwrap();
+    fn default_paths() {
+        assert_eq!(default_config_path(), PathBuf::from("/etc/rogg/rogg.conf"));
         assert_eq!(
-            read_status(dir.path(), DaemonKind::Bgp).unwrap().grpc_addr,
-            written.grpc_addr,
+            system_socket_path("rogg-bgpd"),
+            PathBuf::from("/run/rogg/rogg-bgpd.sock")
         );
+        let runtime = Path::new("/run/user/1000");
+        let cases = [
+            (0, Some(runtime), "/run/rogg"),
+            (1000, Some(runtime), "/run/user/1000/rogg"),
+            (1000, None, "/tmp/rogg-1000"),
+        ];
+        for (uid, runtime_dir, expected) in cases {
+            assert_eq!(socket_dir(uid, runtime_dir), PathBuf::from(expected));
+        }
     }
 
     #[test]
-    fn runtime_dir_lookup_order() {
-        assert_eq!(rogg_runtime_dir(None), PathBuf::from("/run/rogg"));
+    fn test_bind_socket() {
+        let dir = TestDir::new();
+        let path = dir.0.path().join("run").join("rogg-bgpd.sock");
 
-        let override_path = PathBuf::from("/tmp/explicit-flag");
-        assert_eq!(rogg_runtime_dir(Some(&override_path)), override_path);
-    }
+        // Creates the directory; owner and group can connect.
+        let listener = bind_socket(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o660);
 
-    #[test]
-    fn default_config_path_is_etc() {
-        assert_eq!(default_config_path(), PathBuf::from("/etc/rogg/rogg.conf"),);
+        // A daemon is listening: refuse to take the socket.
+        let err = bind_socket(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+
+        // Not a socket: leave it alone.
+        let file = dir.0.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let err = bind_socket(&file).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(dir.read("file"), "x");
+
+        // The daemon died and left the file: replace it.
+        drop(listener);
+        assert!(path.exists());
+        let _listener = bind_socket(&path).unwrap();
+        UnixStream::connect(&path).unwrap();
     }
 
     /// Wraps `TempDir` with conveniences for the fs tests.

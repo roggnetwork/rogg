@@ -26,7 +26,7 @@ pub mod proto {
     tonic::include_proto!("rogg.bgp");
 }
 
-pub use client::{BgpClient, ServerInfo};
+pub use client::{channel, BgpClient, ServerInfo};
 pub use service::BgpGrpcService;
 
 /// Largest config chunk GetConfig and ApplyConfig send, well under gRPC's

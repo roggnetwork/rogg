@@ -13,11 +13,17 @@ ggsh show bgp summary                      # One-shot
 echo show bgp routes | ggsh                # Piped
 ```
 
-By default, ggsh connects to the daemon's socket, `/run/rogg/rogg-bgpd.sock`. To use another socket, or a remote daemon that sets `grpc-listen-addr`:
+By default, ggsh connects to a daemon you started yourself, or else to one running as root, through its socket (see [Files and Paths](configuration.md#files-and-paths)). To use another socket:
 
 ```bash
 ggsh --bgp-addr unix:/tmp/peer1.sock show bgp summary
-ggsh --bgp-addr http://192.168.1.1:50051 show bgp summary
+```
+
+The daemon only serves local clients. To manage a remote router, forward its socket over SSH:
+
+```bash
+ssh -N -L /tmp/router1.sock:/run/rogg/rogg-bgpd.sock router1 &
+ggsh --bgp-addr unix:/tmp/router1.sock show bgp summary
 ```
 
 ## Modes
@@ -79,7 +85,6 @@ ggsh>
 asn <ASN>
 router-id <IPv4>
 listen-addr <host:port>
-grpc-listen-addr <host:port>
 log-level <error|warn|info|debug|trace>
 hold-time <seconds>
 connect-retry <seconds>
@@ -180,7 +185,7 @@ show candidate          # The in-memory candidate (config-bgp only)
 
 ### Commit Constraints
 
-A commit that changes `asn`, `router-id`, `listen-addr` or `grpc-listen-addr` is rejected. Edit `rogg.conf` and restart the daemon instead. A commit that changes a peer's settings resets that peer's session. Changes to `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
+A commit that changes `asn`, `router-id` or `listen-addr` is rejected. Edit `rogg.conf` and restart the daemon instead. A commit that changes a peer's settings resets that peer's session. Changes to `admin-down`, `graceful-shutdown` and a family's import or export policy apply to the running session without a reset.
 
 ## Scripting
 
@@ -205,4 +210,4 @@ Errors during interactive sessions print a message and continue; in one-shot mod
 
 ## Files
 
-See [Configuration / Files and Paths](configuration.md#files-and-paths) for `rogg.conf`, the daemon discovery file, and where ggsh stores its command history.
+See [Configuration / Files and Paths](configuration.md#files-and-paths) for `rogg.conf`, the daemon's socket, and where ggsh stores its command history.
