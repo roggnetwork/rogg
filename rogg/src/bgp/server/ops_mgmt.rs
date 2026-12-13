@@ -16,7 +16,7 @@ use super::config::{change_config, commit_config};
 use super::metrics::STATS_TIMEOUT;
 use super::Error;
 use super::{
-    bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
+    bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, ConfigSnapshot, GetPeerResponse,
     GetPeersResponse, PeerInfo, PolicyDirection, ResetType, Table,
 };
 use crate::bgp::log::info;
@@ -32,8 +32,7 @@ use crate::conf::bgp::{
 };
 use crate::net::IpNetwork;
 
-use crate::conf::fs::{list_snapshots, load_snapshot, SnapshotInfo, SNAPSHOT_COUNT};
-use std::fs::File;
+use crate::conf::fs::config_hash;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -181,29 +180,17 @@ pub enum MgmtOp {
         origin_as: u32,
         response: oneshot::Sender<Result<(RpkiValidation, Vec<Vrp>), Error>>,
     },
-    // Config-mode management (ggsh configure/commit flow).
-    GetRunningConfig {
-        response: oneshot::Sender<Result<String, Error>>,
+    /// The running config text and its hash.
+    GetConfig {
+        response: oneshot::Sender<Result<ConfigSnapshot, Error>>,
     },
-    /// Apply the candidate config text supplied by the caller.
-    /// `session_uuid` must match the per-session UUID written by the
-    /// operator (ggsh) into `<config>.lock` on `configure`.
-    CommitConfig {
+    /// Replace the whole config. Rejected with `Error::Conflict` if
+    /// `expected_hash` is set and the running config doesn't have it. Replies with
+    /// the new hash.
+    ApplyConfig {
         text: String,
-        session_uuid: String,
-        response: oneshot::Sender<Result<(), Error>>,
-    },
-    /// Load `rogg.<index>.conf`, parse, commit it. The rollback itself
-    /// becomes a new commit (forward history preserved). Same
-    /// `session_uuid` rule.
-    RollbackConfig {
-        index: u32,
-        session_uuid: String,
-        response: oneshot::Sender<Result<(), Error>>,
-    },
-    /// Return metadata for each stored snapshot that currently exists.
-    ListConfigSnapshots {
-        response: oneshot::Sender<Result<Vec<SnapshotInfo>, Error>>,
+        expected_hash: Option<String>,
+        response: oneshot::Sender<Result<String, Error>>,
     },
     /// Stop the server. Replies once peers got Cease and tasks stopped.
     Shutdown {
@@ -381,31 +368,22 @@ impl BgpServer {
             } => {
                 self.handle_get_rpki_validation(prefix, origin_as, response);
             }
-            MgmtOp::GetRunningConfig { response } => {
-                let _ = response.send(Ok(self.config.to_conf_str()));
+            MgmtOp::GetConfig { response } => {
+                let text = self.config.to_conf_str();
+                let _ = response.send(Ok(ConfigSnapshot {
+                    hash: config_hash(&text),
+                    text,
+                }));
             }
-            MgmtOp::CommitConfig {
+            MgmtOp::ApplyConfig {
                 text,
-                session_uuid,
+                expected_hash,
                 response,
             } => {
-                self.handle_commit_config(text, session_uuid, response)
+                let result = self
+                    .handle_apply_config(text, expected_hash)
                     .await;
-            }
-            MgmtOp::RollbackConfig {
-                index,
-                session_uuid,
-                response,
-            } => {
-                self.handle_rollback_config(index, session_uuid, response)
-                    .await;
-            }
-            MgmtOp::ListConfigSnapshots { response } => {
-                let snapshots = match &self.config_path {
-                    Some(path) => list_snapshots(path, SNAPSHOT_COUNT),
-                    None => Vec::new(),
-                };
-                let _ = response.send(Ok(snapshots));
+                let _ = response.send(result);
             }
             // Handled by the server loop, which exits after it.
             MgmtOp::Shutdown { response } => {
@@ -414,97 +392,26 @@ impl BgpServer {
         }
     }
 
-    /// Take the shared lock on rogg.conf so a configure session can't commit
-    /// underneath an imperative change. No-op without a config file.
-    fn shared_config_lock(&self) -> Result<Option<File>, Error> {
-        match &self.config_path {
-            Some(path) => crate::conf::fs::acquire_shared_lock(path)
-                .map(Some)
-                .map_err(Error::FailedPrecondition),
-            None => Ok(None),
-        }
-    }
-
-    fn verify_session_uuid(&self, session_uuid: &str) -> Result<(), Error> {
-        let path = self.config_path.as_ref().ok_or(Error::NoConfigFile)?;
-        let parsed = uuid::Uuid::parse_str(session_uuid)
-            .map_err(|_| Error::InvalidArgument("session_uuid is not a valid UUID".into()))?;
-        match crate::conf::fs::read_session_uuid(path) {
-            Ok(Some(file_uuid)) => {
-                if file_uuid == parsed {
-                    Ok(())
-                } else {
-                    Err(Error::FailedPrecondition("session UUID mismatch".into()))
-                }
-            }
-            Ok(None) => Err(Error::FailedPrecondition(
-                "no active configure session (lock file missing or empty)".into(),
-            )),
-            Err(e) => Err(Error::Internal(format!(
-                "failed to read session UUID: {}",
-                e
-            ))),
-        }
-    }
-
-    async fn handle_rollback_config(
-        &mut self,
-        index: u32,
-        session_uuid: String,
-        response: oneshot::Sender<Result<(), Error>>,
-    ) {
-        if let Err(e) = self.verify_session_uuid(&session_uuid) {
-            let _ = response.send(Err(e));
-            return;
-        }
-        let Some(path) = &self.config_path else {
-            let _ = response.send(Err(Error::NoConfigFile));
-            return;
-        };
-        let text = match load_snapshot(path, index) {
-            Ok(text) => text,
-            Err(e) => {
-                let _ = response.send(Err(Error::NotFound(format!(
-                    "failed to read snapshot {}: {}",
-                    index, e
-                ))));
-                return;
-            }
-        };
-        let new_config = match BgpConfig::from_conf_str(&text) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                let _ = response.send(Err(Error::Internal(format!(
-                    "failed to parse snapshot {}: {}",
-                    index, e
-                ))));
-                return;
-            }
-        };
-        let _ = response.send(commit_config(self, new_config).await);
-    }
-
-    async fn handle_commit_config(
+    /// Replace the whole config with `text` if the running config still
+    /// has `expected_hash`. Returns the new hash.
+    async fn handle_apply_config(
         &mut self,
         text: String,
-        session_uuid: String,
-        response: oneshot::Sender<Result<(), Error>>,
-    ) {
-        if let Err(e) = self.verify_session_uuid(&session_uuid) {
-            let _ = response.send(Err(e));
-            return;
-        }
-        let new_config = match BgpConfig::from_conf_str(&text) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                let _ = response.send(Err(Error::InvalidArgument(format!(
-                    "failed to parse candidate config: {}",
-                    e
-                ))));
-                return;
+        expected_hash: Option<String>,
+    ) -> Result<String, Error> {
+        let current = config_hash(&self.config.to_conf_str());
+        if let Some(expected) = expected_hash {
+            if expected != current {
+                return Err(Error::Conflict(format!(
+                    "expected hash {}, running config has {}",
+                    expected, current
+                )));
             }
-        };
-        let _ = response.send(commit_config(self, new_config).await);
+        }
+        let new_config = BgpConfig::from_conf_str(&text)
+            .map_err(|e| Error::InvalidArgument(format!("failed to parse config: {}", e)))?;
+        commit_config(self, new_config).await?;
+        Ok(config_hash(&self.config.to_conf_str()))
     }
 
     async fn handle_add_peer(
@@ -513,13 +420,6 @@ impl BgpServer {
         mut config: PeerConfig,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         info!(peer_addr = %peer_ip, "adding peer via request");
         if self.peers.contains_key(&peer_ip) {
             let _ = response.send(Err(Error::PeerExists(peer_ip)));
@@ -540,13 +440,6 @@ impl BgpServer {
         peer_ip: IpAddr,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         info!(peer_ip = %peer_ip, "removing peer via request");
         if !self.peers.contains_key(&peer_ip) {
             let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
@@ -614,7 +507,6 @@ impl BgpServer {
         peer_ip: IpAddr,
         change: impl FnOnce(&mut PeerConfig),
     ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
         if !self.peers.contains_key(&peer_ip) {
             return Err(Error::PeerNotFound(peer_ip));
         }
@@ -879,13 +771,6 @@ impl BgpServer {
         statistics_timeout: Option<u64>,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         if self.bmp_tasks.contains_key(&addr) {
             let _ = response.send(Err(Error::AlreadyExists(format!(
                 "BMP server {} already exists",
@@ -906,13 +791,6 @@ impl BgpServer {
         addr: SocketAddr,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         if !self.bmp_tasks.contains_key(&addr) {
             let _ = response.send(Err(Error::NotFound(format!(
                 "BMP server not found: {}",
@@ -962,13 +840,6 @@ impl BgpServer {
         config: RpkiCacheConfig,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         let addr: SocketAddr = match config.addr.parse() {
             Ok(a) => a,
             Err(e) => {
@@ -1001,13 +872,6 @@ impl BgpServer {
         addr: SocketAddr,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         let mut new_config = self.config.clone();
         new_config
             .rpki_caches
@@ -1068,13 +932,6 @@ impl BgpServer {
         set: DefinedSetConfig,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         if self
             .policy_ctx
             .defined_sets
@@ -1105,13 +962,6 @@ impl BgpServer {
         name: String,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         for (policy_name, policy) in &self.policy_ctx.policies {
             if self.policy_references_set(policy, set_type, &name) {
                 let _ = response.send(Err(Error::FailedPrecondition(format!(
@@ -1242,13 +1092,6 @@ impl BgpServer {
         statements: Vec<StatementConfig>,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         if name.starts_with('_') {
             let _ = response.send(Err(Error::InvalidArgument(
                 "policy names cannot start with underscore (reserved for built-in policies)"
@@ -1277,13 +1120,6 @@ impl BgpServer {
         name: String,
         response: oneshot::Sender<Result<(), Error>>,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
         let assigned_to = self.config.peers.iter().find(|peer| {
             peer.afi_safis.iter().any(|family| {
                 family.import_policy.contains(&name) || family.export_policy.contains(&name)

@@ -23,6 +23,7 @@ use rogg::bgp::grpc::proto::{
     add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
 };
 use rogg::conf::fs::{read_status, DaemonKind};
+use tonic::Code;
 
 /// Seed for read-only/show tests: includes a configured peer so
 /// `show bgp peers` etc. have something to report.
@@ -154,12 +155,6 @@ async fn show_bgp_routes() {
 }
 
 #[tokio::test]
-async fn show_config_history() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
-    assert_all_modes(&rogg, "show config history", &[]);
-}
-
-#[tokio::test]
 async fn running_config_round_trips() {
     let rogg = Rogg::new(SEED_WITH_PEER).await;
     let cfg = rogg.running_config().await;
@@ -283,10 +278,6 @@ exit
     let after = std::fs::read_to_string(rogg.config_path()).unwrap();
     assert_eq!(before, after, "exit must not touch rogg.conf");
     assert!(rogg.client.get_peers().await.unwrap().is_empty());
-    assert!(
-        !rogg::conf::fs::lock_path_for(rogg.config_path()).exists(),
-        "lock file should be cleaned"
-    );
 }
 
 #[tokio::test]
@@ -339,124 +330,105 @@ async fn imperative_call_saves() {
     );
 }
 
+/// The daemon rewrites only its own block: comments and other daemons'
+/// blocks stay byte for byte.
 #[tokio::test]
-async fn commit_rollback_lifecycle() {
+async fn config_write_keeps_other_blocks() {
+    let head = "# shared by all daemons\nservice ospf {\n  area 0 { } # backbone\n}\n\n";
+    let tail = "\n# end\n";
+    let rogg = Rogg::new(&format!("{}{}{}", head, SEED_EMPTY, tail)).await;
+
+    rogg.client
+        .add_peer(
+            "192.0.2.80".into(),
+            Some(SessionConfig {
+                asn: Some(65080),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("add_peer");
+
+    let text = std::fs::read_to_string(rogg.config_path()).unwrap();
+    assert!(text.starts_with(head), "{}", text);
+    assert!(text.ends_with(tail), "{}", text);
+    assert!(text.contains("192.0.2.80"), "{}", text);
+}
+
+/// ApplyConfig with a stale expected hash is rejected and changes nothing.
+/// A config larger than gRPC's 4 MiB message limit goes through in chunks.
+#[tokio::test]
+async fn apply_config_hashes() {
     let rogg = Rogg::new(SEED_EMPTY).await;
+    let start = rogg.client.get_config().await.unwrap();
 
     let trunk = SEED_EMPTY.trim_end_matches("}\n");
     let text_a = format!(
         "{}  peer a {{ addr 192.0.2.50\n remote-as 65060 }}\n}}\n",
         trunk
     );
+    let hash_a = rogg
+        .client
+        .apply_config(text_a, Some(start.hash.clone()))
+        .await
+        .unwrap();
+    assert_ne!(hash_a, start.hash);
+    assert_eq!(rogg.client.get_config().await.unwrap().hash, hash_a);
+
     let text_b = format!(
         "{}  peer b {{ addr 192.0.2.51\n remote-as 65061 }}\n}}\n",
         trunk
     );
-
-    {
-        let session = rogg.session();
-        rogg.client
-            .commit_config(text_a, session.uuid)
-            .await
-            .unwrap();
-    }
-    {
-        let session = rogg.session();
-        rogg.client
-            .commit_config(text_b, session.uuid)
-            .await
-            .unwrap();
-    }
-
-    let snapshots = rogg.client.list_config_snapshots().await.unwrap();
-    assert!(!snapshots.is_empty(), "expected snapshots after commits");
-
-    {
-        let session = rogg.session();
-        rogg.client.rollback_config(1, session.uuid).await.unwrap();
-    }
-    let cfg = rogg.running_config().await;
-    assert!(
-        cfg.peers.iter().any(|p| p.addr == "192.0.2.50"),
-        "rollback A failed: {:?}",
-        cfg.peers
-    );
-
-    {
-        let session = rogg.session();
-        rogg.client.rollback_config(1, session.uuid).await.unwrap();
-    }
-    let cfg = rogg.running_config().await;
-    assert!(
-        cfg.peers.iter().any(|p| p.addr == "192.0.2.51"),
-        "rollback B failed: {:?}",
-        cfg.peers
-    );
-
-    let bad = {
-        let session = rogg.session();
-        rogg.client.rollback_config(99, session.uuid).await
-    };
-    assert!(bad.is_err(), "expected rollback(99) to fail");
-}
-
-/// While one ggsh holds the EX configure lock, a second ggsh's
-/// `configure` is rejected fast and writes nothing.
-#[tokio::test]
-async fn test_multiple_configure_sessions() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-
-    let mut first = rogg.ggsh_spawn("configure\n");
-    let lock_path = rogg::conf::fs::lock_path_for(rogg.config_path());
-    poll_until_ok::<_, _, _, ()>(Duration::from_secs(5), || async {
-        if lock_path.exists() {
-            Ok(())
-        } else {
-            Err(())
-        }
-    })
-    .await
-    .expect("first ggsh never created lock file");
-
-    let second = rogg.ggsh(
-        "configure
-service bgp
-peer 192.0.2.60 remote-as 65043
-exit
-",
-    );
-    assert!(
-        second.to_lowercase().contains("configure session"),
-        "expected lock-busy message, got: {}",
-        second
-    );
-    assert!(rogg.read_rogg_conf().peers.is_empty());
-
-    drop(first.stdin.take());
-    assert!(first.wait().expect("first ggsh wait").success());
-}
-
-/// While a configure session holds the EX lock, imperative gRPC writes
-/// fail with the lock-busy error -- handlers take an SH lock that's
-/// incompatible with the live EX.
-#[tokio::test]
-async fn test_add_peer_during_configure() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-
-    let mut holder = rogg.ggsh_spawn("configure\n");
-    let lock_path = rogg::conf::fs::lock_path_for(rogg.config_path());
-    poll_until_ok::<_, _, _, ()>(Duration::from_secs(5), || async {
-        if lock_path.exists() {
-            Ok(())
-        } else {
-            Err(())
-        }
-    })
-    .await
-    .expect("holder never created lock file");
-
     let err = rogg
         .client
+        .apply_config(text_b, Some(start.hash))
+        .await
+        .expect_err("stale expected hash");
+    assert_eq!(err.code(), Code::Aborted, "{}", err.message());
+    let addrs: Vec<String> = rogg
+        .read_rogg_conf()
+        .peers
+        .into_iter()
+        .map(|p| p.addr)
+        .collect();
+    assert_eq!(addrs, vec!["192.0.2.50"]);
+
+    let mut entries = String::new();
+    for i in 0..260_000u32 {
+        let [_, b, c, d] = i.to_be_bytes();
+        entries.push_str(&format!("    10.{}.{}.{}/32\n", b, c, d));
+    }
+    let big = format!("{}  prefix-list big {{\n{}  }}\n}}\n", trunk, entries);
+    assert!(big.len() > 4 * 1024 * 1024);
+    rogg.client.apply_config(big.clone(), None).await.unwrap();
+    let got = rogg.client.get_config().await.unwrap();
+    assert_eq!(got.text.matches("/32").count(), 260_000);
+}
+
+/// A commit after someone else changed the config fails, replays the typed
+/// commands on the new config and shows the diff. The next commit applies.
+#[tokio::test]
+async fn configure_commit_conflict() {
+    let rogg = Rogg::new(SEED_EMPTY).await;
+
+    let mut ggsh = rogg.ggsh_spawn(
+        "configure
+service bgp
+peer edge60 addr 192.0.2.60
+peer edge60 remote-as 65043
+show candidate
+",
+    );
+    let mut stdout = ggsh.stdout.take().unwrap();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(&out).contains("192.0.2.60") {
+        let read = stdout.read(&mut buf).unwrap();
+        assert!(read > 0, "ggsh exited: {}", String::from_utf8_lossy(&out));
+        out.extend_from_slice(&buf[..read]);
+    }
+
+    rogg.client
         .add_peer(
             "192.0.2.70".into(),
             Some(SessionConfig {
@@ -465,52 +437,29 @@ async fn test_add_peer_during_configure() {
             }),
         )
         .await
-        .expect_err("add_peer should fail while EX lock is held");
-    assert!(
-        err.message().to_lowercase().contains("config locked"),
-        "expected lock-busy status, got: {}",
-        err.message()
-    );
-    assert!(rogg.client.get_peers().await.unwrap().is_empty());
+        .expect("add_peer");
 
-    drop(holder.stdin.take());
-    let _ = holder.wait();
-}
+    let stdin = ggsh.stdin.as_mut().unwrap();
+    stdin.write_all(b"commit\ncommit\n").unwrap();
+    drop(ggsh.stdin.take());
+    stdout.read_to_end(&mut out).unwrap();
+    let mut stderr = String::new();
+    ggsh.stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    let _ = ggsh.wait();
 
-/// SIGKILL on a configure-holding ggsh leaves the lock file behind, but
-/// the kernel-level flock dies with the process; the next ggsh reclaims
-/// the lock and commits.
-#[tokio::test]
-async fn configure_recovers_after_holder_sigkilled() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-
-    let mut holder = rogg.ggsh_spawn("configure\n");
-    poll_until_ok::<_, _, _, ()>(Duration::from_secs(5), || async {
-        match rogg::conf::fs::read_session_uuid(rogg.config_path()) {
-            Ok(Some(_)) => Ok(()),
-            _ => Err(()),
-        }
-    })
-    .await
-    .expect("holder never wrote a session UUID");
-    // SAFETY: kill(2) with SIGKILL has no preconditions.
-    unsafe {
-        libc::kill(holder.id() as i32, libc::SIGKILL);
-    }
-    let _ = holder.wait();
-
-    rogg.ggsh(
-        "configure
-service bgp
-peer edge61 addr 192.0.2.61
-peer edge61 remote-as 65043
-commit
-",
-    );
-    let cfg = rogg.read_rogg_conf();
-    assert!(
-        cfg.peers.iter().any(|p| p.addr == "192.0.2.61"),
-        "recovery peer absent: {:?}",
-        cfg.peers
-    );
+    let out = String::from_utf8_lossy(&out);
+    assert!(stderr.contains("config changed"), "stderr: {}", stderr);
+    assert!(out.contains("+ "), "expected a diff, got: {}", out);
+    let mut addrs: Vec<String> = rogg
+        .read_rogg_conf()
+        .peers
+        .into_iter()
+        .map(|p| p.addr)
+        .collect();
+    addrs.sort();
+    assert_eq!(addrs, vec!["192.0.2.60", "192.0.2.70"]);
 }

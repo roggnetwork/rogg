@@ -34,6 +34,7 @@ use rogg::bgp::{Error as ApiError, Table};
 use rogg::conf::bgp::{
     Afi, AfiSafiConfig, BgpConfig, BmpConfig, PeerConfig as ConfPeerConfig, PrefixMatchConfig, Safi,
 };
+use rogg::conf::fs::prev_path_for;
 use rogg::conf::language_bgp::OriginateRoute;
 use rogg::telemetry::CaptureSink;
 use std::fs;
@@ -41,6 +42,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::net::TcpSocket;
 use tokio::time::timeout;
+use tonic::Code;
 
 #[tokio::test]
 async fn test_add_peer_failure() {
@@ -1002,10 +1004,9 @@ async fn test_list_peers_stream() {
 }
 
 #[tokio::test]
-async fn test_get_running_config() {
-    // Verifies the GetRunningConfig RPC renders the daemon's current state
-    // (server-level settings + live peers from self.peers) as parseable
-    // rogg.conf text.
+async fn test_get_config() {
+    // GetConfig returns the running `service bgp` block, as written to
+    // rogg.conf.
     let server = start_test_server(bgp_config(
         65042,
         "127.0.0.1:0",
@@ -1027,7 +1028,8 @@ async fn test_get_running_config() {
         .await
         .unwrap();
 
-    let text = server.client.get_running_config().await.unwrap();
+    let text = server.client.get_config().await.unwrap().text;
+    assert_eq!(text, fs::read_to_string(server.config_path()).unwrap());
 
     // Server-level fields + peer block (address is the block header).
     assert!(text.contains("service bgp {"), "missing service: {}", text);
@@ -1686,18 +1688,8 @@ async fn test_list_routes_family_filter() {
     assert!(matches!(&ls_only[0].key, Some(route::Key::LsNlri(_))));
 }
 
-// ---------------------------------------------------------------------------
-// Snapshot rotation / rollback / fail-hard
-// ---------------------------------------------------------------------------
-
-/// Number of snapshots kept on disk; mirrors `core::server::config::SNAPSHOT_COUNT`.
-const SNAPSHOT_COUNT: u32 = 10;
-
-/// Drive a fresh commit by adding one more BMP server; each call produces a
-/// distinct config diff so snapshot rotation can be observed.
+/// Drive a fresh config change by adding one more BMP server.
 async fn commit_once(server: &TestServer, port: u16) {
-    // AddBmpServer saves through the same rotate-snapshot + atomic-write
-    // path as a commit.
     server
         .client
         .add_bmp_server(format!("127.0.0.1:{}", port), None)
@@ -1705,149 +1697,91 @@ async fn commit_once(server: &TestServer, port: u16) {
         .expect("add bmp server");
 }
 
+/// Each write keeps the file it replaced as rogg.conf.prev.
 #[tokio::test]
-async fn test_first_commit_rotates_startup_state() {
-    // rogg-bgpd reads rogg.conf at startup, so the file already exists when the
-    // first commit lands. The first commit therefore rotates the startup
-    // state into rogg.1.conf.
+async fn test_config_write_keeps_prev() {
     let server = start_test_server(test_config(65001, 1)).await;
-
-    assert!(!server.snapshot_exists(1), "no snapshot before any commit");
-
-    commit_once(&server, 11100).await;
-    assert!(
-        server.snapshot_exists(1),
-        "first commit rotates the startup-loaded rogg.conf into rogg.1.conf"
-    );
+    commit_once(&server, 11200).await;
+    assert!(server.read_prev_conf().bmp_servers.is_empty());
+    commit_once(&server, 11201).await;
+    assert_eq!(server.read_prev_conf().bmp_servers.len(), 1);
+    assert_eq!(server.read_conf().bmp_servers.len(), 2);
 }
 
+/// ApplyConfig with an expected hash applies only if the config still has
+/// that hash. Any change, imperative calls included, changes it.
 #[tokio::test]
-async fn test_commit_rotates_snapshots() {
+async fn test_apply_config_expected_hash() {
     let server = start_test_server(test_config(65001, 1)).await;
+    let start = server.client.get_config().await.unwrap();
 
-    // Each commit rotates: startup file -> .1 on first commit, .1 -> .2 on
-    // second commit, etc. After SNAPSHOT_COUNT+1 commits the oldest is
-    // dropped and we have exactly SNAPSHOT_COUNT snapshots.
-    let total = SNAPSHOT_COUNT + 1;
-    for i in 0..total {
-        commit_once(&server, 11200 + i as u16).await;
-    }
+    commit_once(&server, 11300).await;
+    let current = server.client.get_config().await.unwrap();
+    assert_ne!(current.hash, start.hash);
 
-    for i in 1..=SNAPSHOT_COUNT {
-        assert!(
-            server.snapshot_exists(i),
-            "snapshot {} should exist after {} commits",
-            i,
-            total
-        );
-    }
-    assert!(
-        !server.snapshot_exists(SNAPSHOT_COUNT + 1),
-        "snapshot {} should not exist (oldest dropped)",
-        SNAPSHOT_COUNT + 1
-    );
+    let mut candidate = server.read_conf();
+    candidate.bmp_servers.clear();
+    let err = server
+        .client
+        .apply_config(candidate.to_conf_str(), Some(start.hash))
+        .await
+        .expect_err("stale expected hash");
+    assert_eq!(err.code(), Code::Aborted, "{}", err.message());
+    assert_eq!(server.client.get_config().await.unwrap(), current);
+    assert_eq!(server.read_conf().bmp_servers.len(), 1);
 
-    // .1 reflects the state just before the most recent commit: total-1 BMP
-    // servers (the most recent commit added the Nth).
-    let snap1 = server.read_snapshot(1);
-    assert_eq!(
-        snap1.bmp_servers.len(),
-        (total - 1) as usize,
-        ".1 should reflect the prior state"
-    );
-    let current = server.read_conf();
-    assert_eq!(current.bmp_servers.len(), total as usize);
-}
-
-#[tokio::test]
-async fn test_list_snapshots() {
-    let server = start_test_server(test_config(65001, 1)).await;
-
-    // Four commits -> four snapshots (each commit rotates the prior file).
-    for i in 0..4 {
-        commit_once(&server, 11300 + i as u16).await;
-    }
-    let snapshots = server.client.list_config_snapshots().await.unwrap();
-    assert_eq!(snapshots.len(), 4);
-    let indices: Vec<u32> = snapshots.iter().map(|s| s.index).collect();
-    assert_eq!(indices, vec![1, 2, 3, 4]);
-    for snap in &snapshots {
-        assert!(snap.size_bytes > 0, "snapshot {} has size", snap.index);
-        assert!(snap.mtime_unix > 0, "snapshot {} has mtime", snap.index);
-    }
-}
-
-#[tokio::test]
-async fn test_rollback_restores_previous() {
-    let server = start_test_server(test_config(65001, 1)).await;
-
-    // Commit A: 1 BMP server.
-    commit_once(&server, 11400).await;
-    let conf_a = server.read_conf();
-
-    // Commit B: 2 BMP servers. `rogg.1.conf` now holds A.
-    commit_once(&server, 11401).await;
-    let conf_b = server.read_conf();
-    assert_eq!(conf_b.bmp_servers.len(), 2);
-
-    // Roll back to A.
-    server.rollback_config(1).await.unwrap();
-
-    // Running config matches A.
-    let after = server.read_conf();
-    assert_eq!(after.bmp_servers.len(), 1);
-    assert_eq!(after.bmp_servers[0].addr, conf_a.bmp_servers[0].addr);
-
-    // New `.1` preserves forward history: it's the state we just left (B).
-    let new_snap = server.read_snapshot(1);
-    assert_eq!(new_snap.bmp_servers.len(), 2);
-    assert_eq!(new_snap.bmp_servers[1].addr, conf_b.bmp_servers[1].addr);
+    let hash = server
+        .client
+        .apply_config(candidate.to_conf_str(), Some(current.hash))
+        .await
+        .unwrap();
+    let after = server.client.get_config().await.unwrap();
+    assert_eq!(after.hash, hash);
+    assert!(server.read_conf().bmp_servers.is_empty());
 }
 
 #[tokio::test]
 async fn test_commit_validation_failure_changes_nothing() {
     let server = start_test_server(test_config(65001, 1)).await;
 
-    // Establish a known-good state with one BMP server. First commit
-    // rotates the startup file into rogg.1.conf.
+    // Establish a known-good state with one BMP server.
     commit_once(&server, 11500).await;
     let before = server.read_conf();
     assert_eq!(before.bmp_servers.len(), 1);
-    assert!(server.snapshot_exists(1));
-    assert!(!server.snapshot_exists(2), "only one rotation so far");
+    let prev = fs::read_to_string(prev_path_for(&server.config_path())).unwrap();
 
     // Bad BMP address fails validation.
     let bad_candidate = format!(
         "router-id {}\nasn 65001\nlisten-addr \"{}\"\nbmp-server \"not-a-valid-address\" {{}}\n",
         before.router_id, before.listen_addr
     );
-    let result = server.commit_config(bad_candidate).await;
+    let result = server.apply_config(bad_candidate).await;
     assert!(result.is_err(), "commit with bad BMP address must fail");
 
     // ASN change parses fine but fails validation.
     let mut asn_change = before.clone();
     asn_change.asn = 65099;
-    let result = server.commit_config(asn_change.to_conf_str()).await;
+    let result = server.apply_config(asn_change.to_conf_str()).await;
     assert!(result.is_err(), "commit with changed asn must fail");
     assert_metric(&server, "ConfigReloadFailureCount", &[], &[]).await;
 
-    // rogg.conf unchanged; no snapshot rotation triggered by the failure.
+    // rogg.conf and rogg.conf.prev unchanged.
     let after = server.read_conf();
     assert_eq!(after.bmp_servers.len(), 1);
     assert_eq!(
         after.bmp_servers[0].addr, before.bmp_servers[0].addr,
         "failed commit must not mutate rogg.conf"
     );
-    assert!(
-        !server.snapshot_exists(2),
-        "failed commit must not rotate snapshots"
+    assert_eq!(
+        fs::read_to_string(prev_path_for(&server.config_path())).unwrap(),
+        prev
     );
 }
 
 #[tokio::test]
 async fn test_commit_write_failure_changes_nothing() {
     let server = start_test_server(test_config(65001, 1)).await;
-    let before_text = server.client.get_running_config().await.unwrap();
+    let before_text = server.client.get_config().await.unwrap();
     let before_file = server.read_conf();
 
     // A directory where the temp file goes makes the write fail.
@@ -1859,15 +1793,12 @@ async fn test_commit_write_failure_changes_nothing() {
         addr: "127.0.0.1:11600".to_string(),
         statistics_timeout: None,
     });
-    let result = server.commit_config(candidate.to_conf_str()).await;
+    let result = server.apply_config(candidate.to_conf_str()).await;
     assert!(result.is_err(), "commit must fail when the write fails");
     assert_metric(&server, "ConfigReloadFailureCount", &[], &[]).await;
 
     assert!(server.client.get_bmp_servers().await.unwrap().is_empty());
-    assert_eq!(
-        server.client.get_running_config().await.unwrap(),
-        before_text
-    );
+    assert_eq!(server.client.get_config().await.unwrap(), before_text);
     assert!(server.read_conf().bmp_servers.is_empty());
 }
 
@@ -1926,7 +1857,7 @@ async fn test_commit_policy_change_takes_effect() {
         )
         .await;
 
-        let text = policy_server.client.get_running_config().await.unwrap();
+        let text = policy_server.client.get_config().await.unwrap().text;
         let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
         candidate.defined_sets.prefix_sets[0]
             .prefixes
@@ -1935,7 +1866,7 @@ async fn test_commit_policy_change_takes_effect() {
                 masklength_range: None,
             });
         policy_server
-            .commit_config(candidate.to_conf_str())
+            .apply_config(candidate.to_conf_str())
             .await
             .expect("commit");
 
@@ -1985,11 +1916,11 @@ async fn test_commit_live_peer_changes_keep_session() {
             "{desc}: not established"
         );
 
-        let text = server2.client.get_running_config().await.unwrap();
+        let text = server2.client.get_config().await.unwrap().text;
         let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
         change(candidate.find_peer_mut(server1.addr).unwrap());
         server2
-            .commit_config(candidate.to_conf_str())
+            .apply_config(candidate.to_conf_str())
             .await
             .expect("commit");
 
@@ -2016,11 +1947,11 @@ async fn test_commit_admin_down() {
         (true, BgpState::Idle, AdminState::Down),
         (false, BgpState::Established, AdminState::Up),
     ] {
-        let text = server1.client.get_running_config().await.unwrap();
+        let text = server1.client.get_config().await.unwrap().text;
         let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
         candidate.find_peer_mut(server2.addr).unwrap().admin_down = admin_down;
         server1
-            .commit_config(candidate.to_conf_str())
+            .apply_config(candidate.to_conf_str())
             .await
             .expect("commit");
 
@@ -2096,91 +2027,8 @@ async fn test_config_calls_save_to_rogg_conf() {
     assert!(saved.rpki_caches.is_empty());
 }
 
-/// Opens the lock file with EX flock held for as long as the returned
-/// File lives. Optionally writes `uuid` into the file content.
-/// Mirrors what `ggsh configure` does.
-fn hold_exclusive_lock_with_uuid(server: &TestServer, uuid: Option<uuid::Uuid>) -> fs::File {
-    use std::io::Write;
-    let lock_path = server.lock_path();
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(true)
-        .open(&lock_path)
-        .expect("open lock file");
-    file.lock().expect("acquire EX flock");
-    if let Some(uuid) = uuid {
-        write!(file, "{}", uuid).expect("write UUID");
-        file.flush().expect("flush");
-    }
-    file
-}
-
-#[tokio::test]
-async fn test_add_peer_blocked_by_session_lock_then_resumes() {
-    let server = start_test_server(test_config(65001, 1)).await;
-    let cfg = SessionConfig {
-        port: Some(179),
-        ..Default::default()
-    };
-
-    {
-        let _held = hold_exclusive_lock_with_uuid(&server, None);
-        let err = server
-            .client
-            .add_peer("10.0.0.99".to_string(), Some(cfg.clone()))
-            .await
-            .expect_err("add_peer rejected while EX held");
-        assert!(
-            err.message().contains("config locked"),
-            "got: {}",
-            err.message()
-        );
-    }
-
-    server
-        .client
-        .add_peer("10.0.0.99".to_string(), Some(cfg))
-        .await
-        .expect("add_peer succeeds after lock released");
-}
-
-#[tokio::test]
-async fn test_commit_uuid_check() {
-    let server = start_test_server(test_config(65001, 1)).await;
-    let real = rogg::conf::fs::make_session_uuid();
-    let other = rogg::conf::fs::make_session_uuid();
-    let text = || server.read_conf().to_conf_str();
-
-    // No session: any UUID rejected.
-    let commit_err = server
-        .client
-        .commit_config(text(), other)
-        .await
-        .unwrap_err();
-    assert!(
-        commit_err.message().contains("no active configure session"),
-        "commit no-session: got {}",
-        commit_err.message()
-    );
-
-    // Session held with `real`: wrong UUID rejected.
-    let _held = hold_exclusive_lock_with_uuid(&server, Some(real));
-    let commit_err = server
-        .client
-        .commit_config(text(), other)
-        .await
-        .unwrap_err();
-    assert!(
-        commit_err.message().contains("session UUID mismatch"),
-        "commit mismatch: got {}",
-        commit_err.message()
-    );
-}
-
 /// Validates that the brace-format text produced by ggsh's per-block AST
-/// (via `Display`) round-trips through the daemon's `commit_config` and lands
+/// (via `Display`) round-trips through the daemon's ApplyConfig and lands
 /// in both `self.config` and on-disk `rogg.conf`. The candidate is built
 /// directly from `rogg::conf::language_bgp` types to mirror what the
 /// `apply_set_*` functions in `ggsh/src/cmd_configure.rs` produce.
@@ -2253,7 +2101,7 @@ async fn test_ggsh_set_then_commit_persists() {
     };
 
     server
-        .commit_config(candidate.to_string())
+        .apply_config(candidate.to_string())
         .await
         .expect("commit succeeds");
 
@@ -2300,7 +2148,7 @@ async fn test_config_originate_route() {
     let commit = |entries: Vec<OriginateRoute>| async {
         let mut cfg = server.read_conf();
         cfg.originate = entries;
-        server.commit_config(cfg.to_conf_str()).await
+        server.apply_config(cfg.to_conf_str()).await
     };
     // Locally-originated routes carry an empty AS_PATH, IGP origin, default
     // local-pref 100, and the synthetic LOCAL_ROUTE_SOURCE_STR peer address.

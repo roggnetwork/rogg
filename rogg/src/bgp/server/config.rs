@@ -17,14 +17,13 @@
 //! Disk primitives live in `crate::conf::fs`.
 
 use super::Error;
-use super::{parse_prefix_and_nexthop, rpki_cache_to_transport, BgpServer};
+use super::{parse_prefix_and_nexthop, rpki_cache_to_transport, BgpServer, SERVICE_KIND};
 use crate::bgp::log::{error, info};
 use crate::bgp::metrics;
 use crate::bgp::policy::PolicyContext;
 use crate::bgp::table::rib_loc::RouteDelta;
 use crate::conf::bgp::{BgpConfig, TelemetrySink};
-use crate::conf::fs::persist_service_config;
-use crate::conf::language::Service;
+use crate::conf::fs::write_service_block;
 use crate::telemetry::{EmfSink, JsonSink, Sink, Unit};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -71,7 +70,7 @@ pub(crate) async fn change_config(
 
 fn validate_and_write(server: &BgpServer, new_config: BgpConfig) -> Result<ValidatedConfig, Error> {
     let validated = validate_config(&server.config, new_config)?;
-    write_config(server, &validated.config)?;
+    write_config(server, &validated.config.to_conf_str())?;
     Ok(validated)
 }
 
@@ -97,13 +96,13 @@ pub(crate) fn validate_values(config: &BgpConfig) -> Result<PolicyContext, Strin
     PolicyContext::from_config(config)
 }
 
-/// Write `config` to `rogg.conf`. No-op without a config file.
-fn write_config(server: &BgpServer, config: &BgpConfig) -> Result<(), Error> {
+/// Write the `service bgp` block `text` to `rogg.conf`. No-op without a
+/// config file.
+fn write_config(server: &BgpServer, text: &str) -> Result<(), Error> {
     let Some(path) = &server.config_path else {
         return Ok(());
     };
-    let service = Service::Bgp(config.to_bgp_service_body());
-    persist_service_config(path, service).map_err(|e| {
+    write_service_block(path, SERVICE_KIND, text).map_err(|e| {
         error!(error = %e, "failed to write rogg.conf");
         Error::Internal(format!("failed to write rogg.conf: {}", e))
     })

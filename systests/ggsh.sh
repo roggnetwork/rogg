@@ -11,8 +11,8 @@ BGPD="${BGPD:-$RELEASE_DIR/rogg-bgpd}"
 GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 
 ggsh_configure() {
-    local grpc=$1 conf=$2
-    shift 2
+    local grpc=$1
+    shift
     {
         echo configure
         echo service bgp
@@ -20,7 +20,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
+    } | "$GGSH" --bgp-addr "$grpc" >/dev/null
 }
 
 PEER1_PID=
@@ -88,12 +88,12 @@ poll_until "peer1 gRPC not ready" 10 "$GGSH --bgp-addr $P1_GRPC show bgp summary
 poll_until "peer2 gRPC not ready" 10 "$GGSH --bgp-addr $P2_GRPC show bgp summary"
 
 echo "Adding peers..."
-ggsh_configure "$P1_GRPC" "$TMPDIR/peer1.conf" \
+ggsh_configure "$P1_GRPC" \
     "peer peer2 addr 127.0.0.2" \
     "peer peer2 local-addr 127.0.0.1" \
     "peer peer2 remote-as 65001" \
     "peer peer2 port 14179"
-ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
+ggsh_configure "$P2_GRPC" \
     "peer peer1 addr 127.0.0.1" \
     "peer peer1 local-addr 127.0.0.2" \
     "peer peer1 remote-as 65001" \
@@ -104,7 +104,7 @@ poll_until "Peering failed to establish" 30 \
     "$GGSH --bgp-addr $P1_GRPC show bgp summary | grep -q Established"
 
 echo "Announcing 10.99.0.0/24 from peer2..."
-ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
+ggsh_configure "$P2_GRPC" \
     "originate 10.99.0.0/24 nexthop 192.168.1.1"
 
 echo "Waiting for route to propagate..."

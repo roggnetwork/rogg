@@ -1047,7 +1047,6 @@ dependencies = [
  "rustyline",
  "tokio",
  "tonic",
- "uuid",
 ]
 
 [[package]]
@@ -2245,7 +2244,6 @@ dependencies = [
  "tonic-build",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]

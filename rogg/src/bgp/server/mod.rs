@@ -17,7 +17,7 @@ mod handle;
 pub(crate) mod metrics;
 pub use config::build_telemetry_sink;
 use config::validate_values;
-pub use handle::{Error, Server, ServerInfo};
+pub use handle::{ConfigSnapshot, Error, Server, ServerInfo};
 pub(crate) mod ops;
 pub(crate) mod ops_mgmt;
 pub(crate) mod prometheus;
@@ -42,6 +42,7 @@ use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::conf::bgp::{
     get_peer_llgr, BgpConfig, BmpConfig, PeerConfig, RpkiCacheConfig, TransportType,
 };
+use crate::conf::fs::read_service_block;
 use crate::conf::language_bgp::OriginateRoute;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::apply_gtsm;
@@ -563,14 +564,18 @@ pub struct BgpServer {
     pub(crate) vrp_table: VrpTable,
     /// Raw fd of the listener socket, stored for TCP MD5 setup on new peers
     pub(crate) listener_fd: Option<i32>,
-    /// Path to rogg.conf. Commits write here. `None` when started from a
-    /// `BgpConfig` value: changes stay in memory.
+    /// Path to rogg.conf. Config changes write the `service bgp` block
+    /// here. `None` when started from a `BgpConfig` value: changes stay in
+    /// memory.
     pub(crate) config_path: Option<PathBuf>,
     /// This server's telemetry. Hot reload swaps the sink through it.
     pub telemetry: Telemetry,
     /// Prometheus scrape listener: bound address and its task.
     pub(crate) prometheus_listener: Option<(SocketAddr, JoinHandle<()>)>,
 }
+
+/// The `service` block this daemon owns in rogg.conf.
+pub(crate) const SERVICE_KIND: &str = "bgp";
 
 /// How often the server emits periodic metrics.
 const METRICS_INTERVAL: Duration = Duration::from_secs(60);
@@ -579,18 +584,22 @@ const METRICS_INTERVAL: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl BgpServer {
-    /// Read and parse `rogg.conf` from `config_path`, then construct the server.
-    /// Every config change is saved to `config_path`.
+    /// Read the `service bgp` block of `rogg.conf` at `config_path`, then
+    /// construct the server. Other blocks are not parsed. Every config
+    /// change is saved to `config_path`.
     pub fn new(config_path: PathBuf) -> Result<Self, Error> {
-        let config = BgpConfig::from_conf_file(&config_path)
-            .map_err(|e| Error::InvalidConfig(format!("{}: {}", config_path.display(), e)))?;
+        let invalid = |e: String| Error::InvalidConfig(format!("{}: {}", config_path.display(), e));
+        let text = read_service_block(&config_path, SERVICE_KIND)
+            .map_err(|e| invalid(e.to_string()))?
+            .ok_or_else(|| invalid("missing 'service bgp' block".to_string()))?;
+        let config = BgpConfig::from_conf_str(&text).map_err(|e| invalid(e.to_string()))?;
         let mut server = Self::from_config(config)?;
         server.config_path = Some(config_path);
         Ok(server)
     }
 
     /// Construct the server from a config value. Nothing is read from or
-    /// written to disk: config changes apply in memory, rollback fails.
+    /// written to disk: config changes apply in memory.
     pub fn from_config(mut config: BgpConfig) -> Result<Self, Error> {
         for peer in &mut config.peers {
             peer.fill_name();

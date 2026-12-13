@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::conf::fs::read_service_block;
 use crate::conf::language::{self, Service};
 use crate::conf::language_bgp::{
     AddPathSendMode as LangAddPathSendMode, AsPathSetBlock, BgpLsBlock, BgpServiceBody,
@@ -27,6 +28,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::time::Duration;
 use tracing::error;
 
@@ -1281,10 +1283,11 @@ impl BgpConfig {
             .unwrap_or_else(|| format!("bgpgg version {}", env!("CARGO_PKG_VERSION")))
     }
 
-    /// Load configuration from a rogg.conf file.
-    pub fn from_conf_file(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let contents = fs::read_to_string(path)?;
-        Self::from_conf_str(&contents)
+    /// Load the `service bgp` block of a rogg.conf file. Other blocks are
+    /// not parsed.
+    pub fn from_conf_file(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let text = read_service_block(path, "bgp")?.ok_or("missing 'service bgp' block")?;
+        Self::from_conf_str(&text)
     }
 
     /// Append a peer, named after its address if unnamed. Errors if the
@@ -1501,8 +1504,7 @@ impl Default for BgpConfig {
 }
 
 impl BgpConfig {
-    /// Render this config back into a brace-format `rogg.conf` string. Used by the
-    /// daemon's `GetRunningConfig` RPC so ggsh can fetch the running state.
+    /// Render this config as a `service bgp { ... }` block.
     ///
     /// Only fields covered by the current config language grammar are emitted;
     /// richer BgpConfig-only fields (bmp_servers, defined_sets, etc.) are omitted

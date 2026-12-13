@@ -23,8 +23,8 @@ GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 # Drive ggsh through configure mode inside a netns. Each `cmd` arg is one
 # line inside `service bgp`. NS is the netns to exec the ggsh in.
 ggsh_configure() {
-    local ns=$1 grpc=$2 conf=$3
-    shift 3
+    local ns=$1 grpc=$2
+    shift 2
     {
         echo configure
         echo service bgp
@@ -32,7 +32,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | ip netns exec "$ns" "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
+    } | ip netns exec "$ns" "$GGSH" --bgp-addr "$grpc" >/dev/null
 }
 
 PEER1_PID=
@@ -149,11 +149,11 @@ CONF
         "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp summary"
 
     echo "Adding peers with link-local addresses..."
-    ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$NS1" "$p1_grpc" \
         "peer peer2 addr $ll2%$VETH1" \
         "peer peer2 remote-as 65001" \
         "peer peer2 port 13179"
-    ggsh_configure "$NS2" "$p2_grpc" "$TMPDIR/peer2.conf" \
+    ggsh_configure "$NS2" "$p2_grpc" \
         "peer peer1 addr $ll1%$VETH2" \
         "peer peer1 remote-as 65001" \
         "peer peer1 port 13179"
@@ -164,7 +164,7 @@ CONF
     echo "  established"
 
     echo "Announcing route over link-local session..."
-    ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$NS1" "$p1_grpc" \
         "originate 10.99.0.0/24 nexthop 192.168.1.1"
     poll_until "Route did not propagate over link-local" 10 \
         "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
