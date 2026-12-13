@@ -7,7 +7,7 @@ cascade:
 rogg is a routing stack written in async Rust. BGP is the first protocol.
 
 - **rogg-bgpd** - BGP daemon. Reads `rogg.conf`, listens for peers and gRPC, streams to BMP collectors.
-- **ggsh** - gg shell. Interactive and scripting client; speaks gRPC to `rogg-bgpd` and rewrites `rogg.conf` on commit.
+- **ggsh** - gg shell. Interactive and scripting client; speaks gRPC to `rogg-bgpd`, which owns and rewrites `rogg.conf`.
 - **rogg** - Rust library. Runs BGP inside your own program.
 
 ## Protocol Support

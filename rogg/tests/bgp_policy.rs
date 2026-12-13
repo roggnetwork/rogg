@@ -191,7 +191,6 @@ async fn test_export_policy_large_community_match() {
             Safi::Unicast as u32,
             "export".to_string(),
             vec!["export-policy".to_string()],
-            None,
         )
         .await
         .unwrap();
@@ -338,7 +337,6 @@ async fn test_export_policy_ext_community_match() {
             Safi::Unicast as u32,
             "export".to_string(),
             vec!["export-policy".to_string()],
-            None,
         )
         .await
         .unwrap();
@@ -538,7 +536,6 @@ async fn test_import_policy_rpki_validation() {
             Safi::Unicast as u32,
             "import".to_string(),
             vec!["rpki-filter".to_string()],
-            None,
         )
         .await
         .unwrap();
@@ -679,7 +676,6 @@ async fn test_rpki_state_community_set_policy() {
             Safi::Unicast as u32,
             "import".to_string(),
             vec!["rpki-import".to_string()],
-            None,
         )
         .await
         .unwrap();
@@ -787,7 +783,6 @@ async fn apply_afi_safi_reject_policy(server: &TestServer, peer_addr: &str, dire
             Safi::LinkState as u32,
             direction.to_string(),
             vec!["ls-deny".to_string()],
-            None,
         )
         .await
         .unwrap();

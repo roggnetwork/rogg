@@ -23,8 +23,8 @@ GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 # Drive ggsh through configure mode inside a netns. Each `cmd` arg is one
 # line inside `service bgp`. NS is the netns to exec the ggsh in.
 ggsh_configure() {
-    local ns=$1 grpc=$2 conf=$3
-    shift 3
+    local ns=$1 grpc=$2
+    shift 2
     {
         echo configure
         echo service bgp
@@ -32,7 +32,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | ip netns exec "$ns" "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
+    } | ip netns exec "$ns" "$GGSH" --bgp-addr "$grpc" >/dev/null
 }
 
 PEER1_PID=
@@ -92,8 +92,8 @@ poll_while() {
 
 test_link_local_peering() {
     echo "=== Link-local IPv6 peering ==="
-    local p1_grpc=http://127.0.0.1:50071
-    local p2_grpc=http://127.0.0.2:50072
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
 
     # Create namespaces and veth pair
     ip netns add "$NS1"
@@ -120,7 +120,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr [::]:13179
-  grpc-listen-addr 127.0.0.1:50071
 }
 CONF
 
@@ -129,17 +128,16 @@ service bgp {
   asn 65001
   router-id 2.2.2.2
   listen-addr [::]:13179
-  grpc-listen-addr 127.0.0.2:50072
 }
 CONF
 
     # Start rogg-bgpd in each namespace
     echo "Starting peer1 in $NS1..."
-    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
     PEER1_PID=$!
 
     echo "Starting peer2 in $NS2..."
-    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/peer2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
     PEER2_PID=$!
 
     echo "Waiting for gRPC..."
@@ -149,11 +147,11 @@ CONF
         "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp summary"
 
     echo "Adding peers with link-local addresses..."
-    ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$NS1" "$p1_grpc" \
         "peer peer2 addr $ll2%$VETH1" \
         "peer peer2 remote-as 65001" \
         "peer peer2 port 13179"
-    ggsh_configure "$NS2" "$p2_grpc" "$TMPDIR/peer2.conf" \
+    ggsh_configure "$NS2" "$p2_grpc" \
         "peer peer1 addr $ll1%$VETH2" \
         "peer peer1 remote-as 65001" \
         "peer peer1 port 13179"
@@ -164,7 +162,7 @@ CONF
     echo "  established"
 
     echo "Announcing route over link-local session..."
-    ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$NS1" "$p1_grpc" \
         "originate 10.99.0.0/24 nexthop 192.168.1.1"
     poll_until "Route did not propagate over link-local" 10 \
         "ip netns exec $NS2 $GGSH --bgp-addr $p2_grpc show bgp routes | grep -q 10.99.0.0/24"
@@ -178,9 +176,9 @@ CONF
 # then establish with NS2.
 test_link_local_other_link() {
     echo "=== Link-local peer address reused on another link ==="
-    local p1_grpc=http://127.0.0.1:50071
-    local p2_grpc=http://127.0.0.2:50072
-    local p3_grpc=http://127.0.0.3:50073
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
+    local p3_grpc=unix:$TMPDIR/peer3.sock
     mkdir -p "$TMPDIR"
 
     ip netns add "$NS1"
@@ -218,7 +216,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr [::]:13179
-  grpc-listen-addr 127.0.0.1:50071
   peer peer2 {
     addr fe80::2%$VETH1
     remote-as 65001
@@ -229,16 +226,15 @@ CONF
 
     for ns in "$NS2" "$NS3"; do
         if [ "$ns" = "$NS2" ]; then
-            peer_ll=$ll1 iface=$VETH2 rid=2.2.2.2 grpc=127.0.0.2:50072 prefix=10.99.2.0/24
+            peer_ll=$ll1 iface=$VETH2 rid=2.2.2.2 prefix=10.99.2.0/24
         else
-            peer_ll=$ll3 iface=$VETH4 rid=3.3.3.3 grpc=127.0.0.3:50073 prefix=10.99.3.0/24
+            peer_ll=$ll3 iface=$VETH4 rid=3.3.3.3 prefix=10.99.3.0/24
         fi
         cat > "$TMPDIR/$ns.conf" <<CONF
 service bgp {
   asn 65001
   router-id $rid
   listen-addr [::]:13179
-  grpc-listen-addr $grpc
   originate $prefix nexthop 192.168.1.1
   peer peer1 {
     addr $peer_ll%$iface
@@ -249,9 +245,9 @@ service bgp {
 CONF
     done
 
-    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
     PEER1_PID=$!
-    ip netns exec "$NS3" "$BGPD" --config "$TMPDIR/$NS3.conf" --runtime-dir "$TMPDIR/peer3-run" &
+    ip netns exec "$NS3" "$BGPD" --config "$TMPDIR/$NS3.conf" --grpc-socket "$TMPDIR/peer3.sock" &
     PEER3_PID=$!
     poll_until "peer1 gRPC not ready" 10 \
         "ip netns exec $NS1 $GGSH --bgp-addr $p1_grpc show bgp summary"
@@ -263,7 +259,7 @@ CONF
         "! ip netns exec $NS1 $GGSH --bgp-addr $p1_grpc show bgp summary | grep -q Established"
     echo "  refused"
 
-    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/$NS2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/$NS2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
     PEER2_PID=$!
     poll_until "session with fe80::2 on $VETH1 did not establish" 30 \
         "ip netns exec $NS1 $GGSH --bgp-addr $p1_grpc show bgp routes | grep -q 10.99.2.0/24"
@@ -282,8 +278,8 @@ CONF
 test_local_next_hop() {
     local desc=$1 listen=$2 a1=$3 a2=$4 family=$5 prefix=$6 originate_nh=$7 next_hop=$8
     echo "=== Local next hop: $desc ==="
-    local p1_grpc=http://127.0.0.1:50071
-    local p2_grpc=http://127.0.0.2:50072
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
     mkdir -p "$TMPDIR"
 
     ip netns add "$NS1"
@@ -306,7 +302,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr $listen
-  grpc-listen-addr 127.0.0.1:50071
   originate $prefix nexthop $originate_nh
   peer peer2 {
     addr $a2
@@ -324,7 +319,6 @@ service bgp {
   asn 65001
   router-id 2.2.2.2
   listen-addr $listen
-  grpc-listen-addr 127.0.0.2:50072
   peer peer1 {
     addr $a1
     remote-as 65001
@@ -335,9 +329,9 @@ service bgp {
 }
 CONF
 
-    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    ip netns exec "$NS1" "$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
     PEER1_PID=$!
-    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    ip netns exec "$NS2" "$BGPD" --config "$TMPDIR/peer2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
     PEER2_PID=$!
 
     poll_until "session did not establish" 30 \

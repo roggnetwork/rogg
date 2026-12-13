@@ -226,7 +226,6 @@ fn tree_show() -> Vec<Node> {
     vec![
         Node::keyword("bgp", "BGP information").children(tree_show_bgp()),
         Node::keyword("rpki", "RPKI information").children(tree_show_rpki()),
-        Node::keyword("config", "Config information").children(tree_show_config()),
         Node::keyword("version", "Version information").cmd(Command::Version),
     ]
 }
@@ -299,10 +298,6 @@ fn tree_show_bgp() -> Vec<Node> {
                 nodes
             }),
     ]
-}
-
-fn tree_show_config() -> Vec<Node> {
-    vec![Node::keyword("history", "Stored config snapshots").cmd(bgpgg(BgpggCommand::ConfigHistory))]
 }
 
 fn tree_show_rpki() -> Vec<Node> {

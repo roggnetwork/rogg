@@ -11,7 +11,7 @@ A memory-safe, fast, observable routing stack written in Rust. It runs [AS424242
 - **Observable.** Native metrics as CloudWatch EMF, JSON, or Prometheus. No sidecar needed.
 - **Programmable.** A gRPC API for peers, routes, and policy, or run BGP inside your own Rust program.
 - **Memory-safe.** Written in Rust.
-- **Operable.** ggsh shows and configures state, with commit and rollback.
+- **Operable.** ggsh shows and configures state. The daemon owns its config file and every change goes through its API.
 
 ## Get Started
 

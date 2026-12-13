@@ -12,228 +12,172 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Filesystem primitives shared across rogg daemons: atomic config write
-//! with snapshot rotation, snapshot enumeration, sibling-lockfile
-//! coordination.
+//! Filesystem primitives shared across rogg daemons: writing a daemon's
+//! `service` block into `rogg.conf`, and the gRPC socket.
 //!
-//! The sibling `<path>.lock` file is the rogg-wide config-mode lock.
-//! ggsh holds an exclusive flock during configure mode and writes a
-//! per-session UUID into the file. Imperative handlers take a shared
-//! flock to refuse mutations during a session. Write RPCs verify the
-//! caller's session_uuid against the file content.
+//! All daemons share one `rogg.conf`. Each daemon writes only its own
+//! `service <kind> { ... }` block and leaves the rest of the file byte for
+//! byte, including blocks of daemons it can't parse.
 
-use crate::conf::language::{self, Root, Service};
-use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use crate::conf::language::blocks;
+use std::env;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::ops::Range;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
-use uuid::Uuid;
+use std::thread;
+use std::time::{Duration, Instant};
 
-/// Number of historical config snapshots kept on disk.
-pub const SNAPSHOT_COUNT: u32 = 10;
+/// How long a write waits for another daemon to release `rogg.conf.lock`.
+pub const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Metadata about a stored snapshot.
-pub struct SnapshotInfo {
-    pub index: u32,
-    pub mtime_unix: u64,
-    pub size_bytes: u64,
+/// How often a write retries a held `rogg.conf.lock`.
+const WRITE_LOCK_RETRY: Duration = Duration::from_millis(10);
+
+/// Replace the `service <kind>` block of the file at `path` with `block`,
+/// or append it if the file has none. Keeps the previous file as
+/// `<path>.prev`. Each file is written to a temp file, synced and renamed.
+/// Holds an exclusive lock on `<path>.lock` throughout, waiting up to
+/// `timeout` for it.
+pub fn write_service_block(
+    path: &Path,
+    kind: &str,
+    block: &str,
+    timeout: Duration,
+) -> io::Result<()> {
+    let _lock = lock_for_write(path, timeout)?;
+    let existing = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let new_text = match &existing {
+        Some(text) => splice_service_block(text, kind, block)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+        None => block.to_string(),
+    };
+    if let Some(text) = &existing {
+        write_atomic(&prev_path_for(path), text)?;
+    }
+    write_atomic(path, &new_text)
 }
 
-/// Open (create if missing) the sibling `.lock` file for `config_path`.
-/// Creates parent directories as needed (e.g. on first ggsh run when
-/// `~/.config/rogg/` doesn't exist yet).
-pub fn open_lock_file(config_path: &Path) -> io::Result<File> {
-    let lock_path = lock_path_for(config_path);
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)?;
+/// The text of the `service <kind>` block in the file at `path`. `None`
+/// if the file or the block doesn't exist.
+pub fn read_service_block(path: &Path, kind: &str) -> io::Result<Option<String>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let range = find_service_block(&text, kind)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(range.map(|range| text[range].to_string()))
+}
+
+/// 64-bit FNV-1a hash of a config text.
+pub fn config_hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    OpenOptions::new()
+    format!("{:016x}", hash)
+}
+
+/// `text` with its `service <kind>` block replaced by `block`, or with
+/// `block` appended after a blank line.
+fn splice_service_block(text: &str, kind: &str, block: &str) -> Result<String, String> {
+    match find_service_block(text, kind)? {
+        Some(range) => Ok(format!(
+            "{}{}{}",
+            &text[..range.start],
+            block,
+            &text[range.end..]
+        )),
+        None if text.trim().is_empty() => Ok(block.to_string()),
+        None => {
+            let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
+            Ok(format!("{}{}{}", text, sep, block))
+        }
+    }
+}
+
+/// Byte range of the top-level `service <kind> { ... }` block, with the
+/// newline after its closing brace.
+fn find_service_block(text: &str, kind: &str) -> Result<Option<Range<usize>>, String> {
+    let blocks = blocks(text).map_err(|e| e.to_string())?;
+    let Some(block) = blocks
+        .into_iter()
+        .find(|found| found.header == ["service", kind])
+    else {
+        return Ok(None);
+    };
+    let mut end = block.span.end;
+    if text[end..].starts_with('\n') {
+        end += 1;
+    }
+    Ok(Some(block.span.start..end))
+}
+
+/// Write `text` to a temp sibling, sync it and rename it over `path`.
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut file = OpenOptions::new()
         .create(true)
-        .read(true)
+        .write(true)
+        .truncate(true)
+        .open(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)
+}
+
+/// Take an exclusive lock on `<path>.lock`, waiting up to `timeout`. Held
+/// until the returned file is dropped.
+fn lock_for_write(path: &Path, timeout: Duration) -> io::Result<File> {
+    let lock_path = lock_path_for(path);
+    let file = OpenOptions::new()
+        .create(true)
         .write(true)
         .truncate(false)
-        .open(&lock_path)
-}
-
-/// Caller holds SH for as long as the returned `File` is alive.
-/// `Err("config locked")` when an EX holder exists.
-pub fn acquire_shared_lock(config_path: &Path) -> Result<File, String> {
-    let file = open_lock_file(config_path).map_err(|e| format!("lock error: {}", e))?;
-    match file.try_lock_shared() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err("config locked".into()),
-        Err(TryLockError::Error(e)) => Err(format!("lock error: {}", e)),
-    }
-}
-
-/// Take EX on the lock file and write `session_uuid` into it. Caller
-/// holds EX for as long as the returned `File` is alive. Used by ggsh
-/// on `configure`. Truncates only after the flock is ours (a rejected
-/// attempt must not clobber a held session's UUID).
-pub fn acquire_exclusive_lock(config_path: &Path, session_uuid: Uuid) -> Result<File, String> {
-    use std::io::Write;
-    let mut file = open_lock_file(config_path).map_err(|e| format!("lock error: {}", e))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err("another configure session is active".into()),
-        Err(TryLockError::Error(e)) => return Err(format!("lock error: {}", e)),
-    }
-    file.set_len(0)
-        .map_err(|e| format!("truncate failed: {}", e))?;
-    write!(file, "{}", session_uuid).map_err(|e| format!("write failed: {}", e))?;
-    file.flush().map_err(|e| format!("flush failed: {}", e))?;
-    Ok(file)
-}
-
-/// Fresh v4 UUID. Coordination identity for a configure session;
-/// not a security boundary.
-pub fn make_session_uuid() -> Uuid {
-    Uuid::new_v4()
-}
-
-/// `Ok(None)` if the lock file is missing or empty.
-pub fn read_session_uuid(config_path: &Path) -> io::Result<Option<Uuid>> {
-    let lock_path = lock_path_for(config_path);
-    match fs::read_to_string(&lock_path) {
-        Ok(content) => {
-            let trimmed = content.trim();
-            if trimmed.is_empty() {
-                return Ok(None);
+        .open(&lock_path)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{} is held by another writer", lock_path.display()),
+                ));
             }
-            Uuid::parse_str(trimmed).map(Some).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "lock file content is not a UUID",
-                )
-            })
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Replace `service`'s slot in rogg.conf, rotate prior version into
-/// `.1`, atomically write the merged result.
-///
-/// Caller must serialize concurrent writers (operator's EX flock or
-/// ggsh's serial commit fan-out).
-pub fn persist_service_config(path: &Path, service: Service) -> io::Result<()> {
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => language::parse(&text)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Root::default(),
-        Err(e) => return Err(e),
-    };
-    let merged = existing.with_service(service).to_string();
-    rotate_snapshots(path, SNAPSHOT_COUNT)?;
-    match fs::copy(path, snapshot_path_for(path, 1)) {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let tmp = tmp_write_path_for(path);
-    fs::write(&tmp, &merged)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-/// Slide existing snapshots up one slot: drop `.n`, rename `.(n-1)` -> `.n`,
-/// ..., `.1` -> `.2`. Missing entries are skipped.
-pub fn rotate_snapshots(path: &Path, n: u32) -> io::Result<()> {
-    if n == 0 {
-        return Ok(());
-    }
-    let oldest = snapshot_path_for(path, n);
-    match fs::remove_file(&oldest) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    for i in (1..n).rev() {
-        let src = snapshot_path_for(path, i);
-        let dst = snapshot_path_for(path, i + 1);
-        match fs::rename(&src, &dst) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+            Err(TryLockError::WouldBlock) => thread::sleep(WRITE_LOCK_RETRY),
         }
     }
-    Ok(())
 }
 
-/// Read the snapshot at `index` as a UTF-8 string.
-pub fn load_snapshot(path: &Path, index: u32) -> io::Result<String> {
-    fs::read_to_string(snapshot_path_for(path, index))
+/// The write lock of `path`: `<path>.lock`.
+fn lock_path_for(path: &Path) -> PathBuf {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    PathBuf::from(lock)
 }
 
-/// Enumerate existing snapshots 1..=max. Returns only indices whose files
-/// are readable; silently skips missing ones.
-pub fn list_snapshots(path: &Path, max: u32) -> Vec<SnapshotInfo> {
-    let mut out = Vec::new();
-    for i in 1..=max {
-        let snap = snapshot_path_for(path, i);
-        let Ok(meta) = fs::metadata(&snap) else {
-            continue;
-        };
-        let mtime_unix = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        out.push(SnapshotInfo {
-            index: i,
-            mtime_unix,
-            size_bytes: meta.len(),
-        });
-    }
-    out
+/// The previous version of `path`: `<path>.prev`.
+pub fn prev_path_for(path: &Path) -> PathBuf {
+    let mut prev = path.as_os_str().to_owned();
+    prev.push(".prev");
+    PathBuf::from(prev)
 }
 
-/// Snapshot path for `path` at `index`. Inserts `.<index>` before the file
-/// extension: `/etc/rogg.conf` at index 3 -> `/etc/rogg.3.conf`. Paths with
-/// no extension (or dotfiles like `.rogg`) get `.<index>` appended.
-pub fn snapshot_path_for(path: &Path, index: u32) -> PathBuf {
-    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-        let mut s = path.as_os_str().to_owned();
-        s.push(format!(".{}", index));
-        return PathBuf::from(s);
-    };
-    let new_name = match file_name.rfind('.') {
-        Some(dot_pos) if dot_pos > 0 => {
-            format!(
-                "{}.{}{}",
-                &file_name[..dot_pos],
-                index,
-                &file_name[dot_pos..]
-            )
-        }
-        _ => format!("{}.{}", file_name, index),
-    };
-    path.parent()
-        .map(|p| p.join(&new_name))
-        .unwrap_or_else(|| PathBuf::from(new_name))
-}
-
-/// Temp sibling used by `persist_service_config` for atomic rename.
-fn tmp_write_path_for(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(".tmp");
-    PathBuf::from(s)
-}
-
-/// Sibling lockfile path: `<path>.lock`.
-pub fn lock_path_for(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(".lock");
-    PathBuf::from(s)
-}
-
-/// Default path for `rogg.conf`: `/etc/rogg/rogg.conf`. System daemon
-/// config lives under `/etc/`, matching FRR (`/etc/frr/`) and BIRD
-/// (`/etc/bird/`). Callers can override with `--config <path>`.
+/// Default path for `rogg.conf`: `/etc/rogg/rogg.conf`.
 pub fn default_config_path() -> PathBuf {
     PathBuf::from("/etc/rogg/rogg.conf")
 }
@@ -245,126 +189,127 @@ pub fn user_state_dir() -> PathBuf {
     xdg_dir("XDG_STATE_HOME", ".local/state").join("rogg")
 }
 
-/// Runtime directory for the daemon's discovery file (`rogg-bgpd.json`).
-/// Returns `override_path` if set (the `--runtime-dir` CLI flag), else
-/// `/run/rogg/` (provisioned by systemd `RuntimeDirectory=rogg` in
-/// production).
-pub fn rogg_runtime_dir(override_path: Option<&Path>) -> PathBuf {
-    override_path
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("/run/rogg"))
+/// gRPC socket of `daemon` when it runs as root: `/run/rogg/<daemon>.sock`.
+pub fn system_socket_path(daemon: &str) -> PathBuf {
+    PathBuf::from(format!("/run/rogg/{}.sock", daemon))
 }
 
-/// Which rogg daemon a status file belongs to. Each daemon publishes
-/// its own runtime file under `rogg_runtime_dir()` so a single host
-/// can run any combination without filename collisions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DaemonKind {
-    Bgp,
+/// Default gRPC socket of `daemon` for the current user.
+pub fn default_socket_path(daemon: &str) -> PathBuf {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let uid = unsafe { libc::geteuid() };
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
+    socket_dir(uid, runtime_dir.as_deref().map(Path::new)).join(format!("{}.sock", daemon))
 }
 
-impl DaemonKind {
-    pub fn filename(self) -> &'static str {
-        match self {
-            DaemonKind::Bgp => "rogg-bgpd.json",
+/// Socket directory of user `uid`: `/run/rogg` for root, else
+/// `$XDG_RUNTIME_DIR/rogg`, or `/tmp/rogg-<uid>` without one.
+fn socket_dir(uid: u32, runtime_dir: Option<&Path>) -> PathBuf {
+    match (uid, runtime_dir) {
+        (0, _) => PathBuf::from("/run/rogg"),
+        (_, Some(dir)) => dir.join("rogg"),
+        (_, None) => PathBuf::from(format!("/tmp/rogg-{}", uid)),
+    }
+}
+
+/// Bind the gRPC socket at `path`, creating its directory. Fails if the
+/// directory belongs to another user, or a daemon is still listening
+/// there. Replaces a stale socket left by a daemon that died. Owner and
+/// group can connect.
+pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+        // SAFETY: geteuid has no preconditions and can't fail.
+        let uid = unsafe { libc::geteuid() };
+        let owner = fs::metadata(dir)?.uid();
+        if owner != uid && owner != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} belongs to another user", dir.display()),
+            ));
         }
     }
-}
-
-/// Daemon-published runtime info: written by the daemon after listeners
-/// bind; read by ggsh and tooling for endpoint discovery. JSON schema is
-/// intentionally minimal so additive fields don't break existing readers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StatusFile {
-    pub grpc_addr: String,
-}
-
-/// Atomically write the status file under `dir`. The directory's mode
-/// is left to the deployment (systemd `RuntimeDirectory=rogg` in
-/// production; the developer's umask in dev). The file mode is 0644:
-/// the JSON only contains a gRPC listen address, which is already
-/// visible via `ss -tlnp`, so there is nothing to keep private.
-pub fn write_status(dir: &Path, daemon: DaemonKind, status: &StatusFile) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-
-    let final_path = dir.join(daemon.filename());
-    let tmp_path = dir.join(format!("{}.tmp", daemon.filename()));
-
-    let json = serde_json::to_vec_pretty(status)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o644)
-        .open(&tmp_path)?;
-    file.write_all(&json)?;
-    file.sync_all()?;
-    drop(file);
-
-    fs::rename(&tmp_path, &final_path)?;
-    Ok(())
-}
-
-pub fn read_status(dir: &Path, daemon: DaemonKind) -> io::Result<StatusFile> {
-    let bytes = fs::read(dir.join(daemon.filename()))?;
-    serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-/// Best-effort delete on graceful shutdown. Missing file is not an error.
-pub fn remove_status(dir: &Path, daemon: DaemonKind) {
-    let path = dir.join(daemon.filename());
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => tracing::debug!(path = %path.display(), error = %e, "remove_status failed"),
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("{} is in use by a running daemon", path.display()),
+        ));
     }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", path.display()),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, Permissions::from_mode(0o660))?;
+    Ok(listener)
 }
 
 fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
-    if let Some(v) = std::env::var_os(var) {
+    if let Some(v) = env::var_os(var) {
         if !v.is_empty() {
             return PathBuf::from(v);
         }
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     home.join(fallback)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conf::bgp::BgpConfig;
     use crate::conf::testutil::TempDir;
-    use std::net::Ipv4Addr;
 
     #[test]
-    fn status_file_round_trip() {
-        let dir = TempDir::new().unwrap();
-        let written = StatusFile {
-            grpc_addr: "127.0.0.1:50123".into(),
-        };
-        write_status(dir.path(), DaemonKind::Bgp, &written).unwrap();
+    fn default_paths() {
+        assert_eq!(default_config_path(), PathBuf::from("/etc/rogg/rogg.conf"));
         assert_eq!(
-            read_status(dir.path(), DaemonKind::Bgp).unwrap().grpc_addr,
-            written.grpc_addr,
+            system_socket_path("rogg-bgpd"),
+            PathBuf::from("/run/rogg/rogg-bgpd.sock")
         );
+        let runtime = Path::new("/run/user/1000");
+        let cases = [
+            (0, Some(runtime), "/run/rogg"),
+            (1000, Some(runtime), "/run/user/1000/rogg"),
+            (1000, None, "/tmp/rogg-1000"),
+        ];
+        for (uid, runtime_dir, expected) in cases {
+            assert_eq!(socket_dir(uid, runtime_dir), PathBuf::from(expected));
+        }
     }
 
     #[test]
-    fn runtime_dir_lookup_order() {
-        assert_eq!(rogg_runtime_dir(None), PathBuf::from("/run/rogg"));
+    fn test_bind_socket_replaces_only_a_stale_socket() {
+        let dir = TestDir::new();
+        let path = dir.0.path().join("run").join("rogg-bgpd.sock");
 
-        let override_path = PathBuf::from("/tmp/explicit-flag");
-        assert_eq!(rogg_runtime_dir(Some(&override_path)), override_path);
-    }
+        // Creates the directory; owner and group can connect.
+        let listener = bind_socket(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o660);
 
-    #[test]
-    fn default_config_path_is_etc() {
-        assert_eq!(default_config_path(), PathBuf::from("/etc/rogg/rogg.conf"),);
+        // A daemon is listening: refuse to take the socket.
+        let err = bind_socket(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+
+        // Not a socket: leave it alone.
+        let file = dir.0.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let err = bind_socket(&file).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(dir.read("file"), "x");
+
+        // The daemon died and left the file: replace it.
+        drop(listener);
+        assert!(path.exists());
+        let _listener = bind_socket(&path).unwrap();
+        UnixStream::connect(&path).unwrap();
     }
 
     /// Wraps `TempDir` with conveniences for the fs tests.
@@ -393,150 +338,101 @@ mod tests {
     }
 
     #[test]
-    fn test_snapshot_path_for() {
+    fn test_write_service_block() {
+        let block = "service bgp {\n  asn 65002\n}\n";
+        // (name, existing file, expected file after the write)
         let cases = [
-            ("/etc/rogg.conf", 3, "/etc/rogg.3.conf"),
-            ("rogg.conf", 5, "rogg.5.conf"),
-            ("/etc/config", 2, "/etc/config.2"),
-            ("/var/rogg.conf.bak", 1, "/var/rogg.conf.1.bak"),
-        ];
-        for (input, n, expected) in cases {
-            assert_eq!(
-                snapshot_path_for(Path::new(input), n),
-                PathBuf::from(expected),
-                "input {:?} n={}",
-                input,
-                n
-            );
-        }
-    }
-
-    #[test]
-    fn test_rotate_snapshots_shifts() {
-        let dir = TestDir::new();
-        for i in 1..=10 {
-            dir.touch(&format!("rogg.{}.conf", i), &format!("v{}", i));
-        }
-        rotate_snapshots(&dir.conf_path(), 10).unwrap();
-
-        assert!(!dir.exists("rogg.1.conf"));
-        for i in 2..=10 {
-            assert_eq!(dir.read(&format!("rogg.{}.conf", i)), format!("v{}", i - 1));
-        }
-        assert!(!dir.exists("rogg.11.conf"));
-    }
-
-    #[test]
-    fn test_rotate_snapshots_missing_entries() {
-        let dir = TestDir::new();
-        dir.touch("rogg.3.conf", "three");
-        dir.touch("rogg.5.conf", "five");
-        rotate_snapshots(&dir.conf_path(), 10).unwrap();
-
-        assert!(!dir.exists("rogg.3.conf"));
-        assert_eq!(dir.read("rogg.4.conf"), "three");
-        assert!(!dir.exists("rogg.5.conf"));
-        assert_eq!(dir.read("rogg.6.conf"), "five");
-    }
-
-    #[test]
-    fn test_list_snapshots() {
-        let dir = TestDir::new();
-        dir.touch("rogg.1.conf", "a");
-        dir.touch("rogg.3.conf", "ccc");
-        dir.touch("rogg.4.conf", "dddd");
-
-        let got = list_snapshots(&dir.conf_path(), 10);
-        let indices: Vec<u32> = got.iter().map(|s| s.index).collect();
-        assert_eq!(indices, vec![1, 3, 4]);
-
-        let sizes: Vec<u64> = got.iter().map(|s| s.size_bytes).collect();
-        assert_eq!(sizes, vec![1, 3, 4]);
-
-        assert!(got.iter().all(|s| s.mtime_unix > 0));
-    }
-
-    #[test]
-    fn test_load_snapshot() {
-        let dir = TestDir::new();
-        dir.touch("rogg.2.conf", "hello");
-        let text = load_snapshot(&dir.conf_path(), 2).unwrap();
-        assert_eq!(text, "hello");
-    }
-
-    #[test]
-    fn test_load_snapshot_not_found() {
-        let dir = TestDir::new();
-        let err = load_snapshot(&dir.conf_path(), 1).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn test_persist_service_config_writes_and_rotates() {
-        let dir = TestDir::new();
-        let path = dir.conf_path();
-
-        let cfg_v1 = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
-            .with_listen_addr("127.0.0.1:179".parse().unwrap())
-            .with_hold_time(90);
-        let cfg_v2 = BgpConfig::new(65002, Ipv4Addr::new(2, 2, 2, 2))
-            .with_listen_addr("127.0.0.1:179".parse().unwrap())
-            .with_hold_time(90);
-
-        // First persist: no prior file, no rotation.
-        persist_service_config(&path, Service::Bgp(cfg_v1.to_bgp_service_body())).unwrap();
-        assert!(dir.read("rogg.conf").contains("65001"));
-        assert!(!dir.exists("rogg.1.conf"));
-
-        // Second persist: prior becomes .1.
-        persist_service_config(&path, Service::Bgp(cfg_v2.to_bgp_service_body())).unwrap();
-        assert!(dir.read("rogg.conf").contains("65002"));
-        assert!(dir.read("rogg.1.conf").contains("65001"));
-    }
-
-    #[test]
-    fn test_acquire_shared_lock_blocked_by_exclusive() {
-        let dir = TestDir::new();
-        let path = dir.conf_path();
-        let exclusive = open_lock_file(&path).unwrap();
-        exclusive.lock().unwrap();
-        let err = acquire_shared_lock(&path).unwrap_err();
-        assert!(err.contains("config locked"), "got: {}", err);
-    }
-
-    #[test]
-    fn test_acquire_shared_lock_compatible_with_other_shared() {
-        let dir = TestDir::new();
-        let path = dir.conf_path();
-        let _first = acquire_shared_lock(&path).expect("first SH");
-        let _second = acquire_shared_lock(&path).expect("second SH (compatible)");
-    }
-
-    #[test]
-    fn test_read_session_uuid() {
-        type Expected = Result<Option<Uuid>, io::ErrorKind>;
-        let written = Uuid::new_v4();
-        let cases: [(&str, Option<&str>, Expected); 4] = [
-            ("missing file", None, Ok(None)),
-            ("empty file", Some(""), Ok(None)),
-            ("valid uuid", Some(&written.to_string()), Ok(Some(written))),
+            ("no file", None, block.to_string()),
+            ("empty file", Some(""), block.to_string()),
             (
-                "invalid content",
-                Some("not-a-uuid"),
-                Err(io::ErrorKind::InvalidData),
+                "replace, keep the rest byte for byte",
+                Some("# top\nservice ospf {\n  area 0 # x\n}\n\nservice bgp {\n  asn 65001 # old\n}\n# end\n"),
+                format!("# top\nservice ospf {{\n  area 0 # x\n}}\n\n{}# end\n", block),
+            ),
+            (
+                "braces in comments and quotes",
+                Some("service bgp {\n  # }\n  sys-descr \"a { b\"\n}\n"),
+                block.to_string(),
+            ),
+            (
+                "append after other blocks",
+                Some("service ospf {\n}"),
+                format!("service ospf {{\n}}\n\n{}", block),
             ),
         ];
-        for (name, content, expected) in cases {
+        for (name, existing, expected) in cases {
             let dir = TestDir::new();
-            if let Some(c) = content {
-                dir.touch("rogg.conf.lock", c);
+            if let Some(text) = existing {
+                dir.touch("rogg.conf", text);
             }
-            let result = read_session_uuid(&dir.conf_path());
-            match (result, expected) {
-                (Ok(got), Ok(want)) => assert_eq!(got, want, "{}", name),
-                (Err(e), Err(want)) => assert_eq!(e.kind(), want, "{}", name),
-                (got, want) => panic!("{}: got {:?}, want {:?}", name, got, want),
+            write_service_block(&dir.conf_path(), "bgp", block, WRITE_LOCK_TIMEOUT).unwrap();
+            assert_eq!(dir.read("rogg.conf"), expected, "{}", name);
+            match existing {
+                Some(text) => assert_eq!(dir.read("rogg.conf.prev"), text, "{}", name),
+                None => assert!(!dir.exists("rogg.conf.prev"), "{}", name),
             }
         }
+    }
+
+    #[test]
+    fn test_write_service_block_unbalanced() {
+        let dir = TestDir::new();
+        dir.touch("rogg.conf", "service bgp {\n");
+        assert!(write_service_block(
+            &dir.conf_path(),
+            "bgp",
+            "service bgp {\n}\n",
+            WRITE_LOCK_TIMEOUT
+        )
+        .is_err());
+        assert_eq!(dir.read("rogg.conf"), "service bgp {\n", "file unchanged");
+    }
+
+    #[test]
+    fn test_write_service_block_lock() {
+        let dir = TestDir::new();
+        dir.touch("rogg.conf", "service bgp {\n}\n");
+        let block = "service bgp {\n  asn 65002\n}\n";
+        let held = File::create(dir.0.path().join("rogg.conf.lock")).unwrap();
+        held.lock().unwrap();
+
+        // Held by another writer: time out and leave the file alone.
+        let err = write_service_block(&dir.conf_path(), "bgp", block, Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(dir.read("rogg.conf"), "service bgp {\n}\n");
+        assert!(!dir.exists("rogg.conf.prev"));
+
+        // Released: the write goes through.
+        held.unlock().unwrap();
+        write_service_block(&dir.conf_path(), "bgp", block, WRITE_LOCK_TIMEOUT).unwrap();
+        assert_eq!(dir.read("rogg.conf"), block);
+
+        // The lock is released after the write.
+        held.try_lock().unwrap();
+    }
+
+    #[test]
+    fn test_read_service_block() {
+        let dir = TestDir::new();
+        assert_eq!(read_service_block(&dir.conf_path(), "bgp").unwrap(), None);
+        dir.touch(
+            "rogg.conf",
+            "service ospf {\n}\nservice bgp {\n  asn 1\n}\n",
+        );
+        assert_eq!(
+            read_service_block(&dir.conf_path(), "bgp")
+                .unwrap()
+                .as_deref(),
+            Some("service bgp {\n  asn 1\n}\n")
+        );
+        assert_eq!(read_service_block(&dir.conf_path(), "rib").unwrap(), None);
+    }
+
+    #[test]
+    fn test_config_hash() {
+        assert_eq!(config_hash("a"), config_hash("a"));
+        assert_ne!(config_hash("a"), config_hash("b"));
+        assert_eq!(config_hash("").len(), 16);
     }
 }

@@ -53,6 +53,7 @@ use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use rogg::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use rogg::bgp::Server;
 use rogg::conf::bgp::BgpConfig;
+use rogg::conf::fs::{bind_socket, prev_path_for};
 use rogg::conf::testutil::TempDir;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use rogg::net::apply_gtsm;
@@ -64,9 +65,10 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UnixListener};
 pub use tokio::time::Duration;
 use tokio::time::{sleep, timeout};
+use tokio_stream::wrappers::UnixListenerStream;
 
 /// Extract the IP prefix string from a Route's key. Panics if not an IP route.
 /// A server config listening on `listen_addr` ("ip:port").
@@ -120,7 +122,7 @@ pub struct TestServer {
 
 impl TestServer {
     /// Parse the on-disk rogg.conf this server commits to. Panics if missing
-    /// or unparseable -- both are bugs in commit_config.
+    /// or unparseable.
     pub fn read_conf(&self) -> BgpConfig {
         let path = self.config_dir.path().join("rogg.conf");
         let text =
@@ -129,24 +131,19 @@ impl TestServer {
             .unwrap_or_else(|e| panic!("parse {}: {}", path.display(), e))
     }
 
+    /// Path to the `rogg.conf` this server commits to.
+    pub fn config_path(&self) -> PathBuf {
+        self.config_dir.path().join("rogg.conf")
+    }
+
     /// True if `rogg.conf` exists on disk for this server.
     pub fn rogg_conf_exists(&self) -> bool {
-        self.config_dir.path().join("rogg.conf").exists()
+        self.config_path().exists()
     }
 
-    /// Path to snapshot file at `index` (e.g. `rogg.1.conf`).
-    pub fn snapshot_path(&self, index: u32) -> PathBuf {
-        self.config_dir.path().join(format!("rogg.{}.conf", index))
-    }
-
-    /// True if snapshot `index` exists on disk.
-    pub fn snapshot_exists(&self, index: u32) -> bool {
-        self.snapshot_path(index).exists()
-    }
-
-    /// Parse the snapshot at `index`. Panics if missing or unparseable.
-    pub fn read_snapshot(&self, index: u32) -> BgpConfig {
-        let path = self.snapshot_path(index);
+    /// Parse `rogg.conf.prev`, the file as it was before the last write.
+    pub fn read_prev_conf(&self) -> BgpConfig {
+        let path = prev_path_for(&self.config_path());
         let text =
             fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
         BgpConfig::from_conf_str(&text)
@@ -161,53 +158,10 @@ impl TestServer {
         }
     }
 
-    /// Path to the sibling `<config>.lock` file.
-    pub fn lock_path(&self) -> PathBuf {
-        rogg::conf::fs::lock_path_for(&self.config_dir.path().join("rogg.conf"))
-    }
-
-    /// Take EX flock, write UUID, run closure, release. Mimics
-    /// `ggsh configure` for tests calling `save_config` / `commit_config`.
-    pub async fn with_session_lock<F, Fut, T>(&self, f: F) -> T
-    where
-        F: FnOnce(uuid::Uuid) -> Fut,
-        Fut: std::future::Future<Output = T>,
-    {
-        use std::io::Write;
-        let lock_path = self.lock_path();
-        let session_uuid = rogg::conf::fs::make_session_uuid();
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(true)
-            .open(&lock_path)
-            .expect("open lock file");
-        file.lock().expect("acquire EX flock");
-        write!(file, "{}", session_uuid).expect("write UUID to lock file");
-        file.flush().expect("flush lock file");
-        let result = f(session_uuid).await;
-        drop(file);
-        let _ = std::fs::remove_file(&lock_path);
-        result
-    }
-
+    /// Replace the whole config with `text` through ApplyConfig.
     #[allow(clippy::result_large_err)]
-    pub async fn save_config(&self) -> Result<(), tonic::Status> {
-        self.with_session_lock(|uuid| async move { self.client.save_config(uuid).await })
-            .await
-    }
-
-    #[allow(clippy::result_large_err)]
-    pub async fn commit_config(&self, text: String) -> Result<(), tonic::Status> {
-        self.with_session_lock(|uuid| async move { self.client.commit_config(text, uuid).await })
-            .await
-    }
-
-    #[allow(clippy::result_large_err)]
-    pub async fn rollback_config(&self, index: u32) -> Result<(), tonic::Status> {
-        self.with_session_lock(|uuid| async move { self.client.rollback_config(index, uuid).await })
-            .await
+    pub async fn apply_config(&self, text: String) -> Result<(), tonic::Status> {
+        self.client.apply_config(text, None).await.map(|_| ())
     }
 }
 
@@ -237,6 +191,7 @@ impl TestServer {
             import_policies: vec![],
             export_policies: vec![],
             session_config: None,
+            established_at_ms: None,
         }
     }
 
@@ -607,8 +562,6 @@ pub async fn start_test_server_in_memory(config: BgpConfig) -> TestServer {
 }
 
 async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestServer {
-    use tokio::net::TcpListener;
-
     init_test_logging();
 
     // Use fast connect retry for tests (default 30s is too slow).
@@ -639,15 +592,13 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
             .expect("valid IPv4 address")
     };
 
-    // Bind gRPC listener to get port (no race - we keep the listener)
-    let grpc_listener = TcpListener::bind("[::1]:0").await.unwrap();
-    let grpc_port = grpc_listener.local_addr().unwrap().port();
-    let grpc_listener = grpc_listener.into_std().unwrap();
-
     let config_dir = TempDir::new().expect("create config tempdir");
+    let socket = config_dir.path().join("rogg-bgpd.sock");
+    let grpc_listener = bind_socket(&socket).expect("bind gRPC socket");
+    grpc_listener.set_nonblocking(true).unwrap();
     let config_path = config_dir.path().join("rogg.conf");
     let server = if with_file {
-        fs::write(&config_path, config.to_conf_str()).expect("write initial rogg.conf");
+        fs::write(&config_path, config.to_conf_str().unwrap()).expect("write initial rogg.conf");
         BgpServer::new(config_path).expect("valid server config")
     } else {
         BgpServer::from_config(config).expect("valid server config")
@@ -676,12 +627,10 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
 
     // Spawn gRPC server
     runtime.spawn(async move {
-        let grpc_listener = tokio::net::TcpListener::from_std(grpc_listener).unwrap();
+        let grpc_listener = UnixListener::from_std(grpc_listener).unwrap();
         tonic::transport::Server::builder()
             .add_service(BgpServiceServer::new(grpc_service))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
-                grpc_listener,
-            ))
+            .serve_with_incoming(UnixListenerStream::new(grpc_listener))
             .await
             .unwrap();
     });
@@ -689,7 +638,7 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
     // Retry connecting to gRPC server until it's ready
     let mut client = None;
     for _ in 0..50 {
-        match BgpClient::connect_with_router_id(format!("http://[::1]:{}", grpc_port), router_id)
+        match BgpClient::connect_with_router_id(format!("unix:{}", socket.display()), router_id)
             .await
         {
             Ok(c) => {
@@ -2334,6 +2283,7 @@ impl FakePeer {
             import_policies: vec![],
             export_policies: vec![],
             session_config: None,
+            established_at_ms: None,
         }
     }
 
@@ -3340,9 +3290,8 @@ pub async fn apply_permit_all_routes(server1: &TestServer, server2: &TestServer)
     apply_permit_all(server2, &server1.addr.to_string()).await;
 }
 
-/// Attach `policy_name` to the peer's IPv4-unicast, IPv6-unicast, and BGP-LS
-/// families in `direction`. Tests that need single-family attachment should
-/// call `set_policy_assignment` directly with explicit afi/safi.
+/// Attach `policy_name` to whichever of the peer's IPv4-unicast,
+/// IPv6-unicast and BGP-LS families it has, in `direction`.
 pub async fn apply_policy_to_common_families(
     server: &TestServer,
     peer_addr: &str,
@@ -3355,7 +3304,7 @@ pub async fn apply_policy_to_common_families(
         (Afi::Ipv6 as u32, Safi::Unicast as u32),
         (Afi::LinkState as u32, Safi::LinkState as u32),
     ] {
-        server
+        let result = server
             .client
             .set_policy_assignment(
                 peer_addr.to_string(),
@@ -3363,9 +3312,15 @@ pub async fn apply_policy_to_common_families(
                 safi,
                 direction.to_string(),
                 vec![policy_name.to_string()],
-                None,
             )
-            .await
-            .unwrap();
+            .await;
+        // Skip families the peer doesn't have.
+        if let Err(status) = result {
+            assert!(
+                status.message().contains("not configured for peer"),
+                "set_policy_assignment: {}",
+                status.message()
+            );
+        }
     }
 }

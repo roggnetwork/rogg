@@ -16,7 +16,7 @@ use crate::bgp::peer::PendingRoute;
 use crate::bgp::table::rib_in::AdjRibIn;
 use crate::bgp::table::rib_loc::{LocRib, LocRibConfig, LocRibError, RouteDelta};
 use crate::bgp::table::rib_out::AdjRibOut;
-use crate::bgp::table::{Path, PathAttrs, RouteKey, RoutePath};
+use crate::bgp::table::{Path, PathAttrs, Route, RouteKey, RoutePath};
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -124,19 +124,22 @@ impl Rib {
         (delta, over_limit)
     }
 
-    /// Run `import` again on the peer's paths at `keys`.
+    /// Run `import` again on the peer's paths at `keys`, or on all of them.
     pub fn reimport(
         &mut self,
         peer_ip: IpAddr,
-        keys: &[RouteKey],
+        keys: Option<&[RouteKey]>,
         import: impl Fn(&RouteKey, &mut Path) -> bool,
     ) -> RouteDelta {
         let Some(adj_rib_in) = self.adj_rib_in.get(&peer_ip) else {
             return RouteDelta::new();
         };
-        let routes: Vec<PendingRoute> = keys
-            .iter()
-            .filter_map(|key| adj_rib_in.get(key))
+        let found: Vec<&Route> = match keys {
+            Some(keys) => keys.iter().filter_map(|key| adj_rib_in.get(key)).collect(),
+            None => adj_rib_in.routes(None).collect(),
+        };
+        let routes: Vec<PendingRoute> = found
+            .into_iter()
             .flat_map(|route| {
                 route.paths.iter().map(|path| {
                     PendingRoute::Announce(RoutePath {
@@ -295,9 +298,16 @@ mod tests {
             (
                 "reimport rejects",
                 |rib| {
-                    rib.reimport(test_peer_ip(), &[key(1), key(3)], |_, _| false);
+                    rib.reimport(test_peer_ip(), Some(&[key(1), key(3)]), |_, _| false);
                 },
                 vec![(key(2), None)],
+            ),
+            (
+                "reimport all rejects",
+                |rib| {
+                    rib.reimport(test_peer_ip(), None, |_, _| false);
+                },
+                vec![],
             ),
             (
                 "sweep without mark",

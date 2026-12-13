@@ -16,11 +16,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rogg::bgp::grpc::BgpClient;
+use rogg::conf::language::Root;
 use rustyline::error::ReadlineError;
 use rustyline::Editor;
 
 use crate::cmd_bgp;
-use crate::cmd_config;
 use crate::cmd_configure;
 use crate::cmd_rpki;
 use crate::cmd_show;
@@ -60,19 +60,20 @@ pub struct Shell {
     /// Always non-empty during the shell's lifetime: starts as `[Root]`.
     /// `enter_configure` / `enter_service_bgp` push; `exit_level` pops.
     pub levels: Vec<ShellLevel>,
-    pub candidate: Option<rogg::conf::language::Root>,
-    pub session_uuid: uuid::Uuid,
-    /// EX flock on `<config>.lock` held for the configure session.
-    pub session_lock: Option<std::fs::File>,
-    pub config_path: PathBuf,
+    pub candidate: Option<Candidate>,
+}
+
+/// The config being edited in configure mode.
+pub struct Candidate {
+    pub config: Root,
+    /// Hash of the running config this was copied from.
+    pub running_config_hash: String,
+    /// The set/unset commands typed on it.
+    pub edits: Vec<(Command, Vec<String>)>,
 }
 
 impl Shell {
-    pub fn new(
-        grpc_addrs: HashMap<Service, String>,
-        command: Option<Vec<String>>,
-        config_path: PathBuf,
-    ) -> Self {
+    pub fn new(grpc_addrs: HashMap<Service, String>, command: Option<Vec<String>>) -> Self {
         Shell {
             grpc_addrs,
             command,
@@ -82,9 +83,6 @@ impl Shell {
             clients: HashMap::new(),
             levels: vec![ShellLevel::Root],
             candidate: None,
-            session_uuid: rogg::conf::fs::make_session_uuid(),
-            session_lock: None,
-            config_path,
         }
     }
 
@@ -124,9 +122,7 @@ impl Shell {
         }
     }
 
-    fn exit_configure_mode(&mut self) {
-        let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&self.config_path));
-        self.session_lock = None;
+    pub(crate) fn exit_configure_mode(&mut self) {
         self.candidate = None;
     }
 
@@ -174,7 +170,7 @@ impl Shell {
     async fn execute(&mut self, cmd: Command, args: &[String]) -> Result<Option<i32>, String> {
         match cmd {
             Command::Exit => return Ok(self.exit_level()),
-            Command::Configure => cmd_configure::enter_configure(self)?,
+            Command::Configure => cmd_configure::enter_configure(self).await?,
             Command::Version => cmd_show::show_version().await.map_err(|e| e.to_string())?,
             Command::Bgpgg(c) => self.execute_bgpgg(c, args).await?,
 
@@ -184,80 +180,11 @@ impl Shell {
             Command::ShowRunningConfig => cmd_configure::show_running_config(self).await?,
             Command::ShowCandidate => cmd_configure::show_candidate(self)?,
 
-            Command::SetTop(key) => cmd_configure::apply_set_top(self, key, &args[0])?,
-            Command::SetTopOriginate => {
-                cmd_configure::apply_set_top_originate(self, &args[0], &args[1])?
-            }
-            Command::SetPeer(key) => cmd_configure::apply_set_peer(self, key, &args[0], &args[1])?,
-            Command::SetPeerFamily(directive) => cmd_configure::apply_set_peer_family(
-                self, directive, &args[0], &args[1], &args[2], &args[3],
-            )?,
-            Command::SetPolicyMatch => {
-                cmd_configure::apply_set_policy_match(self, &args[0], &args[1], &args[2])?
-            }
-            Command::SetPolicyDefault => {
-                cmd_configure::apply_set_policy_default(self, &args[0], &args[1])?
-            }
-            Command::SetPrefixListEntry => {
-                cmd_configure::apply_set_prefix_list_entry(self, &args[0], &args[1])?
-            }
-            Command::SetBmpServer(key) => {
-                cmd_configure::apply_set_bmp_server(self, key, &args[0], &args[1])?
-            }
-            Command::SetRpkiCache(key) => {
-                cmd_configure::apply_set_rpki_cache(self, key, &args[0], &args[1])?
-            }
-            Command::SetBgpLs(key) => cmd_configure::apply_set_bgp_ls(self, key, &args[0])?,
-            Command::SetTelemetryJson => cmd_configure::apply_set_telemetry_json(self)?,
-            Command::SetTelemetryCloudwatchEmf => {
-                cmd_configure::apply_set_telemetry_cloudwatch_emf(self, &args[0])?
-            }
-            Command::SetTelemetryPrometheus => cmd_configure::apply_set_telemetry_prometheus(self)?,
-            Command::SetTelemetryPrometheusListen => {
-                cmd_configure::apply_set_telemetry_prometheus_listen(self, &args[0])?
-            }
-
-            Command::UnsetTop(key) => cmd_configure::apply_unset_top(self, key)?,
-            Command::UnsetTopOriginate => cmd_configure::apply_unset_top_originate(self, &args[0])?,
-            Command::UnsetPeer => cmd_configure::apply_unset_peer(self, &args[0])?,
-            Command::UnsetPeerSetting(key) => {
-                cmd_configure::apply_unset_peer_setting(self, key, &args[0])?
-            }
-            Command::UnsetPeerFamily => {
-                cmd_configure::apply_unset_peer_family(self, &args[0], &args[1], &args[2])?
-            }
-            Command::UnsetPeerFamilyDirective(directive) => {
-                cmd_configure::apply_unset_peer_family_directive(
-                    self, directive, &args[0], &args[1], &args[2],
-                )?
-            }
-            Command::UnsetPolicy => cmd_configure::apply_unset_policy(self, &args[0])?,
-            Command::UnsetPrefixList => cmd_configure::apply_unset_prefix_list(self, &args[0])?,
-            Command::UnsetPrefixListEntry => {
-                cmd_configure::apply_unset_prefix_list_entry(self, &args[0], &args[1])?
-            }
-            Command::UnsetBmpServer => cmd_configure::apply_unset_bmp_server(self, &args[0])?,
-            Command::UnsetBmpServerSetting(key) => {
-                cmd_configure::apply_unset_bmp_server_setting(self, key, &args[0])?
-            }
-            Command::UnsetRpkiCache => cmd_configure::apply_unset_rpki_cache(self, &args[0])?,
-            Command::UnsetRpkiCacheSetting(key) => {
-                cmd_configure::apply_unset_rpki_cache_setting(self, key, &args[0])?
-            }
-            Command::UnsetBgpLs => cmd_configure::apply_unset_bgp_ls(self)?,
-            Command::UnsetBgpLsSetting(key) => {
-                cmd_configure::apply_unset_bgp_ls_setting(self, key)?
-            }
-            Command::UnsetTelemetry => cmd_configure::apply_unset_telemetry(self)?,
-            Command::UnsetTelemetryJson => cmd_configure::apply_unset_telemetry_json(self)?,
-            Command::UnsetTelemetryCloudwatchEmf => {
-                cmd_configure::apply_unset_telemetry_cloudwatch_emf(self)?
-            }
-            Command::UnsetTelemetryPrometheus => {
-                cmd_configure::apply_unset_telemetry_prometheus(self)?
-            }
-            Command::UnsetTelemetryPrometheusListen => {
-                cmd_configure::apply_unset_telemetry_prometheus_listen(self)?
+            edit => {
+                cmd_configure::apply_edit(self, edit, args)?;
+                if let Some(candidate) = self.candidate.as_mut() {
+                    candidate.edits.push((edit, args.to_vec()));
+                }
             }
         }
         Ok(None)
@@ -306,9 +233,6 @@ impl Shell {
                 cmd_rpki::show_validate(client, prefix, origin_as)
                     .await
                     .map_err(stringify)
-            }
-            BgpggCommand::ConfigHistory => {
-                cmd_config::show_history(client).await.map_err(stringify)
             }
         }
     }

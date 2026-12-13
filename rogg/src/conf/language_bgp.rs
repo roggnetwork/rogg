@@ -35,30 +35,207 @@
 //! ```
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
 
 use crate::conf::bgp::{parse_peer_addr, Afi, Safi, TransportType};
 use crate::conf::language::{
-    expect_close_brace, expect_open_brace, expect_word, finish_statement, parse_err, peek_kind,
-    skip_newlines, take_word, ParseError, Token, TokenKind,
+    expect_open_brace, expect_word, finish_statement, lines, parse_err, parse_items, peek_kind,
+    push_block, remove_stmts, set_stmt, skip_newlines, stmts, stmts_mut, take_word, write_block,
+    Item, ParseError, Token, TokenKind,
 };
 
 /// Body of `service bgp { ... }`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BgpServiceBody {
-    pub settings: Vec<Setting>,
-    pub peers: Vec<PeerBlock>,
-    pub policies: Vec<PolicyBlock>,
-    pub prefix_lists: Vec<PrefixListBlock>,
-    pub neighbor_sets: Vec<NeighborSetBlock>,
-    pub as_path_sets: Vec<AsPathSetBlock>,
-    pub community_sets: Vec<CommunitySetBlock>,
-    pub ext_community_sets: Vec<ExtCommunitySetBlock>,
-    pub large_community_sets: Vec<LargeCommunitySetBlock>,
-    pub bmp_servers: Vec<BmpServerBlock>,
-    pub rpki_caches: Vec<RpkiCacheBlock>,
-    pub bgp_ls: Option<BgpLsBlock>,
-    pub telemetry: Option<TelemetryBlock>,
+    pub items: Vec<Item<BodyStmt>>,
+}
+
+/// A statement of `service bgp { ... }`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BodyStmt {
+    Setting(Setting),
+    Peer(PeerBlock),
+    Policy(PolicyBlock),
+    PrefixList(PrefixListBlock),
+    NeighborSet(NeighborSetBlock),
+    AsPathSet(AsPathSetBlock),
+    CommunitySet(CommunitySetBlock),
+    ExtCommunitySet(ExtCommunitySetBlock),
+    LargeCommunitySet(LargeCommunitySetBlock),
+    BmpServer(BmpServerBlock),
+    RpkiCache(RpkiCacheBlock),
+    BgpLs(BgpLsBlock),
+    Telemetry(TelemetryBlock),
+    OriginateLs(OriginateLsBlock),
+    Llgr(LlgrBlock),
+}
+
+impl BgpServiceBody {
+    pub fn settings(&self) -> impl Iterator<Item = &Setting> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Setting(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn peers(&self) -> impl Iterator<Item = &PeerBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Peer(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn peers_mut(&mut self) -> impl Iterator<Item = &mut PeerBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Peer(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn policies(&self) -> impl Iterator<Item = &PolicyBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Policy(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn policies_mut(&mut self) -> impl Iterator<Item = &mut PolicyBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Policy(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn prefix_lists(&self) -> impl Iterator<Item = &PrefixListBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::PrefixList(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn prefix_lists_mut(&mut self) -> impl Iterator<Item = &mut PrefixListBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::PrefixList(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn neighbor_sets(&self) -> impl Iterator<Item = &NeighborSetBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::NeighborSet(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn as_path_sets(&self) -> impl Iterator<Item = &AsPathSetBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::AsPathSet(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn community_sets(&self) -> impl Iterator<Item = &CommunitySetBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::CommunitySet(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn ext_community_sets(&self) -> impl Iterator<Item = &ExtCommunitySetBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::ExtCommunitySet(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn large_community_sets(&self) -> impl Iterator<Item = &LargeCommunitySetBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::LargeCommunitySet(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn bmp_servers(&self) -> impl Iterator<Item = &BmpServerBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::BmpServer(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn bmp_servers_mut(&mut self) -> impl Iterator<Item = &mut BmpServerBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::BmpServer(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn rpki_caches(&self) -> impl Iterator<Item = &RpkiCacheBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::RpkiCache(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn rpki_caches_mut(&mut self) -> impl Iterator<Item = &mut RpkiCacheBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::RpkiCache(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn bgp_ls_blocks(&self) -> impl Iterator<Item = &BgpLsBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::BgpLs(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn bgp_ls_blocks_mut(&mut self) -> impl Iterator<Item = &mut BgpLsBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::BgpLs(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn telemetry_blocks(&self) -> impl Iterator<Item = &TelemetryBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Telemetry(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn telemetry_blocks_mut(&mut self) -> impl Iterator<Item = &mut TelemetryBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            BodyStmt::Telemetry(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn originate_ls(&self) -> impl Iterator<Item = &OriginateLsBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::OriginateLs(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    /// The `bgp-ls` block.
+    pub fn bgp_ls(&self) -> Option<&BgpLsBlock> {
+        self.bgp_ls_blocks().next()
+    }
+
+    /// The `llgr` block.
+    pub fn llgr(&self) -> Option<&LlgrBlock> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            BodyStmt::Llgr(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    /// The `telemetry` block.
+    pub fn telemetry(&self) -> Option<&TelemetryBlock> {
+        self.telemetry_blocks().next()
+    }
 }
 
 /// Typed config setting. Values are parsed at parse time.
@@ -68,7 +245,6 @@ pub enum Setting {
     Asn(u32),
     RouterId(Ipv4Addr),
     ListenAddr(String),
-    GrpcListenAddr(String),
     LogLevel(String),
     HoldTime(u16),
     ConnectRetry(u64),
@@ -87,7 +263,7 @@ pub enum Setting {
     RrClient(bool),
     RsClient(bool),
     GracefulShutdown(bool),
-    Originate(OriginateRoute),
+    Originate(Box<OriginateRoute>),
     DelayOpenTimeSecs(u64),
     IdleHoldTimeSecs(u64),
     DampPeerOscillations(bool),
@@ -98,23 +274,907 @@ pub enum Setting {
     SendRpkiCommunity(bool),
     ExtendedNextHop(bool),
     AdminDown(bool),
+    AddPathReceive(bool),
 }
 
-/// Static route origination entry: `originate <prefix> nexthop <addr>`.
-/// Both fields stay as strings here -- the language layer keeps tokens raw and
-/// `BgpConfig` validates them when injecting into the loc-rib at startup.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Static route origination entry: `originate <prefix> nexthop <addr>
+/// [<attribute> <value>]...`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct OriginateRoute {
     pub prefix: String,
     pub nexthop: String,
+    /// RFC 2545 link-local next hop, sent beside the global `nexthop`.
+    pub link_local: Option<Ipv6Addr>,
+    pub origin: RouteOrigin,
+    pub as_path: Vec<AsSegment>,
+    pub med: Option<u32>,
+    pub local_pref: Option<u32>,
+    pub atomic_aggregate: bool,
+    /// ASN and address.
+    pub aggregator: Option<(u32, Ipv4Addr)>,
+    pub communities: Vec<u32>,
+    /// Kept as text, e.g. `rt:65000:1` or `0x...`.
+    pub ext_communities: Vec<String>,
+    /// Global administrator and the two local data parts.
+    pub large_communities: Vec<(u32, u32, u32)>,
+    pub originator_id: Option<Ipv4Addr>,
+    pub cluster_list: Vec<Ipv4Addr>,
+}
+
+/// ORIGIN of an `originate` entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RouteOrigin {
+    #[default]
+    Igp,
+    Egp,
+    Incomplete,
+}
+
+/// AS_PATH segment of an `originate` entry.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AsSegment {
+    pub segment_type: AsSegmentType,
+    pub asns: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AsSegmentType {
+    Sequence,
+    Set,
+    ConfedSequence,
+    ConfedSet,
+}
+
+impl AsSegmentType {
+    /// Brackets around the ASNs. None for a sequence.
+    fn brackets(self) -> Option<(char, char)> {
+        match self {
+            AsSegmentType::Sequence => None,
+            AsSegmentType::Set => Some(('{', '}')),
+            AsSegmentType::ConfedSequence => Some(('(', ')')),
+            AsSegmentType::ConfedSet => Some(('[', ']')),
+        }
+    }
+}
+
+impl fmt::Display for OriginateRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "originate {} nexthop {}", self.prefix, self.nexthop)?;
+        if let Some(addr) = &self.link_local {
+            write!(f, " link-local {}", addr)?;
+        }
+        match self.origin {
+            RouteOrigin::Igp => {}
+            RouteOrigin::Egp => write!(f, " origin egp")?,
+            RouteOrigin::Incomplete => write!(f, " origin incomplete")?,
+        }
+        if self.as_path.iter().any(|seg| !seg.asns.is_empty()) {
+            write!(f, " as-path \"{}\"", format_as_path(&self.as_path))?;
+        }
+        if let Some(med) = self.med {
+            write!(f, " med {}", med)?;
+        }
+        if let Some(local_pref) = self.local_pref {
+            write!(f, " local-pref {}", local_pref)?;
+        }
+        if self.atomic_aggregate {
+            write!(f, " atomic-aggregate")?;
+        }
+        if let Some((asn, addr)) = &self.aggregator {
+            write!(f, " aggregator {}:{}", asn, addr)?;
+        }
+        write_list(f, "community", &self.communities, |value| {
+            format!("{}:{}", value >> 16, value & 0xFFFF)
+        })?;
+        write_list(f, "ext-community", &self.ext_communities, |value| {
+            value.clone()
+        })?;
+        write_list(
+            f,
+            "large-community",
+            &self.large_communities,
+            |(ga, ld1, ld2)| format!("{}:{}:{}", ga, ld1, ld2),
+        )?;
+        if let Some(id) = &self.originator_id {
+            write!(f, " originator-id {}", id)?;
+        }
+        write_list(f, "cluster-list", &self.cluster_list, |id| id.to_string())
+    }
+}
+
+/// ` <keyword> a,b,c`, or nothing for an empty list.
+fn write_list<T>(
+    f: &mut fmt::Formatter<'_>,
+    keyword: &str,
+    values: &[T],
+    format: impl Fn(&T) -> String,
+) -> fmt::Result {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let values: Vec<String> = values.iter().map(format).collect();
+    write!(f, " {} {}", keyword, values.join(","))
+}
+
+/// Plain ASNs print as a sequence; `{}` a set, `()` a confed sequence, `[]`
+/// a confed set. Empty segments are left out.
+fn format_as_path(segments: &[AsSegment]) -> String {
+    let mut parts = Vec::new();
+    for seg in segments.iter().filter(|seg| !seg.asns.is_empty()) {
+        let asns: Vec<String> = seg.asns.iter().map(|asn| asn.to_string()).collect();
+        match seg.segment_type.brackets() {
+            None => parts.push(asns.join(" ")),
+            Some((open, close)) => parts.push(format!("{}{}{}", open, asns.join(" "), close)),
+        }
+    }
+    parts.join(" ")
+}
+
+/// The inverse of `format_as_path`. Adjacent plain ASNs join one sequence.
+fn parse_as_path(text: &str) -> Result<Vec<AsSegment>, String> {
+    let invalid = |why: &str| format!("invalid as-path '{}': {}", text, why);
+    let mut segments: Vec<AsSegment> = Vec::new();
+    let mut open: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        let bracket = match ch {
+            '{' => Some((AsSegmentType::Set, '}')),
+            '(' => Some((AsSegmentType::ConfedSequence, ')')),
+            '[' => Some((AsSegmentType::ConfedSet, ']')),
+            _ => None,
+        };
+        if let Some((segment_type, close)) = bracket {
+            chars.next();
+            if open.is_some() {
+                return Err(invalid("nested segment"));
+            }
+            open = Some(close);
+            segments.push(AsSegment {
+                segment_type,
+                asns: vec![],
+            });
+        } else if matches!(ch, '}' | ')' | ']') {
+            chars.next();
+            if open.take() != Some(ch) {
+                return Err(invalid("unmatched closing bracket"));
+            }
+            if segments.last().is_some_and(|seg| seg.asns.is_empty()) {
+                return Err(invalid("empty segment"));
+            }
+        } else if ch.is_whitespace() {
+            chars.next();
+        } else if ch.is_ascii_digit() {
+            let mut digits = String::new();
+            while let Some(&digit) = chars.peek() {
+                if !digit.is_ascii_digit() {
+                    break;
+                }
+                digits.push(digit);
+                chars.next();
+            }
+            let asn: u32 = digits.parse().map_err(|_| invalid("ASN out of range"))?;
+            let in_sequence = open.is_none()
+                && segments
+                    .last()
+                    .is_some_and(|seg| seg.segment_type == AsSegmentType::Sequence);
+            match segments.last_mut() {
+                Some(seg) if open.is_some() || in_sequence => seg.asns.push(asn),
+                _ => segments.push(AsSegment {
+                    segment_type: AsSegmentType::Sequence,
+                    asns: vec![asn],
+                }),
+            }
+        } else {
+            return Err(invalid("unexpected character"));
+        }
+    }
+    if open.is_some() {
+        return Err(invalid("unclosed segment"));
+    }
+    Ok(segments)
+}
+
+/// A comma-separated list.
+fn parse_list<T>(value: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+    value.split(',').map(parse).collect()
+}
+
+/// `AA:NN` or a decimal value.
+fn parse_community(value: &str) -> Option<u32> {
+    if let Ok(number) = value.parse::<u32>() {
+        return Some(number);
+    }
+    let (high, low) = value.split_once(':')?;
+    let high = high.parse::<u16>().ok()?;
+    let low = low.parse::<u16>().ok()?;
+    Some((high as u32) << 16 | low as u32)
+}
+
+/// `GA:LD1:LD2`.
+fn parse_large_community(value: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = value.split(':').map(|part| part.parse::<u32>().ok());
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Some(ga)), Some(Some(ld1)), Some(Some(ld2)), None) => Some((ga, ld1, ld2)),
+        _ => None,
+    }
+}
+
+/// `<asn>:<ipv4>`.
+fn parse_aggregator(value: &str) -> Option<(u32, Ipv4Addr)> {
+    let (asn, addr) = value.split_once(':')?;
+    Some((asn.parse().ok()?, addr.parse().ok()?))
+}
+
+/// `originate-ls <type> { ... }` block: a BGP-LS route we originate. Its
+/// Identifier is the `bgp-ls` instance-id.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OriginateLsRoute {
+    pub nlri_type: LsNlriKind,
+    /// Protocol-ID, RFC 9552 Section 5.2.
+    pub protocol: u8,
+    pub nexthop: IpAddr,
+    /// RFC 2545 link-local next hop, sent beside the global `nexthop`.
+    pub link_local: Option<Ipv6Addr>,
+    pub local_node: LsNodeBlock,
+    /// Link NLRI only.
+    pub remote_node: LsNodeBlock,
+    /// Link NLRI only.
+    pub link: LsLinkBlock,
+    /// Prefix NLRI only.
+    pub prefix: LsPrefixBlock,
+    /// TLVs of the BGP-LS attribute, in order. None for no attribute.
+    pub attribute: Option<Vec<LsAttrItem>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LsNlriKind {
+    Node,
+    Link,
+    PrefixV4,
+    PrefixV6,
+}
+
+impl LsNlriKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            LsNlriKind::Node => "node",
+            LsNlriKind::Link => "link",
+            LsNlriKind::PrefixV4 => "prefix-v4",
+            LsNlriKind::PrefixV6 => "prefix-v6",
+        }
+    }
+}
+
+/// Protocol-ID names, RFC 9552 Section 5.2.
+const LS_PROTOCOLS: [(u8, &str); 6] = [
+    (1, "isis-l1"),
+    (2, "isis-l2"),
+    (3, "ospfv2"),
+    (4, "direct"),
+    (5, "static"),
+    (6, "ospfv3"),
+];
+
+/// A TLV kept as type and raw value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsTlvEntry {
+    pub tlv_type: u16,
+    pub value: Vec<u8>,
+}
+
+/// `local-node` / `remote-node` block: Node Descriptor sub-TLVs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsNodeBlock {
+    pub as_number: Option<u32>,
+    pub bgp_ls_id: Option<u32>,
+    pub ospf_area_id: Option<u32>,
+    pub igp_router_id: Option<Vec<u8>>,
+    pub tlvs: Vec<LsTlvEntry>,
+}
+
+/// `link` block: Link Descriptor TLVs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsLinkBlock {
+    /// Link Local and Remote Identifiers.
+    pub ids: Option<(u32, u32)>,
+    pub ipv4_interface: Option<Ipv4Addr>,
+    pub ipv4_neighbor: Option<Ipv4Addr>,
+    pub ipv6_interface: Option<Ipv6Addr>,
+    pub ipv6_neighbor: Option<Ipv6Addr>,
+    pub multi_topology_id: Vec<u16>,
+    pub tlvs: Vec<LsTlvEntry>,
+}
+
+/// `prefix` block: Prefix Descriptor TLVs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsPrefixBlock {
+    pub multi_topology_id: Vec<u16>,
+    pub ospf_route_type: Option<u8>,
+    /// IP Reachability Information: prefix length and prefix bytes.
+    pub ip_reachability: Option<Vec<u8>>,
+    pub tlvs: Vec<LsTlvEntry>,
+}
+
+/// One TLV of the BGP-LS attribute, RFC 9552 Section 5.3. Bandwidths are
+/// IEEE floats kept as their bits.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum LsAttrItem {
+    NodeFlags(u8),
+    NodeOpaque(Vec<u8>),
+    NodeName(String),
+    IsisAreaId(Vec<u8>),
+    LocalIpv4RouterId(Ipv4Addr),
+    LocalIpv6RouterId(Ipv6Addr),
+    RemoteIpv4RouterId(Ipv4Addr),
+    RemoteIpv6RouterId(Ipv6Addr),
+    AdminGroup(u32),
+    MaxBandwidth(u32),
+    MaxReservableBandwidth(u32),
+    UnreservedBandwidth([u32; 8]),
+    TeDefaultMetric(u32),
+    LinkProtection(u16),
+    MplsProtocolMask(u8),
+    IgpMetric(u32),
+    Srlg(Vec<u32>),
+    LinkOpaque(Vec<u8>),
+    LinkName(String),
+    IgpFlags(u8),
+    RouteTag(Vec<u32>),
+    ExtendedRouteTag(Vec<u64>),
+    PrefixMetric(u32),
+    OspfForwardingAddress(IpAddr),
+    PrefixOpaque(Vec<u8>),
+    Tlv(LsTlvEntry),
+}
+
+impl fmt::Display for LsAttrItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let join = |values: Vec<String>| values.join(",");
+        match self {
+            LsAttrItem::NodeFlags(val) => write!(f, "node-flags {}", val),
+            LsAttrItem::NodeOpaque(val) => write!(f, "node-opaque {}", format_hex(val)),
+            LsAttrItem::NodeName(val) => write!(f, "node-name {}", quote_name(val)),
+            LsAttrItem::IsisAreaId(val) => write!(f, "isis-area-id {}", format_hex(val)),
+            LsAttrItem::LocalIpv4RouterId(val) => write!(f, "local-ipv4-router-id {}", val),
+            LsAttrItem::LocalIpv6RouterId(val) => write!(f, "local-ipv6-router-id {}", val),
+            LsAttrItem::RemoteIpv4RouterId(val) => write!(f, "remote-ipv4-router-id {}", val),
+            LsAttrItem::RemoteIpv6RouterId(val) => write!(f, "remote-ipv6-router-id {}", val),
+            LsAttrItem::AdminGroup(val) => write!(f, "admin-group {}", val),
+            LsAttrItem::MaxBandwidth(val) => write!(f, "max-bandwidth {}", format_float(*val)),
+            LsAttrItem::MaxReservableBandwidth(val) => {
+                write!(f, "max-reservable-bandwidth {}", format_float(*val))
+            }
+            LsAttrItem::UnreservedBandwidth(vals) => write!(
+                f,
+                "unreserved-bandwidth {}",
+                join(vals.iter().map(|val| format_float(*val)).collect())
+            ),
+            LsAttrItem::TeDefaultMetric(val) => write!(f, "te-default-metric {}", val),
+            LsAttrItem::LinkProtection(val) => write!(f, "link-protection {}", val),
+            LsAttrItem::MplsProtocolMask(val) => write!(f, "mpls-protocol-mask {}", val),
+            LsAttrItem::IgpMetric(val) => write!(f, "igp-metric {}", val),
+            LsAttrItem::Srlg(vals) => write!(f, "srlg {}", join(to_strings(vals))),
+            LsAttrItem::LinkOpaque(val) => write!(f, "link-opaque {}", format_hex(val)),
+            LsAttrItem::LinkName(val) => write!(f, "link-name {}", quote_name(val)),
+            LsAttrItem::IgpFlags(val) => write!(f, "igp-flags {}", val),
+            LsAttrItem::RouteTag(vals) => write!(f, "route-tag {}", join(to_strings(vals))),
+            LsAttrItem::ExtendedRouteTag(vals) => {
+                write!(f, "extended-route-tag {}", join(to_strings(vals)))
+            }
+            LsAttrItem::PrefixMetric(val) => write!(f, "prefix-metric {}", val),
+            LsAttrItem::OspfForwardingAddress(val) => {
+                write!(f, "ospf-forwarding-address {}", val)
+            }
+            LsAttrItem::PrefixOpaque(val) => write!(f, "prefix-opaque {}", format_hex(val)),
+            LsAttrItem::Tlv(tlv) => write!(f, "tlv {} {}", tlv.tlv_type, format_hex(&tlv.value)),
+        }
+    }
+}
+
+/// `originate-ls <type> { ... }` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OriginateLsBlock {
+    pub nlri_type: LsNlriKind,
+    pub items: Vec<Item<OriginateLsStmt>>,
+}
+
+/// A statement of an `originate-ls` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OriginateLsStmt {
+    Protocol(u8),
+    Nexthop(IpAddr),
+    LinkLocal(Ipv6Addr),
+    LocalNode(Vec<Item<LsNodeStmt>>),
+    RemoteNode(Vec<Item<LsNodeStmt>>),
+    Link(Vec<Item<LsLinkStmt>>),
+    Prefix(Vec<Item<LsPrefixStmt>>),
+    Attribute(Vec<Item<LsAttrItem>>),
+}
+
+/// A statement of a `local-node` or `remote-node` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LsNodeStmt {
+    As(u32),
+    BgpLsId(u32),
+    OspfAreaId(u32),
+    IgpRouterId(Vec<u8>),
+    Tlv(LsTlvEntry),
+}
+
+/// A statement of a `link` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LsLinkStmt {
+    LocalId(u32),
+    RemoteId(u32),
+    Ipv4Interface(Ipv4Addr),
+    Ipv4Neighbor(Ipv4Addr),
+    Ipv6Interface(Ipv6Addr),
+    Ipv6Neighbor(Ipv6Addr),
+    MultiTopologyId(Vec<u16>),
+    Tlv(LsTlvEntry),
+}
+
+/// A statement of a `prefix` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LsPrefixStmt {
+    MultiTopologyId(Vec<u16>),
+    OspfRouteType(u8),
+    /// Prefix length and prefix bytes, and whether the prefix is IPv6.
+    IpReachability(Vec<u8>, bool),
+    Tlv(LsTlvEntry),
+}
+
+impl OriginateLsBlock {
+    /// The route the block describes.
+    pub fn route(&self) -> OriginateLsRoute {
+        let mut route = OriginateLsRoute {
+            nlri_type: self.nlri_type,
+            protocol: 0,
+            nexthop: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            link_local: None,
+            local_node: LsNodeBlock::default(),
+            remote_node: LsNodeBlock::default(),
+            link: LsLinkBlock::default(),
+            prefix: LsPrefixBlock::default(),
+            attribute: None,
+        };
+        for stmt in stmts(&self.items) {
+            match stmt {
+                OriginateLsStmt::Protocol(value) => route.protocol = *value,
+                OriginateLsStmt::Nexthop(value) => route.nexthop = *value,
+                OriginateLsStmt::LinkLocal(value) => route.link_local = Some(*value),
+                OriginateLsStmt::LocalNode(items) => route.local_node = node_block(items),
+                OriginateLsStmt::RemoteNode(items) => route.remote_node = node_block(items),
+                OriginateLsStmt::Link(items) => route.link = link_block(items),
+                OriginateLsStmt::Prefix(items) => route.prefix = prefix_block(items),
+                OriginateLsStmt::Attribute(items) => {
+                    route.attribute = Some(stmts(items).cloned().collect())
+                }
+            }
+        }
+        route
+    }
+}
+
+impl From<&OriginateLsRoute> for OriginateLsBlock {
+    fn from(route: &OriginateLsRoute) -> Self {
+        let mut stmts = vec![OriginateLsStmt::Protocol(route.protocol)];
+        if route.nexthop != IpAddr::V4(Ipv4Addr::UNSPECIFIED) {
+            stmts.push(OriginateLsStmt::Nexthop(route.nexthop));
+        }
+        if let Some(addr) = route.link_local {
+            stmts.push(OriginateLsStmt::LinkLocal(addr));
+        }
+        let node = node_stmts(&route.local_node);
+        if !node.is_empty() {
+            stmts.push(OriginateLsStmt::LocalNode(lines(node)));
+        }
+        let node = node_stmts(&route.remote_node);
+        if !node.is_empty() {
+            stmts.push(OriginateLsStmt::RemoteNode(lines(node)));
+        }
+        let link = link_stmts(&route.link);
+        if !link.is_empty() {
+            stmts.push(OriginateLsStmt::Link(lines(link)));
+        }
+        let v6 = route.nlri_type == LsNlriKind::PrefixV6;
+        let prefix = prefix_stmts(&route.prefix, v6);
+        if !prefix.is_empty() {
+            stmts.push(OriginateLsStmt::Prefix(lines(prefix)));
+        }
+        if let Some(attribute) = &route.attribute {
+            stmts.push(OriginateLsStmt::Attribute(lines(attribute.iter().cloned())));
+        }
+        OriginateLsBlock {
+            nlri_type: route.nlri_type,
+            items: lines(stmts),
+        }
+    }
+}
+
+fn node_block(items: &[Item<LsNodeStmt>]) -> LsNodeBlock {
+    let mut node = LsNodeBlock::default();
+    for stmt in stmts(items) {
+        match stmt {
+            LsNodeStmt::As(value) => node.as_number = Some(*value),
+            LsNodeStmt::BgpLsId(value) => node.bgp_ls_id = Some(*value),
+            LsNodeStmt::OspfAreaId(value) => node.ospf_area_id = Some(*value),
+            LsNodeStmt::IgpRouterId(value) => node.igp_router_id = Some(value.clone()),
+            LsNodeStmt::Tlv(tlv) => node.tlvs.push(tlv.clone()),
+        }
+    }
+    node
+}
+
+fn link_block(items: &[Item<LsLinkStmt>]) -> LsLinkBlock {
+    let mut link = LsLinkBlock::default();
+    let mut local_id = 0;
+    let mut remote_id = 0;
+    for stmt in stmts(items) {
+        match stmt {
+            LsLinkStmt::LocalId(value) => local_id = *value,
+            LsLinkStmt::RemoteId(value) => remote_id = *value,
+            LsLinkStmt::Ipv4Interface(value) => link.ipv4_interface = Some(*value),
+            LsLinkStmt::Ipv4Neighbor(value) => link.ipv4_neighbor = Some(*value),
+            LsLinkStmt::Ipv6Interface(value) => link.ipv6_interface = Some(*value),
+            LsLinkStmt::Ipv6Neighbor(value) => link.ipv6_neighbor = Some(*value),
+            LsLinkStmt::MultiTopologyId(value) => link.multi_topology_id = value.clone(),
+            LsLinkStmt::Tlv(tlv) => link.tlvs.push(tlv.clone()),
+        }
+    }
+    if stmts(items).any(|stmt| matches!(stmt, LsLinkStmt::LocalId(_))) {
+        link.ids = Some((local_id, remote_id));
+    }
+    link
+}
+
+fn prefix_block(items: &[Item<LsPrefixStmt>]) -> LsPrefixBlock {
+    let mut prefix = LsPrefixBlock::default();
+    for stmt in stmts(items) {
+        match stmt {
+            LsPrefixStmt::MultiTopologyId(value) => prefix.multi_topology_id = value.clone(),
+            LsPrefixStmt::OspfRouteType(value) => prefix.ospf_route_type = Some(*value),
+            LsPrefixStmt::IpReachability(value, _) => prefix.ip_reachability = Some(value.clone()),
+            LsPrefixStmt::Tlv(tlv) => prefix.tlvs.push(tlv.clone()),
+        }
+    }
+    prefix
+}
+
+fn node_stmts(node: &LsNodeBlock) -> Vec<LsNodeStmt> {
+    let mut stmts = Vec::new();
+    if let Some(asn) = node.as_number {
+        stmts.push(LsNodeStmt::As(asn));
+    }
+    if let Some(id) = node.bgp_ls_id {
+        stmts.push(LsNodeStmt::BgpLsId(id));
+    }
+    if let Some(area) = node.ospf_area_id {
+        stmts.push(LsNodeStmt::OspfAreaId(area));
+    }
+    if let Some(id) = &node.igp_router_id {
+        stmts.push(LsNodeStmt::IgpRouterId(id.clone()));
+    }
+    stmts.extend(node.tlvs.iter().cloned().map(LsNodeStmt::Tlv));
+    stmts
+}
+
+fn link_stmts(link: &LsLinkBlock) -> Vec<LsLinkStmt> {
+    let mut stmts = Vec::new();
+    if let Some((local, remote)) = link.ids {
+        stmts.push(LsLinkStmt::LocalId(local));
+        stmts.push(LsLinkStmt::RemoteId(remote));
+    }
+    if let Some(addr) = link.ipv4_interface {
+        stmts.push(LsLinkStmt::Ipv4Interface(addr));
+    }
+    if let Some(addr) = link.ipv4_neighbor {
+        stmts.push(LsLinkStmt::Ipv4Neighbor(addr));
+    }
+    if let Some(addr) = link.ipv6_interface {
+        stmts.push(LsLinkStmt::Ipv6Interface(addr));
+    }
+    if let Some(addr) = link.ipv6_neighbor {
+        stmts.push(LsLinkStmt::Ipv6Neighbor(addr));
+    }
+    if !link.multi_topology_id.is_empty() {
+        stmts.push(LsLinkStmt::MultiTopologyId(link.multi_topology_id.clone()));
+    }
+    stmts.extend(link.tlvs.iter().cloned().map(LsLinkStmt::Tlv));
+    stmts
+}
+
+fn prefix_stmts(prefix: &LsPrefixBlock, v6: bool) -> Vec<LsPrefixStmt> {
+    let mut stmts = Vec::new();
+    if !prefix.multi_topology_id.is_empty() {
+        stmts.push(LsPrefixStmt::MultiTopologyId(
+            prefix.multi_topology_id.clone(),
+        ));
+    }
+    if let Some(route_type) = prefix.ospf_route_type {
+        stmts.push(LsPrefixStmt::OspfRouteType(route_type));
+    }
+    if let Some(bytes) = &prefix.ip_reachability {
+        stmts.push(LsPrefixStmt::IpReachability(bytes.clone(), v6));
+    }
+    stmts.extend(prefix.tlvs.iter().cloned().map(LsPrefixStmt::Tlv));
+    stmts
+}
+
+impl fmt::Display for OriginateLsBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header = format!("originate-ls {}", self.nlri_type.as_str());
+        write_block(f, &header, &self.items)
+    }
+}
+
+impl fmt::Display for OriginateLsStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OriginateLsStmt::Protocol(id) => {
+                let protocol = LS_PROTOCOLS
+                    .iter()
+                    .find(|(known, _)| known == id)
+                    .map_or_else(|| id.to_string(), |(_, name)| name.to_string());
+                write!(f, "protocol {}", protocol)
+            }
+            OriginateLsStmt::Nexthop(addr) => write!(f, "nexthop {}", addr),
+            OriginateLsStmt::LinkLocal(addr) => write!(f, "link-local {}", addr),
+            OriginateLsStmt::LocalNode(items) => write_block(f, "local-node", items),
+            OriginateLsStmt::RemoteNode(items) => write_block(f, "remote-node", items),
+            OriginateLsStmt::Link(items) => write_block(f, "link", items),
+            OriginateLsStmt::Prefix(items) => write_block(f, "prefix", items),
+            OriginateLsStmt::Attribute(items) => write_block(f, "attribute", items),
+        }
+    }
+}
+
+impl fmt::Display for LsTlvEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "tlv {} {}", self.tlv_type, format_hex(&self.value))
+    }
+}
+
+impl fmt::Display for LsNodeStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LsNodeStmt::As(value) => write!(f, "as {}", value),
+            LsNodeStmt::BgpLsId(value) => write!(f, "bgp-ls-id {}", value),
+            LsNodeStmt::OspfAreaId(value) => write!(f, "ospf-area-id {}", value),
+            LsNodeStmt::IgpRouterId(value) => write!(f, "igp-router-id {}", format_hex(value)),
+            LsNodeStmt::Tlv(tlv) => write!(f, "{}", tlv),
+        }
+    }
+}
+
+impl fmt::Display for LsLinkStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LsLinkStmt::LocalId(value) => write!(f, "local-id {}", value),
+            LsLinkStmt::RemoteId(value) => write!(f, "remote-id {}", value),
+            LsLinkStmt::Ipv4Interface(addr) => write!(f, "ipv4-interface {}", addr),
+            LsLinkStmt::Ipv4Neighbor(addr) => write!(f, "ipv4-neighbor {}", addr),
+            LsLinkStmt::Ipv6Interface(addr) => write!(f, "ipv6-interface {}", addr),
+            LsLinkStmt::Ipv6Neighbor(addr) => write!(f, "ipv6-neighbor {}", addr),
+            LsLinkStmt::MultiTopologyId(ids) => {
+                write!(f, "multi-topology-id {}", to_strings(ids).join(","))
+            }
+            LsLinkStmt::Tlv(tlv) => write!(f, "{}", tlv),
+        }
+    }
+}
+
+impl fmt::Display for LsPrefixStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LsPrefixStmt::MultiTopologyId(ids) => {
+                write!(f, "multi-topology-id {}", to_strings(ids).join(","))
+            }
+            LsPrefixStmt::OspfRouteType(value) => write!(f, "ospf-route-type {}", value),
+            LsPrefixStmt::IpReachability(bytes, v6) => {
+                write!(f, "ip-reachability {}", format_reachability(bytes, *v6))
+            }
+            LsPrefixStmt::Tlv(tlv) => write!(f, "{}", tlv),
+        }
+    }
+}
+
+fn to_strings<T: ToString>(values: &[T]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+
+/// `0x` and lowercase hex digits.
+fn format_hex(bytes: &[u8]) -> String {
+    let digits: String = bytes.iter().map(|byte| format!("{:02x}", byte)).collect();
+    format!("0x{}", digits)
+}
+
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.strip_prefix("0x")?;
+    if !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|idx| u8::from_str_radix(digits.get(idx..idx + 2)?, 16).ok())
+        .collect()
+}
+
+/// An IEEE float as a decimal, or its bits in hex when the decimal doesn't
+/// parse back to the same bits.
+fn format_float(bits: u32) -> String {
+    let text = f32::from_bits(bits).to_string();
+    match text.parse::<f32>() {
+        Ok(value) if value.to_bits() == bits => text,
+        _ => format!("0x{:08x}", bits),
+    }
+}
+
+fn parse_float(text: &str) -> Option<u32> {
+    match text.strip_prefix("0x") {
+        Some(digits) => u32::from_str_radix(digits, 16).ok(),
+        None => text.parse::<f32>().ok().map(f32::to_bits),
+    }
+}
+
+/// Whether a name prints and parses back unchanged.
+pub(crate) fn is_printable_name(name: &str) -> bool {
+    !name.contains(|ch: char| ch == '"' || ch.is_control())
+}
+
+/// A name, quoted when it has spaces or config syntax characters.
+fn quote_name(name: &str) -> String {
+    if name.is_empty() || name.contains(|ch: char| ch.is_whitespace() || "#{}".contains(ch)) {
+        format!("\"{}\"", name)
+    } else {
+        name.to_string()
+    }
+}
+
+/// IP Reachability Information as `<addr>/<len>`, or hex when the bytes
+/// aren't a prefix of that family.
+fn format_reachability(bytes: &[u8], v6: bool) -> String {
+    let max_len = if v6 { 128 } else { 32 };
+    let Some((&len, prefix)) = bytes.split_first() else {
+        return format_hex(bytes);
+    };
+    if len > max_len || prefix.len() != (len as usize).div_ceil(8) {
+        return format_hex(bytes);
+    }
+    let mut octets = [0u8; 16];
+    octets[..prefix.len()].copy_from_slice(prefix);
+    if v6 {
+        format!("{}/{}", Ipv6Addr::from(octets), len)
+    } else {
+        let addr = Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]);
+        format!("{}/{}", addr, len)
+    }
+}
+
+fn parse_reachability(text: &str) -> Option<Vec<u8>> {
+    if text.starts_with("0x") {
+        return parse_hex(text);
+    }
+    let (addr, len) = text.split_once('/')?;
+    let len: u8 = len.parse().ok()?;
+    let (octets, max_len) = match addr.parse::<IpAddr>().ok()? {
+        IpAddr::V4(addr) => (addr.octets().to_vec(), 32),
+        IpAddr::V6(addr) => (addr.octets().to_vec(), 128),
+    };
+    if len > max_len {
+        return None;
+    }
+    let mut bytes = vec![len];
+    bytes.extend_from_slice(&octets[..(len as usize).div_ceil(8)]);
+    Some(bytes)
 }
 
 /// `peer <NAME> { addr <ADDRESS> ... }` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerBlock {
     pub name: String,
-    pub settings: Vec<Setting>,
-    pub families: Vec<FamilyBlock>,
+    pub items: Vec<Item<PeerStmt>>,
+}
+
+/// A statement of a peer block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PeerStmt {
+    Setting(Setting),
+    Family(FamilyBlock),
+    /// `max-prefix N [action terminate|discard]`, for families without one.
+    MaxPrefix {
+        limit: u32,
+        action: MaxPrefixActionKind,
+    },
+    /// `add-path-send all|disabled`, for families without one.
+    AddPathSend(AddPathSendMode),
+    GracefulRestart(GracefulRestartBlock),
+    Llgr(LlgrBlock),
+}
+
+impl PeerBlock {
+    pub fn settings(&self) -> impl Iterator<Item = &Setting> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            PeerStmt::Setting(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn families(&self) -> impl Iterator<Item = &FamilyBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            PeerStmt::Family(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn families_mut(&mut self) -> impl Iterator<Item = &mut FamilyBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            PeerStmt::Family(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    /// The peer-wide `max-prefix`.
+    pub fn max_prefix(&self) -> Option<(u32, MaxPrefixActionKind)> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            PeerStmt::MaxPrefix { limit, action } => Some((*limit, *action)),
+            _ => None,
+        })
+    }
+
+    /// The peer-wide `add-path-send`.
+    pub fn add_path_send(&self) -> Option<AddPathSendMode> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            PeerStmt::AddPathSend(mode) => Some(*mode),
+            _ => None,
+        })
+    }
+
+    pub fn graceful_restart(&self) -> Option<&GracefulRestartBlock> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            PeerStmt::GracefulRestart(block) => Some(block),
+            _ => None,
+        })
+    }
+
+    pub fn llgr(&self) -> Option<&LlgrBlock> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            PeerStmt::Llgr(block) => Some(block),
+            _ => None,
+        })
+    }
+
+    /// Set `setting`, in place of the one for the same key.
+    pub fn set(&mut self, key: PeerKey, setting: Setting) {
+        set_stmt(
+            &mut self.items,
+            PeerStmt::Setting(setting),
+            |stmt| matches!(stmt, PeerStmt::Setting(old) if key.matches(old)),
+        );
+    }
+
+    /// Remove the setting for `key`. Returns whether there was one.
+    pub fn unset(&mut self, key: PeerKey) -> bool {
+        remove_stmts(
+            &mut self.items,
+            |stmt| matches!(stmt, PeerStmt::Setting(old) if key.matches(old)),
+        )
+    }
+
+    /// The `family` block for `afi` and `safi`, added if there is none.
+    pub fn family_mut(&mut self, afi: Afi, safi: Safi) -> Option<&mut FamilyBlock> {
+        let is_family = |family: &FamilyBlock| family.afi == afi && family.safi == safi;
+        if !self.families().any(is_family) {
+            let family = FamilyBlock {
+                afi,
+                safi,
+                items: Vec::new(),
+            };
+            push_block(&mut self.items, PeerStmt::Family(family));
+        }
+        self.families_mut().find(|family| is_family(family))
+    }
 }
 
 /// `family <afi> <safi> { ... }` block.
@@ -122,7 +1182,14 @@ pub struct PeerBlock {
 pub struct FamilyBlock {
     pub afi: Afi,
     pub safi: Safi,
-    pub directives: Vec<FamilyDirective>,
+    pub items: Vec<Item<FamilyDirective>>,
+}
+
+impl FamilyBlock {
+    /// The directives of the block.
+    pub fn directives(&self) -> impl Iterator<Item = &FamilyDirective> {
+        stmts(&self.items)
+    }
 }
 
 /// Directive inside a family block.
@@ -154,11 +1221,86 @@ pub enum AddPathSendMode {
     Disabled,
 }
 
+/// `graceful-restart { ... }` block (RFC 4724).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GracefulRestartBlock {
+    pub items: Vec<Item<GracefulRestartStmt>>,
+}
+
+/// A statement of a `graceful-restart` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GracefulRestartStmt {
+    Enabled(bool),
+    /// Seconds.
+    RestartTime(u16),
+}
+
+impl GracefulRestartBlock {
+    pub fn enabled(&self) -> Option<bool> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            GracefulRestartStmt::Enabled(value) => Some(*value),
+            _ => None,
+        })
+    }
+
+    pub fn restart_time(&self) -> Option<u16> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            GracefulRestartStmt::RestartTime(value) => Some(*value),
+            _ => None,
+        })
+    }
+}
+
+/// `llgr { ... }` block (RFC 9494).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LlgrBlock {
+    pub items: Vec<Item<LlgrStmt>>,
+}
+
+/// A statement of an `llgr` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LlgrStmt {
+    Enabled(bool),
+    /// Seconds.
+    StaleTime(u32),
+    Family(Afi, Safi),
+}
+
+impl LlgrBlock {
+    pub fn enabled(&self) -> Option<bool> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            LlgrStmt::Enabled(value) => Some(*value),
+            _ => None,
+        })
+    }
+
+    pub fn stale_time(&self) -> Option<u32> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            LlgrStmt::StaleTime(value) => Some(*value),
+            _ => None,
+        })
+    }
+
+    pub fn families(&self) -> impl Iterator<Item = (Afi, Safi)> + '_ {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            LlgrStmt::Family(afi, safi) => Some((*afi, *safi)),
+            _ => None,
+        })
+    }
+}
+
 /// `policy <name> { ... }` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolicyBlock {
     pub name: String,
-    pub rules: Vec<PolicyRule>,
+    pub items: Vec<Item<PolicyRule>>,
+}
+
+impl PolicyBlock {
+    /// The rules of the policy.
+    pub fn rules(&self) -> impl Iterator<Item = &PolicyRule> {
+        stmts(&self.items)
+    }
 }
 
 /// Rule inside a policy block. Two surfaces coexist: shorthand `match SET
@@ -179,9 +1321,39 @@ pub enum PolicyRule {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatementBlock {
     pub name: Option<String>,
-    pub matches: Vec<MatchClause>,
-    pub sets: Vec<SetClause>,
-    pub disposition: Option<Disposition>,
+    pub items: Vec<Item<StatementStmt>>,
+}
+
+/// A statement of a policy `statement { ... }` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StatementStmt {
+    Match(MatchClause),
+    Set(SetClause),
+    Disposition(Disposition),
+}
+
+impl StatementBlock {
+    pub fn matches(&self) -> impl Iterator<Item = &MatchClause> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            StatementStmt::Match(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn sets(&self) -> impl Iterator<Item = &SetClause> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            StatementStmt::Set(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    /// The `accept` or `reject` of the statement.
+    pub fn disposition(&self) -> Option<Disposition> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            StatementStmt::Disposition(disposition) => Some(*disposition),
+            _ => None,
+        })
+    }
 }
 
 /// Match clause inside a statement block. Each variant maps to a single
@@ -273,7 +1445,14 @@ pub enum Disposition {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrefixListBlock {
     pub name: String,
-    pub prefixes: Vec<PrefixListEntry>,
+    pub items: Vec<Item<PrefixListEntry>>,
+}
+
+impl PrefixListBlock {
+    /// The entries of the prefix list.
+    pub fn prefixes(&self) -> impl Iterator<Item = &PrefixListEntry> {
+        stmts(&self.items)
+    }
 }
 
 /// One entry in a `prefix-list` block. The optional `range` lets an
@@ -300,7 +1479,7 @@ pub enum MasklengthRange {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NeighborSetBlock {
     pub name: String,
-    pub neighbors: Vec<String>,
+    pub items: Vec<Item<String>>,
 }
 
 /// `as-path-set <name> { "REGEX"; "REGEX" }` block. Entries are
@@ -308,7 +1487,7 @@ pub struct NeighborSetBlock {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AsPathSetBlock {
     pub name: String,
-    pub patterns: Vec<String>,
+    pub items: Vec<Item<String>>,
 }
 
 /// `community-set <name> { AA:NN; AA:NN }` block. Entry shape is a
@@ -316,34 +1495,84 @@ pub struct AsPathSetBlock {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommunitySetBlock {
     pub name: String,
-    pub communities: Vec<String>,
+    pub items: Vec<Item<String>>,
 }
 
 /// `ext-community-set <name> { rt:AA:NN; soo:AA:NN }` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtCommunitySetBlock {
     pub name: String,
-    pub ext_communities: Vec<String>,
+    pub items: Vec<Item<String>>,
 }
 
 /// `large-community-set <name> { GA:LD1:LD2 }` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LargeCommunitySetBlock {
     pub name: String,
-    pub large_communities: Vec<String>,
+    pub items: Vec<Item<String>>,
 }
 
 /// `bmp-server <ADDR> { ... }` block. Mirrors `conf::bgp::BmpConfig`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BmpServerBlock {
     pub addr: String,
-    pub statistics_timeout: Option<u64>,
+    pub items: Vec<Item<BmpServerStmt>>,
+}
+
+/// A statement of a `bmp-server` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BmpServerStmt {
+    StatisticsTimeout(u64),
+}
+
+impl BmpServerBlock {
+    /// The `statistics-timeout` of the block.
+    pub fn statistics_timeout(&self) -> Option<u64> {
+        stmts(&self.items).next().map(|stmt| match stmt {
+            BmpServerStmt::StatisticsTimeout(value) => *value,
+        })
+    }
 }
 
 /// `bgp-ls { ... }` block. Mirrors operational fields of `conf::bgp::BgpLsConfig`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BgpLsBlock {
-    pub instance_id: u64,
+    pub items: Vec<Item<BgpLsStmt>>,
+}
+
+/// A statement of a `bgp-ls` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BgpLsStmt {
+    InstanceId(u64),
+    MaxLsEntries(u32),
+}
+
+impl BgpLsStmt {
+    /// The key this statement sets.
+    pub fn key(&self) -> BgpLsKey {
+        match self {
+            BgpLsStmt::InstanceId(_) => BgpLsKey::InstanceId,
+            BgpLsStmt::MaxLsEntries(_) => BgpLsKey::MaxLsEntries,
+        }
+    }
+}
+
+impl BgpLsBlock {
+    /// The `instance-id` of the block.
+    pub fn instance_id(&self) -> Option<u64> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            BgpLsStmt::InstanceId(value) => Some(*value),
+            _ => None,
+        })
+    }
+
+    /// The `max-ls-entries` of the block.
+    pub fn max_ls_entries(&self) -> Option<u32> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            BgpLsStmt::MaxLsEntries(value) => Some(*value),
+            _ => None,
+        })
+    }
 }
 
 /// `telemetry { ... }` block. Mirrors `conf::bgp::TelemetryConfig`.
@@ -351,36 +1580,232 @@ pub struct BgpLsBlock {
 /// the same stdout stream); enforced at parse time.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TelemetryBlock {
-    pub json: bool,
-    pub cloudwatch_emf: Option<CloudwatchEmfBlock>,
-    pub prometheus: Option<PrometheusBlock>,
+    pub items: Vec<Item<TelemetryStmt>>,
 }
 
-/// `cloudwatch-emf { ... }` sub-block of telemetry.
+/// A statement of a `telemetry` block.
 #[derive(Debug, Clone, PartialEq)]
+pub enum TelemetryStmt {
+    Json(JsonBlock),
+    CloudwatchEmf(CloudwatchEmfBlock),
+    Prometheus(PrometheusBlock),
+}
+
+impl TelemetryBlock {
+    pub fn json_blocks(&self) -> impl Iterator<Item = &JsonBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            TelemetryStmt::Json(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn cloudwatch_emf_blocks(&self) -> impl Iterator<Item = &CloudwatchEmfBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            TelemetryStmt::CloudwatchEmf(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn prometheus_blocks(&self) -> impl Iterator<Item = &PrometheusBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            TelemetryStmt::Prometheus(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn prometheus_blocks_mut(&mut self) -> impl Iterator<Item = &mut PrometheusBlock> {
+        stmts_mut(&mut self.items).filter_map(|stmt| match stmt {
+            TelemetryStmt::Prometheus(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    /// Whether the block has a `json` block.
+    pub fn json(&self) -> bool {
+        self.json_blocks().next().is_some()
+    }
+
+    /// The `cloudwatch-emf` block.
+    pub fn cloudwatch_emf(&self) -> Option<&CloudwatchEmfBlock> {
+        self.cloudwatch_emf_blocks().next()
+    }
+
+    /// The `prometheus` block.
+    pub fn prometheus(&self) -> Option<&PrometheusBlock> {
+        self.prometheus_blocks().next()
+    }
+}
+
+/// `json { }` sub-block of telemetry. It has no statements.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JsonBlock {
+    pub items: Vec<Item<NoStmt>>,
+}
+
+/// The statements of a block that has none.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoStmt {}
+
+/// `cloudwatch-emf { ... }` sub-block of telemetry.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CloudwatchEmfBlock {
-    pub namespace: String,
+    pub items: Vec<Item<CloudwatchEmfStmt>>,
+}
+
+/// A statement of a `cloudwatch-emf` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloudwatchEmfStmt {
+    Namespace(String),
+}
+
+impl CloudwatchEmfBlock {
+    /// The `namespace` of the block.
+    pub fn namespace(&self) -> Option<&str> {
+        stmts(&self.items).next().map(|stmt| match stmt {
+            CloudwatchEmfStmt::Namespace(value) => value.as_str(),
+        })
+    }
 }
 
 /// `prometheus { ... }` sub-block of telemetry. `listen` defaults to
 /// 127.0.0.1:9273 when omitted.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PrometheusBlock {
-    pub listen: Option<String>,
+    pub items: Vec<Item<PrometheusStmt>>,
+}
+
+/// A statement of a `prometheus` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrometheusStmt {
+    Listen(String),
+}
+
+impl PrometheusBlock {
+    /// The `listen` of the block.
+    pub fn listen(&self) -> Option<&str> {
+        stmts(&self.items).next().map(|stmt| match stmt {
+            PrometheusStmt::Listen(value) => value.as_str(),
+        })
+    }
 }
 
 /// `rpki-cache <ADDR> { ... }` block. Mirrors `conf::bgp::RpkiCacheConfig`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RpkiCacheBlock {
     pub addr: String,
-    pub preference: Option<u8>,
-    pub transport: Option<TransportType>,
-    pub ssh_username: Option<String>,
-    pub ssh_private_key_file: Option<String>,
-    pub ssh_known_hosts_file: Option<String>,
-    pub retry_interval: Option<u64>,
-    pub refresh_interval: Option<u64>,
-    pub expire_interval: Option<u64>,
+    pub items: Vec<Item<RpkiCacheStmt>>,
+}
+
+/// A statement of an `rpki-cache` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RpkiCacheStmt {
+    Preference(u8),
+    Transport(TransportType),
+    SshUsername(String),
+    SshPrivateKeyFile(String),
+    SshKnownHostsFile(String),
+    RetryInterval(u64),
+    RefreshInterval(u64),
+    ExpireInterval(u64),
+}
+
+impl RpkiCacheStmt {
+    pub fn key(&self) -> RpkiCacheKey {
+        match self {
+            RpkiCacheStmt::Preference(_) => RpkiCacheKey::Preference,
+            RpkiCacheStmt::Transport(_) => RpkiCacheKey::Transport,
+            RpkiCacheStmt::SshUsername(_) => RpkiCacheKey::SshUsername,
+            RpkiCacheStmt::SshPrivateKeyFile(_) => RpkiCacheKey::SshPrivateKeyFile,
+            RpkiCacheStmt::SshKnownHostsFile(_) => RpkiCacheKey::SshKnownHostsFile,
+            RpkiCacheStmt::RetryInterval(_) => RpkiCacheKey::RetryInterval,
+            RpkiCacheStmt::RefreshInterval(_) => RpkiCacheKey::RefreshInterval,
+            RpkiCacheStmt::ExpireInterval(_) => RpkiCacheKey::ExpireInterval,
+        }
+    }
+
+    /// Parse the statement for `key` from its value.
+    pub fn parse(key: RpkiCacheKey, value: &str) -> Result<RpkiCacheStmt, String> {
+        let name = key.as_str();
+        Ok(match key {
+            RpkiCacheKey::Preference => RpkiCacheStmt::Preference(parse_value(name, Some(value))?),
+            RpkiCacheKey::Transport => RpkiCacheStmt::Transport(parse_value(name, Some(value))?),
+            RpkiCacheKey::SshUsername => RpkiCacheStmt::SshUsername(value.to_string()),
+            RpkiCacheKey::SshPrivateKeyFile => RpkiCacheStmt::SshPrivateKeyFile(value.to_string()),
+            RpkiCacheKey::SshKnownHostsFile => RpkiCacheStmt::SshKnownHostsFile(value.to_string()),
+            RpkiCacheKey::RetryInterval => {
+                RpkiCacheStmt::RetryInterval(parse_value(name, Some(value))?)
+            }
+            RpkiCacheKey::RefreshInterval => {
+                RpkiCacheStmt::RefreshInterval(parse_value(name, Some(value))?)
+            }
+            RpkiCacheKey::ExpireInterval => {
+                RpkiCacheStmt::ExpireInterval(parse_value(name, Some(value))?)
+            }
+        })
+    }
+}
+
+impl RpkiCacheBlock {
+    /// The statement for `key`.
+    pub fn get(&self, key: RpkiCacheKey) -> Option<&RpkiCacheStmt> {
+        stmts(&self.items).find(|stmt| stmt.key() == key)
+    }
+
+    pub fn preference(&self) -> Option<u8> {
+        match self.get(RpkiCacheKey::Preference) {
+            Some(RpkiCacheStmt::Preference(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn transport(&self) -> Option<TransportType> {
+        match self.get(RpkiCacheKey::Transport) {
+            Some(RpkiCacheStmt::Transport(value)) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn ssh_username(&self) -> Option<&str> {
+        match self.get(RpkiCacheKey::SshUsername) {
+            Some(RpkiCacheStmt::SshUsername(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn ssh_private_key_file(&self) -> Option<&str> {
+        match self.get(RpkiCacheKey::SshPrivateKeyFile) {
+            Some(RpkiCacheStmt::SshPrivateKeyFile(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn ssh_known_hosts_file(&self) -> Option<&str> {
+        match self.get(RpkiCacheKey::SshKnownHostsFile) {
+            Some(RpkiCacheStmt::SshKnownHostsFile(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn retry_interval(&self) -> Option<u64> {
+        match self.get(RpkiCacheKey::RetryInterval) {
+            Some(RpkiCacheStmt::RetryInterval(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn refresh_interval(&self) -> Option<u64> {
+        match self.get(RpkiCacheKey::RefreshInterval) {
+            Some(RpkiCacheStmt::RefreshInterval(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn expire_interval(&self) -> Option<u64> {
+        match self.get(RpkiCacheKey::ExpireInterval) {
+            Some(RpkiCacheStmt::ExpireInterval(value)) => Some(*value),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Setting {
@@ -389,7 +1814,6 @@ impl fmt::Display for Setting {
             Setting::Asn(v) => write!(f, "asn {}", v),
             Setting::RouterId(v) => write!(f, "router-id {}", v),
             Setting::ListenAddr(v) => write!(f, "listen-addr {}", v),
-            Setting::GrpcListenAddr(v) => write!(f, "grpc-listen-addr {}", v),
             Setting::LogLevel(v) => write!(f, "log-level {}", v),
             Setting::HoldTime(v) => write!(f, "hold-time {}", v),
             Setting::ConnectRetry(v) => write!(f, "connect-retry {}", v),
@@ -408,7 +1832,7 @@ impl fmt::Display for Setting {
             Setting::RrClient(v) => write!(f, "rr-client {}", v),
             Setting::RsClient(v) => write!(f, "rs-client {}", v),
             Setting::GracefulShutdown(v) => write!(f, "graceful-shutdown {}", v),
-            Setting::Originate(r) => write!(f, "originate {} nexthop {}", r.prefix, r.nexthop),
+            Setting::Originate(r) => write!(f, "{}", r),
             Setting::DelayOpenTimeSecs(v) => write!(f, "delay-open-time-secs {}", v),
             Setting::IdleHoldTimeSecs(v) => write!(f, "idle-hold-time-secs {}", v),
             Setting::DampPeerOscillations(v) => write!(f, "damp-peer-oscillations {}", v),
@@ -423,6 +1847,7 @@ impl fmt::Display for Setting {
             Setting::SendRpkiCommunity(v) => write!(f, "send-rpki-community {}", v),
             Setting::ExtendedNextHop(v) => write!(f, "extended-next-hop {}", v),
             Setting::AdminDown(v) => write!(f, "admin-down {}", v),
+            Setting::AddPathReceive(v) => write!(f, "add-path-receive {}", v),
         }
     }
 }
@@ -432,16 +1857,61 @@ impl fmt::Display for FamilyDirective {
         match self {
             FamilyDirective::ExportPolicy(name) => write!(f, "export policy {}", name),
             FamilyDirective::ImportPolicy(name) => write!(f, "import policy {}", name),
-            FamilyDirective::MaxPrefix { limit, action } => match action {
-                MaxPrefixActionKind::Terminate => write!(f, "max-prefix {}", limit),
-                MaxPrefixActionKind::Discard => {
-                    write!(f, "max-prefix {} action discard", limit)
-                }
-            },
-            FamilyDirective::AddPathSend(mode) => match mode {
-                AddPathSendMode::All => write!(f, "add-path-send all"),
-                AddPathSendMode::Disabled => write!(f, "add-path-send disabled"),
-            },
+            FamilyDirective::MaxPrefix { limit, action } => write_max_prefix(f, *limit, *action),
+            FamilyDirective::AddPathSend(mode) => write!(f, "add-path-send {}", mode),
+        }
+    }
+}
+
+fn write_max_prefix(
+    f: &mut fmt::Formatter<'_>,
+    limit: u32,
+    action: MaxPrefixActionKind,
+) -> fmt::Result {
+    match action {
+        MaxPrefixActionKind::Terminate => write!(f, "max-prefix {}", limit),
+        MaxPrefixActionKind::Discard => write!(f, "max-prefix {} action discard", limit),
+    }
+}
+
+impl fmt::Display for AddPathSendMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AddPathSendMode::All => write!(f, "all"),
+            AddPathSendMode::Disabled => write!(f, "disabled"),
+        }
+    }
+}
+
+impl fmt::Display for GracefulRestartBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_block(f, "graceful-restart", &self.items)
+    }
+}
+
+impl fmt::Display for GracefulRestartStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GracefulRestartStmt::Enabled(value) => write!(f, "enabled {}", value),
+            GracefulRestartStmt::RestartTime(value) => write!(f, "restart-time {}", value),
+        }
+    }
+}
+
+impl fmt::Display for LlgrBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_block(f, "llgr", &self.items)
+    }
+}
+
+impl fmt::Display for LlgrStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LlgrStmt::Enabled(value) => write!(f, "enabled {}", value),
+            LlgrStmt::StaleTime(value) => write!(f, "stale-time {}", value),
+            LlgrStmt::Family(afi, safi) => {
+                write!(f, "family {} {}", afi.as_config_str(), safi.as_config_str())
+            }
         }
     }
 }
@@ -458,62 +1928,40 @@ impl fmt::Display for PolicyRule {
 
 impl fmt::Display for FamilyBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "family {} {} {{",
+        let header = format!(
+            "family {} {}",
             self.afi.as_config_str(),
             self.safi.as_config_str()
-        )?;
-        for d in &self.directives {
-            writeln!(f, "  {}", d)?;
-        }
-        write!(f, "}}")
+        );
+        write_block(f, &header, &self.items)
     }
 }
 
 impl fmt::Display for PolicyBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "policy {} {{", self.name)?;
-        for rule in &self.rules {
-            match rule {
-                PolicyRule::Statement(block) => {
-                    for line in block.to_string().lines() {
-                        writeln!(f, "  {}", line)?;
-                    }
-                }
-                PolicyRule::Match { .. } | PolicyRule::Default { .. } => writeln!(f, "  {}", rule)?,
-            }
-        }
-        write!(f, "}}")
+        write_block(f, &format!("policy {}", self.name), &self.items)
     }
 }
 
 impl fmt::Display for StatementBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.name {
-            Some(name) => writeln!(f, "statement {} {{", name)?,
-            None => writeln!(f, "statement {{")?,
+            Some(name) => write_block(f, &format!("statement {}", name), &self.items),
+            None => write_block(f, "statement", &self.items),
         }
-        for m in &self.matches {
-            writeln!(f, "  {}", m)?;
-        }
-        for s in &self.sets {
-            writeln!(f, "  {}", s)?;
-        }
-        if let Some(d) = self.disposition {
-            writeln!(
-                f,
-                "  {}",
-                match d {
-                    Disposition::Accept => "accept",
-                    Disposition::Reject => "reject",
-                }
-            )?;
-        }
-        write!(f, "}}")
     }
 }
 
+impl fmt::Display for StatementStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StatementStmt::Match(clause) => write!(f, "{}", clause),
+            StatementStmt::Set(clause) => write!(f, "{}", clause),
+            StatementStmt::Disposition(Disposition::Accept) => write!(f, "accept"),
+            StatementStmt::Disposition(Disposition::Reject) => write!(f, "reject"),
+        }
+    }
+}
 impl fmt::Display for MatchSetRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.option {
@@ -588,14 +2036,9 @@ fn rpki_validation_to_str(v: RpkiValidationKind) -> &'static str {
 
 impl fmt::Display for PrefixListBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "prefix-list {} {{", self.name)?;
-        for entry in &self.prefixes {
-            writeln!(f, "  {}", entry)?;
-        }
-        write!(f, "}}")
+        write_block(f, &format!("prefix-list {}", self.name), &self.items)
     }
 }
-
 impl fmt::Display for PrefixListEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.range {
@@ -617,265 +2060,184 @@ impl fmt::Display for PrefixListEntry {
 
 impl fmt::Display for NeighborSetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "neighbor-set {} {{", self.name)?;
-        for entry in &self.neighbors {
-            writeln!(f, "  {}", entry)?;
-        }
-        write!(f, "}}")
+        write_block(f, &format!("neighbor-set {}", self.name), &self.items)
     }
 }
 
 impl fmt::Display for AsPathSetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "as-path-set {} {{", self.name)?;
-        for pattern in &self.patterns {
-            // AS-path patterns can contain whitespace; emit them quoted so the
-            // tokenizer treats each one as a single token on parse.
-            writeln!(f, "  \"{}\"", pattern)?;
-        }
-        write!(f, "}}")
+        // AS-path patterns can contain whitespace; quote them so each one
+        // stays a single token.
+        let items: Vec<Item<String>> = self
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Stmt(pattern) => Item::Stmt(format!("\"{}\"", pattern)),
+                Item::Comment(text) => Item::Comment(text.clone()),
+                Item::Newline => Item::Newline,
+            })
+            .collect();
+        write_block(f, &format!("as-path-set {}", self.name), &items)
     }
 }
 
 impl fmt::Display for CommunitySetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "community-set {} {{", self.name)?;
-        for entry in &self.communities {
-            writeln!(f, "  {}", entry)?;
-        }
-        write!(f, "}}")
+        write_block(f, &format!("community-set {}", self.name), &self.items)
     }
 }
 
 impl fmt::Display for ExtCommunitySetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "ext-community-set {} {{", self.name)?;
-        for entry in &self.ext_communities {
-            writeln!(f, "  {}", entry)?;
-        }
-        write!(f, "}}")
+        write_block(f, &format!("ext-community-set {}", self.name), &self.items)
     }
 }
 
 impl fmt::Display for LargeCommunitySetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "large-community-set {} {{", self.name)?;
-        for entry in &self.large_communities {
-            writeln!(f, "  {}", entry)?;
-        }
-        write!(f, "}}")
+        write_block(
+            f,
+            &format!("large-community-set {}", self.name),
+            &self.items,
+        )
     }
 }
 
 impl fmt::Display for BgpLsBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "bgp-ls {{")?;
-        writeln!(f, "  instance-id {}", self.instance_id)?;
-        write!(f, "}}")
+        write_block(f, "bgp-ls", &self.items)
+    }
+}
+
+impl fmt::Display for BgpLsStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BgpLsStmt::InstanceId(value) => write!(f, "instance-id {}", value),
+            BgpLsStmt::MaxLsEntries(value) => write!(f, "max-ls-entries {}", value),
+        }
     }
 }
 
 impl fmt::Display for TelemetryBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "telemetry {{")?;
-        if self.json {
-            writeln!(f, "  json {{}}")?;
+        write_block(f, "telemetry", &self.items)
+    }
+}
+
+impl fmt::Display for TelemetryStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TelemetryStmt::Json(block) => write_block(f, "json", &block.items),
+            TelemetryStmt::CloudwatchEmf(block) => write_block(f, "cloudwatch-emf", &block.items),
+            TelemetryStmt::Prometheus(block) => write_block(f, "prometheus", &block.items),
         }
-        if let Some(emf) = &self.cloudwatch_emf {
-            writeln!(f, "  cloudwatch-emf {{")?;
-            writeln!(f, "    namespace {}", emf.namespace)?;
-            writeln!(f, "  }}")?;
+    }
+}
+
+impl fmt::Display for NoStmt {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl fmt::Display for CloudwatchEmfStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CloudwatchEmfStmt::Namespace(value) => write!(f, "namespace {}", value),
         }
-        if let Some(prometheus) = &self.prometheus {
-            match &prometheus.listen {
-                Some(listen) => {
-                    writeln!(f, "  prometheus {{")?;
-                    writeln!(f, "    listen {}", listen)?;
-                    writeln!(f, "  }}")?;
-                }
-                None => writeln!(f, "  prometheus {{}}")?,
-            }
+    }
+}
+
+impl fmt::Display for PrometheusStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PrometheusStmt::Listen(value) => write!(f, "listen {}", value),
         }
-        write!(f, "}}")
     }
 }
 
 impl fmt::Display for BmpServerBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "bmp-server {} {{", self.addr)?;
-        if let Some(v) = self.statistics_timeout {
-            writeln!(f, "  statistics-timeout {}", v)?;
+        write_block(f, &format!("bmp-server {}", self.addr), &self.items)
+    }
+}
+
+impl fmt::Display for BmpServerStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BmpServerStmt::StatisticsTimeout(value) => write!(f, "statistics-timeout {}", value),
         }
-        write!(f, "}}")
     }
 }
 
 impl fmt::Display for RpkiCacheBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "rpki-cache {} {{", self.addr)?;
-        if let Some(v) = self.preference {
-            writeln!(f, "  preference {}", v)?;
+        write_block(f, &format!("rpki-cache {}", self.addr), &self.items)
+    }
+}
+
+impl fmt::Display for RpkiCacheStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let key = self.key().as_str();
+        match self {
+            RpkiCacheStmt::Preference(value) => write!(f, "{} {}", key, value),
+            RpkiCacheStmt::Transport(value) => write!(f, "{} {}", key, value.as_config_str()),
+            RpkiCacheStmt::SshUsername(value)
+            | RpkiCacheStmt::SshPrivateKeyFile(value)
+            | RpkiCacheStmt::SshKnownHostsFile(value) => write!(f, "{} {}", key, value),
+            RpkiCacheStmt::RetryInterval(value)
+            | RpkiCacheStmt::RefreshInterval(value)
+            | RpkiCacheStmt::ExpireInterval(value) => write!(f, "{} {}", key, value),
         }
-        if let Some(v) = &self.transport {
-            writeln!(f, "  transport {}", v.as_config_str())?;
-        }
-        if let Some(v) = &self.ssh_username {
-            writeln!(f, "  ssh-username {}", v)?;
-        }
-        if let Some(v) = &self.ssh_private_key_file {
-            writeln!(f, "  ssh-private-key-file {}", v)?;
-        }
-        if let Some(v) = &self.ssh_known_hosts_file {
-            writeln!(f, "  ssh-known-hosts-file {}", v)?;
-        }
-        if let Some(v) = self.retry_interval {
-            writeln!(f, "  retry-interval {}", v)?;
-        }
-        if let Some(v) = self.refresh_interval {
-            writeln!(f, "  refresh-interval {}", v)?;
-        }
-        if let Some(v) = self.expire_interval {
-            writeln!(f, "  expire-interval {}", v)?;
-        }
-        write!(f, "}}")
     }
 }
 
 impl fmt::Display for PeerBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "peer {} {{", self.name)?;
-        for setting in &self.settings {
-            writeln!(f, "  {}", setting)?;
+        write_block(f, &format!("peer {}", self.name), &self.items)
+    }
+}
+
+impl fmt::Display for PeerStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PeerStmt::Setting(setting) => write!(f, "{}", setting),
+            PeerStmt::Family(family) => write!(f, "{}", family),
+            PeerStmt::MaxPrefix { limit, action } => write_max_prefix(f, *limit, *action),
+            PeerStmt::AddPathSend(mode) => write!(f, "add-path-send {}", mode),
+            PeerStmt::GracefulRestart(block) => write!(f, "{}", block),
+            PeerStmt::Llgr(block) => write!(f, "{}", block),
         }
-        for family in &self.families {
-            writeln!(f)?;
-            for line in family.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-        }
-        write!(f, "}}")
     }
 }
 
 impl fmt::Display for BgpServiceBody {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "service bgp {{")?;
-        let mut first = true;
-        for setting in &self.settings {
-            writeln!(f, "  {}", setting)?;
-            first = false;
-        }
-        for peer in &self.peers {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in peer.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for bmp in &self.bmp_servers {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in bmp.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for rpki in &self.rpki_caches {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in rpki.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for policy in &self.policies {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in policy.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for prefix_list in &self.prefix_lists {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in prefix_list.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for neighbor_set in &self.neighbor_sets {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in neighbor_set.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for as_path_set in &self.as_path_sets {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in as_path_set.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for community_set in &self.community_sets {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in community_set.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for ext_community_set in &self.ext_community_sets {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in ext_community_set.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        for large_community_set in &self.large_community_sets {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in large_community_set.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        if let Some(bgp_ls) = &self.bgp_ls {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in bgp_ls.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-            first = false;
-        }
-        if let Some(telemetry) = &self.telemetry {
-            if !first {
-                writeln!(f)?;
-            }
-            for line in telemetry.to_string().lines() {
-                writeln!(f, "  {}", line)?;
-            }
-        }
-        write!(f, "}}")
+        write_block(f, "service bgp", &self.items)
     }
 }
 
+impl fmt::Display for BodyStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BodyStmt::Setting(stmt) => write!(f, "{}", stmt),
+            BodyStmt::Peer(stmt) => write!(f, "{}", stmt),
+            BodyStmt::Policy(stmt) => write!(f, "{}", stmt),
+            BodyStmt::PrefixList(stmt) => write!(f, "{}", stmt),
+            BodyStmt::NeighborSet(stmt) => write!(f, "{}", stmt),
+            BodyStmt::AsPathSet(stmt) => write!(f, "{}", stmt),
+            BodyStmt::CommunitySet(stmt) => write!(f, "{}", stmt),
+            BodyStmt::ExtCommunitySet(stmt) => write!(f, "{}", stmt),
+            BodyStmt::LargeCommunitySet(stmt) => write!(f, "{}", stmt),
+            BodyStmt::BmpServer(stmt) => write!(f, "{}", stmt),
+            BodyStmt::RpkiCache(stmt) => write!(f, "{}", stmt),
+            BodyStmt::BgpLs(stmt) => write!(f, "{}", stmt),
+            BodyStmt::Llgr(stmt) => write!(f, "{}", stmt),
+            BodyStmt::Telemetry(stmt) => write!(f, "{}", stmt),
+            BodyStmt::OriginateLs(stmt) => write!(f, "{}", stmt),
+        }
+    }
+}
 impl Setting {
     /// Parse a typed Setting from a keyword and optional value word. Line-free;
     /// config-file callers attach line context, ggsh uses the message directly.
@@ -884,7 +2246,6 @@ impl Setting {
             "asn" => Setting::Asn(parse_value(key, value)?),
             "router-id" => Setting::RouterId(parse_value(key, value)?),
             "listen-addr" => Setting::ListenAddr(parse_value(key, value)?),
-            "grpc-listen-addr" => Setting::GrpcListenAddr(parse_value(key, value)?),
             "log-level" => Setting::LogLevel(parse_value(key, value)?),
             "hold-time" => Setting::HoldTime(parse_value(key, value)?),
             "connect-retry" => Setting::ConnectRetry(parse_value(key, value)?),
@@ -922,6 +2283,7 @@ impl Setting {
             "send-rpki-community" => Setting::SendRpkiCommunity(parse_value(key, value)?),
             "extended-next-hop" => Setting::ExtendedNextHop(parse_value(key, value)?),
             "admin-down" => Setting::AdminDown(parse_value(key, value)?),
+            "add-path-receive" => Setting::AddPathReceive(parse_value(key, value)?),
             other => return Err(format!("unknown setting '{}'", other)),
         })
     }
@@ -940,7 +2302,7 @@ fn quote_if_needed(s: &str) -> String {
 /// the Setting variant's inner type decides `T` via inference.
 fn parse_value<T>(key: &str, value: Option<&str>) -> Result<T, String>
 where
-    T: std::str::FromStr,
+    T: FromStr,
     T::Err: fmt::Display,
 {
     let val = value.ok_or_else(|| format!("{} requires a value", key))?;
@@ -952,143 +2314,414 @@ pub(crate) fn parse_bgp_body(
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<BgpServiceBody, ParseError> {
-    let mut body = BgpServiceBody::default();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(tokens[*pos].line, "unexpected '{'"));
-            }
-            _ => {}
-        }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "service bgp", |key, line, tokens, pos| {
+        let stmt = match key {
             "peer" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "peer requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.peers.push(parse_peer_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::Peer(parse_peer_block(name, tokens, pos)?)
             }
             "policy" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "policy requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.policies.push(parse_policy_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::Policy(parse_policy_block(name, tokens, pos)?)
             }
             "prefix-list" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "prefix-list requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.prefix_lists
-                    .push(parse_prefix_list_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::PrefixList(parse_prefix_list_block(name, tokens, pos)?)
             }
             "neighbor-set" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "neighbor-set requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.neighbor_sets
-                    .push(parse_neighbor_set_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::NeighborSet(NeighborSetBlock {
+                    name,
+                    items: parse_word_list_block(key, tokens, pos)?,
+                })
             }
             "as-path-set" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "as-path-set requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.as_path_sets
-                    .push(parse_as_path_set_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::AsPathSet(AsPathSetBlock {
+                    name,
+                    items: parse_word_list_block(key, tokens, pos)?,
+                })
             }
             "community-set" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "community-set requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.community_sets
-                    .push(parse_community_set_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::CommunitySet(CommunitySetBlock {
+                    name,
+                    items: parse_word_list_block(key, tokens, pos)?,
+                })
             }
             "ext-community-set" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "ext-community-set requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.ext_community_sets
-                    .push(parse_ext_community_set_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::ExtCommunitySet(ExtCommunitySetBlock {
+                    name,
+                    items: parse_word_list_block(key, tokens, pos)?,
+                })
             }
             "large-community-set" => {
-                let name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "large-community-set requires a name"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.large_community_sets
-                    .push(parse_large_community_set_block(name, tokens, pos)?);
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::LargeCommunitySet(LargeCommunitySetBlock {
+                    name,
+                    items: parse_word_list_block(key, tokens, pos)?,
+                })
             }
             "bmp-server" => {
-                let addr = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "bmp-server requires an address"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.bmp_servers
-                    .push(parse_bmp_server_block(addr, tokens, pos)?);
+                let addr = expect_arg(key, "an address", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::BmpServer(parse_bmp_server_block(addr, tokens, pos)?)
             }
             "rpki-cache" => {
-                let addr = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "rpki-cache requires an address"))?
-                    .0;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.rpki_caches
-                    .push(parse_rpki_cache_block(addr, tokens, pos)?);
+                let addr = expect_arg(key, "an address", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::RpkiCache(parse_rpki_cache_block(addr, tokens, pos)?)
             }
             "bgp-ls" => {
-                if body.bgp_ls.is_some() {
-                    return Err(parse_err(line, "duplicate 'bgp-ls' block"));
-                }
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.bgp_ls = Some(parse_bgp_ls_block(tokens, pos)?);
+                check_once_block(&mut seen, key, line)?;
+                open_block(tokens, pos)?;
+                BodyStmt::BgpLs(parse_bgp_ls_block(tokens, pos)?)
+            }
+            "llgr" => {
+                check_once_block(&mut seen, key, line)?;
+                open_block(tokens, pos)?;
+                BodyStmt::Llgr(parse_llgr_block(tokens, pos)?)
             }
             "telemetry" => {
-                if body.telemetry.is_some() {
-                    return Err(parse_err(line, "duplicate 'telemetry' block"));
-                }
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                body.telemetry = Some(parse_telemetry_block(line, tokens, pos)?);
+                check_once_block(&mut seen, key, line)?;
+                open_block(tokens, pos)?;
+                BodyStmt::Telemetry(parse_telemetry_block(line, tokens, pos)?)
             }
             "originate" => {
                 let route = parse_originate_setting(tokens, pos, line)?;
                 finish_statement(tokens, pos)?;
-                body.settings.push(Setting::Originate(route));
+                BodyStmt::Setting(Setting::Originate(Box::new(route)))
             }
-            _ => {
-                let value = take_word(tokens, pos);
-                finish_statement(tokens, pos)?;
-                body.settings.push(
-                    Setting::parse(&key, value.as_deref()).map_err(|msg| parse_err(line, msg))?,
-                );
+            "originate-ls" => {
+                let kind = expect_arg(key, "a type", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::OriginateLs(parse_originate_ls_block(&kind, line, tokens, pos)?)
             }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(body)
+            _ => BodyStmt::Setting(parse_setting(key, line, tokens, pos)?),
+        };
+        Ok(stmt)
+    })?;
+    Ok(BgpServiceBody { items })
 }
 
-/// Consume the body of an `originate <prefix> nexthop <addr>` line.
-/// The leading `originate` keyword is already consumed by the caller.
+/// The rest of a `<key> [<value>]` setting line.
+fn parse_setting(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<Setting, ParseError> {
+    let value = take_word(tokens, pos);
+    finish_statement(tokens, pos)?;
+    Setting::parse(key, value.as_deref()).map_err(|msg| parse_err(line, msg))
+}
+
+/// The word after `key`, which names a block.
+fn expect_arg(
+    key: &str,
+    what: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<String, ParseError> {
+    expect_word(tokens, pos)
+        .map(|(word, _)| word)
+        .map_err(|_| parse_err(line, format!("{} requires {}", key, what)))
+}
+
+/// Consume the `{` of a block, which may be on the next line.
+fn open_block(tokens: &[Token], pos: &mut usize) -> Result<(), ParseError> {
+    skip_newlines(tokens, pos);
+    expect_open_brace(tokens, pos)
+}
+
+fn parse_peer_block(
+    name: String,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<PeerBlock, ParseError> {
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "peer", |key, line, tokens, pos| {
+        match key {
+            "max-prefix" => {
+                check_once(&mut seen, key, line)?;
+                let (limit, action) = parse_max_prefix(line, tokens, pos)?;
+                finish_statement(tokens, pos)?;
+                return Ok(PeerStmt::MaxPrefix { limit, action });
+            }
+            "add-path-send" => {
+                check_once(&mut seen, key, line)?;
+                let mode = parse_add_path_send(line, tokens, pos)?;
+                finish_statement(tokens, pos)?;
+                return Ok(PeerStmt::AddPathSend(mode));
+            }
+            "graceful-restart" => {
+                check_once_block(&mut seen, key, line)?;
+                open_block(tokens, pos)?;
+                return Ok(PeerStmt::GracefulRestart(parse_graceful_restart_block(
+                    tokens, pos,
+                )?));
+            }
+            "llgr" => {
+                check_once_block(&mut seen, key, line)?;
+                open_block(tokens, pos)?;
+                return Ok(PeerStmt::Llgr(parse_llgr_block(tokens, pos)?));
+            }
+            "family" => {}
+            _ => return Ok(PeerStmt::Setting(parse_setting(key, line, tokens, pos)?)),
+        }
+        let afi_str = expect_arg(key, "afi", line, tokens, pos)?;
+        let afi: Afi = afi_str
+            .parse()
+            .map_err(|err| parse_err(line, format!("invalid afi '{}': {}", afi_str, err)))?;
+        let safi_str = expect_arg(key, "safi", line, tokens, pos)?;
+        let safi: Safi = safi_str
+            .parse()
+            .map_err(|err| parse_err(line, format!("invalid safi '{}': {}", safi_str, err)))?;
+        open_block(tokens, pos)?;
+        Ok(PeerStmt::Family(FamilyBlock {
+            afi,
+            safi,
+            items: parse_items(tokens, pos, "family", parse_family_directive)?,
+        }))
+    })?;
+    Ok(PeerBlock { name, items })
+}
+
+fn parse_family_directive(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<FamilyDirective, ParseError> {
+    let directive = match key {
+        "export" | "import" => {
+            let sub = expect_word(tokens, pos)
+                .map_err(|_| parse_err(line, format!("{} requires 'policy'", key)))?
+                .0;
+            if sub != "policy" {
+                return Err(parse_err(
+                    line,
+                    format!("{} requires 'policy', got '{}'", key, sub),
+                ));
+            }
+            let policy_name = expect_word(tokens, pos)
+                .map_err(|_| parse_err(line, format!("{} policy requires a name", key)))?
+                .0;
+            if key == "export" {
+                FamilyDirective::ExportPolicy(policy_name)
+            } else {
+                FamilyDirective::ImportPolicy(policy_name)
+            }
+        }
+        "max-prefix" => {
+            let (limit, action) = parse_max_prefix(line, tokens, pos)?;
+            FamilyDirective::MaxPrefix { limit, action }
+        }
+        "add-path-send" => FamilyDirective::AddPathSend(parse_add_path_send(line, tokens, pos)?),
+        other => {
+            return Err(parse_err(
+                line,
+                format!("unknown family directive '{}'", other),
+            ));
+        }
+    };
+    finish_statement(tokens, pos)?;
+    Ok(directive)
+}
+
+/// The value of `max-prefix N [action terminate|discard]`.
+fn parse_max_prefix(
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<(u32, MaxPrefixActionKind), ParseError> {
+    let (limit_str, _) =
+        expect_word(tokens, pos).map_err(|_| parse_err(line, "max-prefix requires a value"))?;
+    let limit: u32 = limit_str
+        .parse()
+        .map_err(|_| parse_err(line, format!("invalid max-prefix value '{}'", limit_str)))?;
+    let mut action = MaxPrefixActionKind::Terminate;
+    if let Some(TokenKind::Word(word)) = peek_kind(tokens, *pos) {
+        if word == "action" {
+            take_word(tokens, pos);
+            let action_word = expect_word(tokens, pos)
+                .map_err(|_| parse_err(line, "action requires terminate|discard"))?
+                .0;
+            action = match action_word.as_str() {
+                "terminate" => MaxPrefixActionKind::Terminate,
+                "discard" => MaxPrefixActionKind::Discard,
+                other => {
+                    return Err(parse_err(
+                        line,
+                        format!(
+                            "max-prefix action must be 'terminate' or 'discard', got '{}'",
+                            other
+                        ),
+                    ));
+                }
+            };
+        }
+    }
+    Ok((limit, action))
+}
+
+/// The value of `add-path-send all|disabled`.
+fn parse_add_path_send(
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<AddPathSendMode, ParseError> {
+    let val = expect_word(tokens, pos)
+        .map_err(|_| parse_err(line, "add-path-send requires a value"))?
+        .0;
+    match val.as_str() {
+        "all" => Ok(AddPathSendMode::All),
+        "disabled" => Ok(AddPathSendMode::Disabled),
+        other => Err(parse_err(
+            line,
+            format!("add-path-send must be 'all' or 'disabled', got '{}'", other),
+        )),
+    }
+}
+
+fn parse_graceful_restart_block(
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<GracefulRestartBlock, ParseError> {
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "graceful-restart", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        match key {
+            "enabled" => Ok(GracefulRestartStmt::Enabled(parse_scalar(
+                key, line, tokens, pos,
+            )?)),
+            "restart-time" => Ok(GracefulRestartStmt::RestartTime(parse_scalar(
+                key, line, tokens, pos,
+            )?)),
+            other => Err(parse_err(
+                line,
+                format!("unknown graceful-restart directive '{}'", other),
+            )),
+        }
+    })?;
+    Ok(GracefulRestartBlock { items })
+}
+
+fn parse_llgr_block(tokens: &[Token], pos: &mut usize) -> Result<LlgrBlock, ParseError> {
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "llgr", |key, line, tokens, pos| match key {
+        "enabled" => {
+            check_once(&mut seen, key, line)?;
+            Ok(LlgrStmt::Enabled(parse_scalar(key, line, tokens, pos)?))
+        }
+        "stale-time" => {
+            check_once(&mut seen, key, line)?;
+            Ok(LlgrStmt::StaleTime(parse_scalar(key, line, tokens, pos)?))
+        }
+        "family" => {
+            let afi_str = expect_arg(key, "afi", line, tokens, pos)?;
+            let afi: Afi = afi_str
+                .parse()
+                .map_err(|err| parse_err(line, format!("invalid afi '{}': {}", afi_str, err)))?;
+            let safi_str = expect_arg(key, "safi", line, tokens, pos)?;
+            let safi: Safi = safi_str
+                .parse()
+                .map_err(|err| parse_err(line, format!("invalid safi '{}': {}", safi_str, err)))?;
+            finish_statement(tokens, pos)?;
+            Ok(LlgrStmt::Family(afi, safi))
+        }
+        other => Err(parse_err(
+            line,
+            format!("unknown llgr directive '{}'", other),
+        )),
+    })?;
+    Ok(LlgrBlock { items })
+}
+
+fn parse_policy_block(
+    name: String,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<PolicyBlock, ParseError> {
+    let items = parse_items(tokens, pos, "policy", |key, line, tokens, pos| {
+        let rule = match key {
+            "match" => {
+                let set_name = expect_arg(key, "a set name", line, tokens, pos)?;
+                let action = expect_arg(key, "an action", line, tokens, pos)?;
+                PolicyRule::Match { set_name, action }
+            }
+            "default" => PolicyRule::Default {
+                action: expect_arg(key, "an action", line, tokens, pos)?,
+            },
+            "statement" => {
+                // `statement [NAME] { ... }`: the optional name precedes the open brace.
+                let stmt_name = match peek_kind(tokens, *pos) {
+                    Some(TokenKind::Word(_)) => Some(expect_word(tokens, pos)?.0),
+                    _ => None,
+                };
+                open_block(tokens, pos)?;
+                return Ok(PolicyRule::Statement(parse_statement_block(
+                    stmt_name, tokens, pos,
+                )?));
+            }
+            other => {
+                return Err(parse_err(line, format!("unknown policy rule '{}'", other)));
+            }
+        };
+        finish_statement(tokens, pos)?;
+        Ok(rule)
+    })?;
+    Ok(PolicyBlock { name, items })
+}
+
+fn parse_statement_block(
+    name: Option<String>,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<StatementBlock, ParseError> {
+    let mut has_disposition = false;
+    let items = parse_items(tokens, pos, "statement", |key, line, tokens, pos| {
+        let stmt = match key {
+            "match" => StatementStmt::Match(parse_match_clause(line, tokens, pos)?),
+            "set" => StatementStmt::Set(parse_set_clause(line, tokens, pos)?),
+            "accept" | "reject" => {
+                if has_disposition {
+                    return Err(parse_err(line, "duplicate disposition"));
+                }
+                has_disposition = true;
+                finish_statement(tokens, pos)?;
+                StatementStmt::Disposition(if key == "accept" {
+                    Disposition::Accept
+                } else {
+                    Disposition::Reject
+                })
+            }
+            other => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown statement directive '{}'", other),
+                ));
+            }
+        };
+        Ok(stmt)
+    })?;
+    Ok(StatementBlock { name, items })
+}
+
+/// Consume the body of an `originate <prefix> nexthop <addr> [<attribute>
+/// <value>]...` line. The leading `originate` keyword is already consumed by
+/// the caller.
 fn parse_originate_setting(
     tokens: &[Token],
     pos: &mut usize,
@@ -1106,289 +2739,498 @@ fn parse_originate_setting(
     let nexthop = expect_word(tokens, pos)
         .map_err(|_| parse_err(line, "nexthop requires an address"))?
         .0;
-    Ok(OriginateRoute { prefix, nexthop })
-}
-
-fn unexpected_eof(tokens: &[Token], pos: usize) -> ParseError {
-    parse_err(
-        crate::conf::language::current_line(tokens, pos),
-        "unexpected end of input, expected '}'",
-    )
-}
-
-fn parse_peer_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<PeerBlock, ParseError> {
-    let mut settings = Vec::new();
-    let mut families = Vec::new();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(tokens[*pos].line, "unexpected '{'"));
-            }
-            _ => {}
-        }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
-            "family" => {
-                let afi_str = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "family requires afi"))?
-                    .0;
-                let afi: Afi = afi_str.parse().map_err(|err| {
-                    parse_err(line, format!("invalid afi '{}': {}", afi_str, err))
-                })?;
-                let safi_str = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "family requires safi"))?
-                    .0;
-                let safi: Safi = safi_str.parse().map_err(|err| {
-                    parse_err(line, format!("invalid safi '{}': {}", safi_str, err))
-                })?;
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                families.push(parse_family_block(afi, safi, tokens, pos)?);
-            }
-            _ => {
-                let value = take_word(tokens, pos);
-                finish_statement(tokens, pos)?;
-                settings.push(
-                    Setting::parse(&key, value.as_deref()).map_err(|msg| parse_err(line, msg))?,
-                );
-            }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(PeerBlock {
-        name,
-        settings,
-        families,
-    })
-}
-
-fn parse_family_block(
-    afi: Afi,
-    safi: Safi,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<FamilyBlock, ParseError> {
-    let mut directives = Vec::new();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(tokens[*pos].line, "unexpected '{' inside family"));
-            }
-            _ => {}
-        }
-        let (key, line) = expect_word(tokens, pos)?;
-        let directive = match key.as_str() {
-            "export" | "import" => {
-                let sub = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, format!("{} requires 'policy'", key)))?
-                    .0;
-                if sub != "policy" {
-                    return Err(parse_err(
-                        line,
-                        format!("{} requires 'policy', got '{}'", key, sub),
-                    ));
-                }
-                let policy_name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, format!("{} policy requires a name", key)))?
-                    .0;
-                if key == "export" {
-                    FamilyDirective::ExportPolicy(policy_name)
-                } else {
-                    FamilyDirective::ImportPolicy(policy_name)
-                }
-            }
-            "max-prefix" => {
-                // `max-prefix N [action terminate|discard]`
-                let (limit_str, _) = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "max-prefix requires a value"))?;
-                let limit: u32 = limit_str.parse().map_err(|_| {
-                    parse_err(line, format!("invalid max-prefix value '{}'", limit_str))
-                })?;
-                let mut action = MaxPrefixActionKind::Terminate;
-                if let Some(TokenKind::Word(w)) = peek_kind(tokens, *pos) {
-                    if w == "action" {
-                        take_word(tokens, pos);
-                        let action_word = expect_word(tokens, pos)
-                            .map_err(|_| parse_err(line, "action requires terminate|discard"))?
-                            .0;
-                        action = match action_word.as_str() {
-                            "terminate" => MaxPrefixActionKind::Terminate,
-                            "discard" => MaxPrefixActionKind::Discard,
-                            other => {
-                                return Err(parse_err(
-                                    line,
-                                    format!(
-                                        "max-prefix action must be 'terminate' or 'discard', got '{}'",
-                                        other
-                                    ),
-                                ));
-                            }
-                        };
-                    }
-                }
-                finish_statement(tokens, pos)?;
-                FamilyDirective::MaxPrefix { limit, action }
-            }
-            "add-path-send" => {
-                let val = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "add-path-send requires a value"))?
-                    .0;
-                let mode = match val.as_str() {
-                    "all" => AddPathSendMode::All,
-                    "disabled" => AddPathSendMode::Disabled,
-                    other => {
-                        return Err(parse_err(
-                            line,
-                            format!("add-path-send must be 'all' or 'disabled', got '{}'", other),
-                        ));
-                    }
-                };
-                finish_statement(tokens, pos)?;
-                FamilyDirective::AddPathSend(mode)
-            }
-            other => {
-                return Err(parse_err(
-                    line,
-                    format!("unknown family directive '{}'", other),
-                ));
-            }
-        };
-        if !matches!(
-            &directive,
-            FamilyDirective::MaxPrefix { .. } | FamilyDirective::AddPathSend(_)
-        ) {
-            finish_statement(tokens, pos)?;
-        }
-        directives.push(directive);
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(FamilyBlock {
-        afi,
-        safi,
-        directives,
-    })
-}
-
-fn parse_policy_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<PolicyBlock, ParseError> {
-    let mut rules = Vec::new();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(tokens[*pos].line, "unexpected '{' inside policy"));
-            }
-            _ => {}
-        }
-        let (key, line) = expect_word(tokens, pos)?;
-        let rule = match key.as_str() {
-            "match" => {
-                let set_name = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "match requires a set name"))?
-                    .0;
-                let action = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "match requires an action"))?
-                    .0;
-                finish_statement(tokens, pos)?;
-                PolicyRule::Match { set_name, action }
-            }
-            "default" => {
-                let action = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "default requires an action"))?
-                    .0;
-                finish_statement(tokens, pos)?;
-                PolicyRule::Default { action }
-            }
-            "statement" => {
-                // `statement [NAME] { ... }` — the optional name precedes the open brace.
-                let stmt_name = match peek_kind(tokens, *pos) {
-                    Some(TokenKind::OpenBrace) => None,
-                    Some(TokenKind::Word(_)) => {
-                        let (n, _) = expect_word(tokens, pos)?;
-                        Some(n)
-                    }
-                    _ => None,
-                };
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                let block = parse_statement_block(stmt_name, tokens, pos)?;
-                PolicyRule::Statement(block)
-            }
-            other => {
-                return Err(parse_err(line, format!("unknown policy rule '{}'", other)));
-            }
-        };
-        rules.push(rule);
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(PolicyBlock { name, rules })
-}
-
-fn parse_statement_block(
-    name: Option<String>,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<StatementBlock, ParseError> {
-    let mut block = StatementBlock {
-        name,
+    let mut route = OriginateRoute {
+        prefix,
+        nexthop,
         ..Default::default()
     };
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside statement",
-                ));
-            }
-            _ => {}
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(TokenKind::Word(_)) = peek_kind(tokens, *pos) {
+        let (key, _) = expect_word(tokens, pos)?;
+        if seen.contains(&key) {
+            return Err(parse_err(line, format!("duplicate '{}' in originate", key)));
         }
-        let (key, line) = expect_word(tokens, pos)?;
+        seen.push(key.clone());
+        if key == "atomic-aggregate" {
+            route.atomic_aggregate = true;
+            continue;
+        }
+        let value = expect_word(tokens, pos)
+            .map_err(|_| parse_err(line, format!("{} requires a value", key)))?
+            .0;
+        let invalid = || parse_err(line, format!("invalid {} '{}'", key, value));
         match key.as_str() {
-            "match" => block.matches.push(parse_match_clause(line, tokens, pos)?),
-            "set" => block.sets.push(parse_set_clause(line, tokens, pos)?),
-            "accept" => {
-                if block.disposition.is_some() {
-                    return Err(parse_err(line, "duplicate disposition"));
+            "link-local" => route.link_local = Some(value.parse().map_err(|_| invalid())?),
+            "origin" => {
+                route.origin = match value.as_str() {
+                    "igp" => RouteOrigin::Igp,
+                    "egp" => RouteOrigin::Egp,
+                    "incomplete" => RouteOrigin::Incomplete,
+                    _ => {
+                        return Err(parse_err(
+                            line,
+                            format!("origin must be igp, egp or incomplete, got '{}'", value),
+                        ))
+                    }
                 }
-                block.disposition = Some(Disposition::Accept);
-                finish_statement(tokens, pos)?;
             }
-            "reject" => {
-                if block.disposition.is_some() {
-                    return Err(parse_err(line, "duplicate disposition"));
-                }
-                block.disposition = Some(Disposition::Reject);
-                finish_statement(tokens, pos)?;
+            "as-path" => {
+                route.as_path = parse_as_path(&value).map_err(|err| parse_err(line, err))?
             }
-            other => {
+            "med" => route.med = Some(value.parse().map_err(|_| invalid())?),
+            "local-pref" => route.local_pref = Some(value.parse().map_err(|_| invalid())?),
+            "aggregator" => route.aggregator = Some(parse_aggregator(&value).ok_or_else(invalid)?),
+            "community" => {
+                route.communities = parse_list(&value, parse_community).ok_or_else(invalid)?
+            }
+            "ext-community" => {
+                route.ext_communities = value.split(',').map(str::to_string).collect()
+            }
+            "large-community" => {
+                route.large_communities =
+                    parse_list(&value, parse_large_community).ok_or_else(invalid)?
+            }
+            "originator-id" => route.originator_id = Some(value.parse().map_err(|_| invalid())?),
+            "cluster-list" => {
+                route.cluster_list =
+                    parse_list(&value, |item| item.parse().ok()).ok_or_else(invalid)?
+            }
+            _ => {
                 return Err(parse_err(
                     line,
-                    format!("unknown statement directive '{}'", other),
-                ));
+                    format!("unknown originate attribute '{}'", key),
+                ))
             }
         }
     }
-    expect_close_brace(tokens, pos)?;
-    Ok(block)
+    Ok(route)
+}
+
+/// The rest of a `<key> <value>` line, parsed with `parse`.
+fn parse_line_value<T>(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<T, ParseError> {
+    let value = expect_word(tokens, pos)
+        .map_err(|_| parse_err(line, format!("{} requires a value", key)))?
+        .0;
+    let parsed =
+        parse(&value).ok_or_else(|| parse_err(line, format!("invalid {} '{}'", key, value)))?;
+    finish_statement(tokens, pos)?;
+    Ok(parsed)
+}
+
+/// The rest of a `<key> <value>` line, parsed with `FromStr`.
+fn parse_line_from_str<T: FromStr>(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<T, ParseError> {
+    parse_line_value(key, line, tokens, pos, |value| value.parse().ok())
+}
+
+/// The rest of a `tlv <type> <hex>` line.
+fn parse_tlv_line(
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<LsTlvEntry, ParseError> {
+    let tlv_type = expect_word(tokens, pos)
+        .map_err(|_| parse_err(line, "tlv requires a type and a value"))?
+        .0;
+    let tlv_type = tlv_type
+        .parse()
+        .map_err(|_| parse_err(line, format!("invalid tlv type '{}'", tlv_type)))?;
+    let value = parse_line_value("tlv", line, tokens, pos, parse_hex)?;
+    Ok(LsTlvEntry { tlv_type, value })
+}
+
+/// Fail when a keyword was already seen in this block.
+fn check_once(seen: &mut Vec<String>, key: &str, line: usize) -> Result<(), ParseError> {
+    if seen.iter().any(|other| other == key) {
+        return Err(parse_err(line, format!("duplicate '{}'", key)));
+    }
+    seen.push(key.to_string());
+    Ok(())
+}
+
+/// Fail when a block was already seen in this block.
+fn check_once_block(seen: &mut Vec<String>, key: &str, line: usize) -> Result<(), ParseError> {
+    check_once(seen, key, line).map_err(|_| parse_err(line, format!("duplicate '{}' block", key)))
+}
+
+/// A comma-separated list of numbers.
+fn parse_number_list<T: FromStr>(value: &str) -> Option<Vec<T>> {
+    parse_list(value, |item| item.parse().ok())
+}
+
+/// Consume the body of an `originate-ls <type> { ... }` block after its
+/// opening brace.
+fn parse_originate_ls_block(
+    kind: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<OriginateLsBlock, ParseError> {
+    let nlri_type = match kind {
+        "node" => LsNlriKind::Node,
+        "link" => LsNlriKind::Link,
+        "prefix-v4" => LsNlriKind::PrefixV4,
+        "prefix-v6" => LsNlriKind::PrefixV6,
+        _ => {
+            return Err(parse_err(
+                line,
+                format!(
+                    "originate-ls type must be node, link, prefix-v4 or prefix-v6, got '{}'",
+                    kind
+                ),
+            ))
+        }
+    };
+    let is_link = nlri_type == LsNlriKind::Link;
+    let is_prefix = matches!(nlri_type, LsNlriKind::PrefixV4 | LsNlriKind::PrefixV6);
+    let v6 = nlri_type == LsNlriKind::PrefixV6;
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "originate-ls", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        let sub_block = |tokens: &[Token], pos: &mut usize, allowed: bool| {
+            if !allowed {
+                return Err(parse_err(
+                    line,
+                    format!("'{}' is not allowed in originate-ls {}", key, kind),
+                ));
+            }
+            open_block(tokens, pos)
+        };
+        let stmt = match key {
+            "protocol" => {
+                OriginateLsStmt::Protocol(parse_line_value(key, line, tokens, pos, |value| {
+                    LS_PROTOCOLS
+                        .iter()
+                        .find(|(_, name)| *name == value)
+                        .map(|(id, _)| *id)
+                        .or_else(|| value.parse().ok())
+                })?)
+            }
+            "nexthop" => OriginateLsStmt::Nexthop(parse_line_from_str(key, line, tokens, pos)?),
+            "link-local" => {
+                OriginateLsStmt::LinkLocal(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "local-node" => {
+                sub_block(tokens, pos, true)?;
+                OriginateLsStmt::LocalNode(parse_ls_node_block(key, tokens, pos)?)
+            }
+            "remote-node" => {
+                sub_block(tokens, pos, is_link)?;
+                OriginateLsStmt::RemoteNode(parse_ls_node_block(key, tokens, pos)?)
+            }
+            "link" => {
+                sub_block(tokens, pos, is_link)?;
+                OriginateLsStmt::Link(parse_ls_link_block(tokens, pos)?)
+            }
+            "prefix" => {
+                sub_block(tokens, pos, is_prefix)?;
+                OriginateLsStmt::Prefix(parse_ls_prefix_block(v6, tokens, pos)?)
+            }
+            "attribute" => {
+                sub_block(tokens, pos, true)?;
+                OriginateLsStmt::Attribute(parse_items(
+                    tokens,
+                    pos,
+                    "attribute",
+                    parse_ls_attribute,
+                )?)
+            }
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown originate-ls directive '{}'", key),
+                ))
+            }
+        };
+        Ok(stmt)
+    })?;
+    if !seen.iter().any(|key| key == "protocol") {
+        return Err(parse_err(line, "originate-ls requires a protocol"));
+    }
+    Ok(OriginateLsBlock { nlri_type, items })
+}
+
+fn parse_ls_node_block(
+    block: &str,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<Vec<Item<LsNodeStmt>>, ParseError> {
+    let mut seen = Vec::new();
+    parse_items(tokens, pos, block, |key, line, tokens, pos| {
+        if key == "tlv" {
+            return Ok(LsNodeStmt::Tlv(parse_tlv_line(line, tokens, pos)?));
+        }
+        check_once(&mut seen, key, line)?;
+        Ok(match key {
+            "as" => LsNodeStmt::As(parse_line_from_str(key, line, tokens, pos)?),
+            "bgp-ls-id" => LsNodeStmt::BgpLsId(parse_line_from_str(key, line, tokens, pos)?),
+            "ospf-area-id" => LsNodeStmt::OspfAreaId(parse_line_from_str(key, line, tokens, pos)?),
+            "igp-router-id" => {
+                LsNodeStmt::IgpRouterId(parse_line_value(key, line, tokens, pos, parse_hex)?)
+            }
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown {} directive '{}'", block, key),
+                ))
+            }
+        })
+    })
+}
+
+fn parse_ls_link_block(
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<Vec<Item<LsLinkStmt>>, ParseError> {
+    let mut seen = Vec::new();
+    let mut ids_line = 0;
+    let items = parse_items(tokens, pos, "link", |key, line, tokens, pos| {
+        if key == "tlv" {
+            return Ok(LsLinkStmt::Tlv(parse_tlv_line(line, tokens, pos)?));
+        }
+        check_once(&mut seen, key, line)?;
+        Ok(match key {
+            "local-id" => {
+                ids_line = line;
+                LsLinkStmt::LocalId(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "remote-id" => {
+                ids_line = line;
+                LsLinkStmt::RemoteId(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv4-interface" => {
+                LsLinkStmt::Ipv4Interface(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv4-neighbor" => {
+                LsLinkStmt::Ipv4Neighbor(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv6-interface" => {
+                LsLinkStmt::Ipv6Interface(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv6-neighbor" => {
+                LsLinkStmt::Ipv6Neighbor(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "multi-topology-id" => LsLinkStmt::MultiTopologyId(parse_line_value(
+                key,
+                line,
+                tokens,
+                pos,
+                parse_number_list,
+            )?),
+            _ => return Err(parse_err(line, format!("unknown link directive '{}'", key))),
+        })
+    })?;
+    let has = |key: &str| seen.iter().any(|other| other == key);
+    if has("local-id") != has("remote-id") {
+        return Err(parse_err(
+            ids_line,
+            "local-id and remote-id must be set together",
+        ));
+    }
+    Ok(items)
+}
+
+fn parse_ls_prefix_block(
+    v6: bool,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<Vec<Item<LsPrefixStmt>>, ParseError> {
+    let mut seen = Vec::new();
+    parse_items(tokens, pos, "prefix", |key, line, tokens, pos| {
+        if key == "tlv" {
+            return Ok(LsPrefixStmt::Tlv(parse_tlv_line(line, tokens, pos)?));
+        }
+        check_once(&mut seen, key, line)?;
+        Ok(match key {
+            "multi-topology-id" => LsPrefixStmt::MultiTopologyId(parse_line_value(
+                key,
+                line,
+                tokens,
+                pos,
+                parse_number_list,
+            )?),
+            "ospf-route-type" => {
+                LsPrefixStmt::OspfRouteType(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ip-reachability" => LsPrefixStmt::IpReachability(
+                parse_line_value(key, line, tokens, pos, parse_reachability)?,
+                v6,
+            ),
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown prefix directive '{}'", key),
+                ))
+            }
+        })
+    })
+}
+
+/// A line of an `attribute { ... }` block. A TLV can repeat.
+fn parse_ls_attribute(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<LsAttrItem, ParseError> {
+    let value = |parse: fn(&str) -> Option<LsAttrItem>, tokens: &[Token], pos: &mut usize| {
+        parse_line_value(key, line, tokens, pos, parse)
+    };
+    let item = match key {
+        "node-flags" => value(
+            |val| val.parse().ok().map(LsAttrItem::NodeFlags),
+            tokens,
+            pos,
+        )?,
+        "node-opaque" => value(
+            |val| parse_hex(val).map(LsAttrItem::NodeOpaque),
+            tokens,
+            pos,
+        )?,
+        "node-name" => value(
+            |val| Some(LsAttrItem::NodeName(val.to_string())),
+            tokens,
+            pos,
+        )?,
+        "isis-area-id" => value(
+            |val| parse_hex(val).map(LsAttrItem::IsisAreaId),
+            tokens,
+            pos,
+        )?,
+        "local-ipv4-router-id" => value(
+            |val| val.parse().ok().map(LsAttrItem::LocalIpv4RouterId),
+            tokens,
+            pos,
+        )?,
+        "local-ipv6-router-id" => value(
+            |val| val.parse().ok().map(LsAttrItem::LocalIpv6RouterId),
+            tokens,
+            pos,
+        )?,
+        "remote-ipv4-router-id" => value(
+            |val| val.parse().ok().map(LsAttrItem::RemoteIpv4RouterId),
+            tokens,
+            pos,
+        )?,
+        "remote-ipv6-router-id" => value(
+            |val| val.parse().ok().map(LsAttrItem::RemoteIpv6RouterId),
+            tokens,
+            pos,
+        )?,
+        "admin-group" => value(
+            |val| val.parse().ok().map(LsAttrItem::AdminGroup),
+            tokens,
+            pos,
+        )?,
+        "max-bandwidth" => value(
+            |val| parse_float(val).map(LsAttrItem::MaxBandwidth),
+            tokens,
+            pos,
+        )?,
+        "max-reservable-bandwidth" => value(
+            |val| parse_float(val).map(LsAttrItem::MaxReservableBandwidth),
+            tokens,
+            pos,
+        )?,
+        "unreserved-bandwidth" => value(
+            |val| {
+                let bandwidths = parse_list(val, parse_float)?;
+                bandwidths
+                    .try_into()
+                    .ok()
+                    .map(LsAttrItem::UnreservedBandwidth)
+            },
+            tokens,
+            pos,
+        )?,
+        "te-default-metric" => value(
+            |val| val.parse().ok().map(LsAttrItem::TeDefaultMetric),
+            tokens,
+            pos,
+        )?,
+        "link-protection" => value(
+            |val| val.parse().ok().map(LsAttrItem::LinkProtection),
+            tokens,
+            pos,
+        )?,
+        "mpls-protocol-mask" => value(
+            |val| val.parse().ok().map(LsAttrItem::MplsProtocolMask),
+            tokens,
+            pos,
+        )?,
+        "igp-metric" => value(
+            |val| {
+                let metric: u32 = val.parse().ok()?;
+                (metric < 1 << 24).then_some(LsAttrItem::IgpMetric(metric))
+            },
+            tokens,
+            pos,
+        )?,
+        "srlg" => value(
+            |val| parse_number_list(val).map(LsAttrItem::Srlg),
+            tokens,
+            pos,
+        )?,
+        "link-opaque" => value(
+            |val| parse_hex(val).map(LsAttrItem::LinkOpaque),
+            tokens,
+            pos,
+        )?,
+        "link-name" => value(
+            |val| Some(LsAttrItem::LinkName(val.to_string())),
+            tokens,
+            pos,
+        )?,
+        "igp-flags" => value(
+            |val| val.parse().ok().map(LsAttrItem::IgpFlags),
+            tokens,
+            pos,
+        )?,
+        "route-tag" => value(
+            |val| parse_number_list(val).map(LsAttrItem::RouteTag),
+            tokens,
+            pos,
+        )?,
+        "extended-route-tag" => value(
+            |val| parse_number_list(val).map(LsAttrItem::ExtendedRouteTag),
+            tokens,
+            pos,
+        )?,
+        "prefix-metric" => value(
+            |val| val.parse().ok().map(LsAttrItem::PrefixMetric),
+            tokens,
+            pos,
+        )?,
+        "ospf-forwarding-address" => value(
+            |val| val.parse().ok().map(LsAttrItem::OspfForwardingAddress),
+            tokens,
+            pos,
+        )?,
+        "prefix-opaque" => value(
+            |val| parse_hex(val).map(LsAttrItem::PrefixOpaque),
+            tokens,
+            pos,
+        )?,
+        "tlv" => LsAttrItem::Tlv(parse_tlv_line(line, tokens, pos)?),
+        _ => {
+            return Err(parse_err(
+                line,
+                format!("unknown attribute directive '{}'", key),
+            ))
+        }
+    };
+
+    Ok(item)
 }
 
 fn parse_match_clause(
@@ -1568,27 +3410,15 @@ fn parse_prefix_list_block(
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<PrefixListBlock, ParseError> {
-    let mut prefixes = Vec::new();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside prefix-list",
-                ));
-            }
-            _ => {}
-        }
-        let (prefix, line) = expect_word(tokens, pos)?;
+    let items = parse_items(tokens, pos, "prefix-list", |prefix, line, tokens, pos| {
         let range = parse_optional_masklength_range(line, tokens, pos)?;
         finish_statement(tokens, pos)?;
-        prefixes.push(PrefixListEntry { prefix, range });
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(PrefixListBlock { name, prefixes })
+        Ok(PrefixListEntry {
+            prefix: prefix.to_string(),
+            range,
+        })
+    })?;
+    Ok(PrefixListBlock { name, items })
 }
 
 /// Parse the optional `exact | ge N [le M] | le M [ge N]` tail after a
@@ -1656,93 +3486,15 @@ fn parse_optional_masklength_range(
     }
 }
 
-fn parse_word_list_block<F>(
-    block_kind: &str,
+/// The entries of a defined-set block, one word per line.
+fn parse_word_list_block(
+    block: &str,
     tokens: &[Token],
     pos: &mut usize,
-    mut on_entry: F,
-) -> Result<(), ParseError>
-where
-    F: FnMut(String),
-{
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    format!("unexpected '{{' inside {}", block_kind),
-                ));
-            }
-            _ => {}
-        }
-        let (entry, _) = expect_word(tokens, pos)?;
+) -> Result<Vec<Item<String>>, ParseError> {
+    parse_items(tokens, pos, block, |entry, _, tokens, pos| {
         finish_statement(tokens, pos)?;
-        on_entry(entry);
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(())
-}
-
-fn parse_neighbor_set_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<NeighborSetBlock, ParseError> {
-    let mut neighbors = Vec::new();
-    parse_word_list_block("neighbor-set", tokens, pos, |w| neighbors.push(w))?;
-    Ok(NeighborSetBlock { name, neighbors })
-}
-
-fn parse_as_path_set_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<AsPathSetBlock, ParseError> {
-    let mut patterns = Vec::new();
-    parse_word_list_block("as-path-set", tokens, pos, |w| patterns.push(w))?;
-    Ok(AsPathSetBlock { name, patterns })
-}
-
-fn parse_community_set_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<CommunitySetBlock, ParseError> {
-    let mut communities = Vec::new();
-    parse_word_list_block("community-set", tokens, pos, |w| communities.push(w))?;
-    Ok(CommunitySetBlock { name, communities })
-}
-
-fn parse_ext_community_set_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<ExtCommunitySetBlock, ParseError> {
-    let mut ext_communities = Vec::new();
-    parse_word_list_block("ext-community-set", tokens, pos, |w| {
-        ext_communities.push(w)
-    })?;
-    Ok(ExtCommunitySetBlock {
-        name,
-        ext_communities,
-    })
-}
-
-fn parse_large_community_set_block(
-    name: String,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<LargeCommunitySetBlock, ParseError> {
-    let mut large_communities = Vec::new();
-    parse_word_list_block("large-community-set", tokens, pos, |w| {
-        large_communities.push(w)
-    })?;
-    Ok(LargeCommunitySetBlock {
-        name,
-        large_communities,
+        Ok(entry.to_string())
     })
 }
 
@@ -1754,7 +3506,7 @@ fn parse_scalar<T>(
     pos: &mut usize,
 ) -> Result<T, ParseError>
 where
-    T: std::str::FromStr,
+    T: FromStr,
     T::Err: fmt::Display,
 {
     let value = expect_word(tokens, pos)
@@ -1772,67 +3524,38 @@ fn parse_bmp_server_block(
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<BmpServerBlock, ParseError> {
-    let mut block = BmpServerBlock {
-        addr,
-        statistics_timeout: None,
-    };
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside bmp-server",
-                ));
-            }
-            _ => {}
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "bmp-server", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        match key {
+            "statistics-timeout" => Ok(BmpServerStmt::StatisticsTimeout(parse_scalar(
+                key, line, tokens, pos,
+            )?)),
+            other => Err(parse_err(
+                line,
+                format!("unknown bmp-server directive '{}'", other),
+            )),
         }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
-            "statistics-timeout" => {
-                block.statistics_timeout = Some(parse_scalar(&key, line, tokens, pos)?);
-            }
-            other => {
-                return Err(parse_err(
-                    line,
-                    format!("unknown bmp-server directive '{}'", other),
-                ));
-            }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(block)
+    })?;
+    Ok(BmpServerBlock { addr, items })
 }
 
 fn parse_bgp_ls_block(tokens: &[Token], pos: &mut usize) -> Result<BgpLsBlock, ParseError> {
-    let mut block = BgpLsBlock::default();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(tokens[*pos].line, "unexpected '{' inside bgp-ls"));
-            }
-            _ => {}
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "bgp-ls", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        match key {
+            "instance-id" => Ok(BgpLsStmt::InstanceId(parse_scalar(key, line, tokens, pos)?)),
+            "max-ls-entries" => Ok(BgpLsStmt::MaxLsEntries(parse_scalar(
+                key, line, tokens, pos,
+            )?)),
+            other => Err(parse_err(
+                line,
+                format!("unknown bgp-ls directive '{}'", other),
+            )),
         }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
-            "instance-id" => {
-                block.instance_id = parse_scalar(&key, line, tokens, pos)?;
-            }
-            other => {
-                return Err(parse_err(
-                    line,
-                    format!("unknown bgp-ls directive '{}'", other),
-                ));
-            }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(block)
+    })?;
+    Ok(BgpLsBlock { items })
 }
 
 fn parse_telemetry_block(
@@ -1840,46 +3563,25 @@ fn parse_telemetry_block(
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<TelemetryBlock, ParseError> {
-    let mut block = TelemetryBlock::default();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside telemetry",
-                ));
-            }
-            _ => {}
-        }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "telemetry", |key, line, tokens, pos| {
+        check_once_block(&mut seen, key, line)?;
+        let stmt = match key {
             "json" => {
-                if block.json {
-                    return Err(parse_err(line, "duplicate 'json' block"));
-                }
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                parse_telemetry_json_block(tokens, pos)?;
-                block.json = true;
+                open_block(tokens, pos)?;
+                TelemetryStmt::Json(JsonBlock {
+                    items: parse_items(tokens, pos, "json", |key, line, _, _| {
+                        Err(parse_err(line, format!("unknown json directive '{}'", key)))
+                    })?,
+                })
             }
             "cloudwatch-emf" => {
-                if block.cloudwatch_emf.is_some() {
-                    return Err(parse_err(line, "duplicate 'cloudwatch-emf' block"));
-                }
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                block.cloudwatch_emf = Some(parse_cloudwatch_emf_block(line, tokens, pos)?);
+                open_block(tokens, pos)?;
+                TelemetryStmt::CloudwatchEmf(parse_cloudwatch_emf_block(line, tokens, pos)?)
             }
             "prometheus" => {
-                if block.prometheus.is_some() {
-                    return Err(parse_err(line, "duplicate 'prometheus' block"));
-                }
-                skip_newlines(tokens, pos);
-                expect_open_brace(tokens, pos)?;
-                block.prometheus = Some(parse_prometheus_block(tokens, pos)?);
+                open_block(tokens, pos)?;
+                TelemetryStmt::Prometheus(parse_prometheus_block(tokens, pos)?)
             }
             other => {
                 return Err(parse_err(
@@ -1887,10 +3589,11 @@ fn parse_telemetry_block(
                     format!("unknown telemetry directive '{}'", other),
                 ));
             }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    if block.json && block.cloudwatch_emf.is_some() {
+        };
+        Ok(stmt)
+    })?;
+    let block = TelemetryBlock { items };
+    if block.json() && block.cloudwatch_emf().is_some() {
         return Err(parse_err(
             block_line,
             "'json' and 'cloudwatch-emf' are mutually exclusive",
@@ -1899,91 +3602,49 @@ fn parse_telemetry_block(
     Ok(block)
 }
 
-fn parse_telemetry_json_block(tokens: &[Token], pos: &mut usize) -> Result<(), ParseError> {
-    skip_newlines(tokens, pos);
-    match peek_kind(tokens, *pos) {
-        Some(TokenKind::CloseBrace) => {}
-        None => return Err(unexpected_eof(tokens, *pos)),
-        Some(TokenKind::OpenBrace) => {
-            return Err(parse_err(tokens[*pos].line, "unexpected '{' inside json"));
-        }
-        _ => {
-            let (key, line) = expect_word(tokens, pos)?;
-            return Err(parse_err(line, format!("unknown json directive '{}'", key)));
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(())
-}
-
 fn parse_cloudwatch_emf_block(
     block_line: usize,
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<CloudwatchEmfBlock, ParseError> {
-    let mut namespace: Option<String> = None;
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside cloudwatch-emf",
-                ));
-            }
-            _ => {}
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "cloudwatch-emf", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        match key {
+            "namespace" => Ok(CloudwatchEmfStmt::Namespace(parse_scalar(
+                key, line, tokens, pos,
+            )?)),
+            other => Err(parse_err(
+                line,
+                format!("unknown cloudwatch-emf directive '{}'", other),
+            )),
         }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
-            "namespace" => namespace = Some(parse_scalar(&key, line, tokens, pos)?),
-            other => {
-                return Err(parse_err(
-                    line,
-                    format!("unknown cloudwatch-emf directive '{}'", other),
-                ));
-            }
-        }
+    })?;
+    let block = CloudwatchEmfBlock { items };
+    if block.namespace().is_none() {
+        return Err(parse_err(block_line, "cloudwatch-emf requires 'namespace'"));
     }
-    expect_close_brace(tokens, pos)?;
-    match namespace {
-        Some(namespace) => Ok(CloudwatchEmfBlock { namespace }),
-        None => Err(parse_err(block_line, "cloudwatch-emf requires 'namespace'")),
-    }
+    Ok(block)
 }
 
 fn parse_prometheus_block(
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<PrometheusBlock, ParseError> {
-    let mut block = PrometheusBlock::default();
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside prometheus",
-                ));
-            }
-            _ => {}
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "prometheus", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        match key {
+            "listen" => Ok(PrometheusStmt::Listen(parse_scalar(
+                key, line, tokens, pos,
+            )?)),
+            other => Err(parse_err(
+                line,
+                format!("unknown prometheus directive '{}'", other),
+            )),
         }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
-            "listen" => block.listen = Some(parse_scalar(&key, line, tokens, pos)?),
-            other => {
-                return Err(parse_err(
-                    line,
-                    format!("unknown prometheus directive '{}'", other),
-                ));
-            }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(block)
+    })?;
+    Ok(PrometheusBlock { items })
 }
 
 fn parse_rpki_cache_block(
@@ -1991,51 +3652,25 @@ fn parse_rpki_cache_block(
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<RpkiCacheBlock, ParseError> {
-    let mut block = RpkiCacheBlock {
-        addr,
-        ..RpkiCacheBlock::default()
-    };
-    loop {
-        skip_newlines(tokens, pos);
-        match peek_kind(tokens, *pos) {
-            Some(TokenKind::CloseBrace) => break,
-            None => return Err(unexpected_eof(tokens, *pos)),
-            Some(TokenKind::OpenBrace) => {
-                return Err(parse_err(
-                    tokens[*pos].line,
-                    "unexpected '{' inside rpki-cache",
-                ));
-            }
-            _ => {}
-        }
-        let (key, line) = expect_word(tokens, pos)?;
-        match key.as_str() {
-            "preference" => block.preference = Some(parse_scalar(&key, line, tokens, pos)?),
-            "transport" => block.transport = Some(parse_scalar(&key, line, tokens, pos)?),
-            "ssh-username" => block.ssh_username = Some(parse_scalar(&key, line, tokens, pos)?),
-            "ssh-private-key-file" => {
-                block.ssh_private_key_file = Some(parse_scalar(&key, line, tokens, pos)?);
-            }
-            "ssh-known-hosts-file" => {
-                block.ssh_known_hosts_file = Some(parse_scalar(&key, line, tokens, pos)?);
-            }
-            "retry-interval" => block.retry_interval = Some(parse_scalar(&key, line, tokens, pos)?),
-            "refresh-interval" => {
-                block.refresh_interval = Some(parse_scalar(&key, line, tokens, pos)?);
-            }
-            "expire-interval" => {
-                block.expire_interval = Some(parse_scalar(&key, line, tokens, pos)?);
-            }
-            other => {
-                return Err(parse_err(
-                    line,
-                    format!("unknown rpki-cache directive '{}'", other),
-                ));
-            }
-        }
-    }
-    expect_close_brace(tokens, pos)?;
-    Ok(block)
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "rpki-cache", |key, line, tokens, pos| {
+        let Some(rpki_key) = RpkiCacheKey::all()
+            .iter()
+            .find(|rpki_key| rpki_key.as_str() == key)
+        else {
+            return Err(parse_err(
+                line,
+                format!("unknown rpki-cache directive '{}'", key),
+            ));
+        };
+        check_once(&mut seen, key, line)?;
+        let value = expect_word(tokens, pos)
+            .map_err(|_| parse_err(line, format!("{} requires a value", key)))?
+            .0;
+        finish_statement(tokens, pos)?;
+        RpkiCacheStmt::parse(*rpki_key, &value).map_err(|msg| parse_err(line, msg))
+    })?;
+    Ok(RpkiCacheBlock { addr, items })
 }
 
 /// Token shape vocabulary. Each variant is a predicate over a single token,
@@ -2095,7 +3730,6 @@ pub enum TopKey {
     Asn,
     RouterId,
     ListenAddr,
-    GrpcListenAddr,
     LogLevel,
     HoldTime,
     ConnectRetry,
@@ -2106,12 +3740,28 @@ pub enum TopKey {
 }
 
 impl TopKey {
+    /// Whether `setting` sets this key.
+    pub fn matches(self, setting: &Setting) -> bool {
+        matches!(
+            (self, setting),
+            (TopKey::Asn, Setting::Asn(_))
+                | (TopKey::RouterId, Setting::RouterId(_))
+                | (TopKey::ListenAddr, Setting::ListenAddr(_))
+                | (TopKey::LogLevel, Setting::LogLevel(_))
+                | (TopKey::HoldTime, Setting::HoldTime(_))
+                | (TopKey::ConnectRetry, Setting::ConnectRetry(_))
+                | (TopKey::ClusterId, Setting::ClusterId(_))
+                | (TopKey::SysName, Setting::SysName(_))
+                | (TopKey::SysDescr, Setting::SysDescr(_))
+                | (TopKey::EnhancedRrStaleTtl, Setting::EnhancedRrStaleTtl(_))
+        )
+    }
+
     pub fn all() -> &'static [TopKey] {
         &[
             TopKey::Asn,
             TopKey::RouterId,
             TopKey::ListenAddr,
-            TopKey::GrpcListenAddr,
             TopKey::LogLevel,
             TopKey::HoldTime,
             TopKey::ConnectRetry,
@@ -2127,7 +3777,6 @@ impl TopKey {
             TopKey::Asn => "asn",
             TopKey::RouterId => "router-id",
             TopKey::ListenAddr => "listen-addr",
-            TopKey::GrpcListenAddr => "grpc-listen-addr",
             TopKey::LogLevel => "log-level",
             TopKey::HoldTime => "hold-time",
             TopKey::ConnectRetry => "connect-retry",
@@ -2143,7 +3792,6 @@ impl TopKey {
             TopKey::Asn => ValueKind::Asn,
             TopKey::RouterId => ValueKind::Ipv4,
             TopKey::ListenAddr => ValueKind::AddrPort,
-            TopKey::GrpcListenAddr => ValueKind::AddrPort,
             TopKey::LogLevel => ValueKind::LogLevel,
             TopKey::HoldTime => ValueKind::U64,
             TopKey::ConnectRetry => ValueKind::U64,
@@ -2159,7 +3807,6 @@ impl TopKey {
             TopKey::Asn => "Local autonomous system number",
             TopKey::RouterId => "BGP router ID (IPv4)",
             TopKey::ListenAddr => "BGP listen address (host:port)",
-            TopKey::GrpcListenAddr => "gRPC management listen address (host:port)",
             TopKey::LogLevel => "Daemon log level (e.g. debug, info)",
             TopKey::HoldTime => "Hold time in seconds",
             TopKey::ConnectRetry => "Connect retry interval in seconds",
@@ -2195,9 +3842,48 @@ pub enum PeerKey {
     SendRpkiCommunity,
     ExtendedNextHop,
     AdminDown,
+    AddPathReceive,
 }
 
 impl PeerKey {
+    /// Whether `setting` sets this key.
+    pub fn matches(self, setting: &Setting) -> bool {
+        matches!(
+            (self, setting),
+            (PeerKey::Address, Setting::Address(_))
+                | (PeerKey::RemoteAs, Setting::RemoteAs(_))
+                | (PeerKey::Port, Setting::Port(_))
+                | (PeerKey::Md5KeyFile, Setting::Md5KeyFile(_))
+                | (PeerKey::TtlMin, Setting::TtlMin(_))
+                | (PeerKey::LocalAddr, Setting::LocalAddr(_))
+                | (PeerKey::NextHopSelf, Setting::NextHopSelf(_))
+                | (PeerKey::Passive, Setting::Passive(_))
+                | (PeerKey::RrClient, Setting::RrClient(_))
+                | (PeerKey::RsClient, Setting::RsClient(_))
+                | (PeerKey::GracefulShutdown, Setting::GracefulShutdown(_))
+                | (PeerKey::DelayOpenTimeSecs, Setting::DelayOpenTimeSecs(_))
+                | (PeerKey::IdleHoldTimeSecs, Setting::IdleHoldTimeSecs(_))
+                | (
+                    PeerKey::DampPeerOscillations,
+                    Setting::DampPeerOscillations(_)
+                )
+                | (PeerKey::AllowAutomaticStop, Setting::AllowAutomaticStop(_))
+                | (
+                    PeerKey::SendNotificationWithoutOpen,
+                    Setting::SendNotificationWithoutOpen(_)
+                )
+                | (
+                    PeerKey::MinRouteAdvertisementIntervalSecs,
+                    Setting::MinRouteAdvertisementIntervalSecs(_)
+                )
+                | (PeerKey::EnforceFirstAs, Setting::EnforceFirstAs(_))
+                | (PeerKey::SendRpkiCommunity, Setting::SendRpkiCommunity(_))
+                | (PeerKey::ExtendedNextHop, Setting::ExtendedNextHop(_))
+                | (PeerKey::AdminDown, Setting::AdminDown(_))
+                | (PeerKey::AddPathReceive, Setting::AddPathReceive(_))
+        )
+    }
+
     pub fn all() -> &'static [PeerKey] {
         &[
             PeerKey::Address,
@@ -2221,6 +3907,7 @@ impl PeerKey {
             PeerKey::SendRpkiCommunity,
             PeerKey::ExtendedNextHop,
             PeerKey::AdminDown,
+            PeerKey::AddPathReceive,
         ]
     }
 
@@ -2247,6 +3934,7 @@ impl PeerKey {
             PeerKey::SendRpkiCommunity => "send-rpki-community",
             PeerKey::ExtendedNextHop => "extended-next-hop",
             PeerKey::AdminDown => "admin-down",
+            PeerKey::AddPathReceive => "add-path-receive",
         }
     }
 
@@ -2273,6 +3961,7 @@ impl PeerKey {
             PeerKey::SendRpkiCommunity => ValueKind::Bool,
             PeerKey::ExtendedNextHop => ValueKind::Bool,
             PeerKey::AdminDown => ValueKind::Bool,
+            PeerKey::AddPathReceive => ValueKind::Bool,
         }
     }
 
@@ -2299,6 +3988,7 @@ impl PeerKey {
             PeerKey::SendRpkiCommunity => "Append RPKI validation community to outbound",
             PeerKey::ExtendedNextHop => "IPv4 routes with IPv6 next hops (RFC 8950)",
             PeerKey::AdminDown => "Administratively disable the peer",
+            PeerKey::AddPathReceive => "Accept multiple paths per prefix (RFC 7911)",
         }
     }
 }
@@ -2311,6 +4001,20 @@ pub enum FamilyDirectiveKey {
 }
 
 impl FamilyDirectiveKey {
+    /// Whether `directive` sets this key.
+    pub fn matches(self, directive: &FamilyDirective) -> bool {
+        matches!(
+            (self, directive),
+            (
+                FamilyDirectiveKey::ExportPolicy,
+                FamilyDirective::ExportPolicy(_)
+            ) | (
+                FamilyDirectiveKey::ImportPolicy,
+                FamilyDirective::ImportPolicy(_)
+            )
+        )
+    }
+
     pub fn all() -> &'static [FamilyDirectiveKey] {
         &[
             FamilyDirectiveKey::ExportPolicy,
@@ -2467,36 +4171,143 @@ impl RpkiCacheKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BgpLsKey {
     InstanceId,
+    MaxLsEntries,
 }
 
 impl BgpLsKey {
     pub fn all() -> &'static [BgpLsKey] {
-        &[BgpLsKey::InstanceId]
+        &[BgpLsKey::InstanceId, BgpLsKey::MaxLsEntries]
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
             BgpLsKey::InstanceId => "instance-id",
+            BgpLsKey::MaxLsEntries => "max-ls-entries",
         }
     }
 
     pub fn value_kind(&self) -> ValueKind {
         match self {
             BgpLsKey::InstanceId => ValueKind::U64,
+            BgpLsKey::MaxLsEntries => ValueKind::U64,
         }
     }
 
     pub fn help(&self) -> &'static str {
         match self {
             BgpLsKey::InstanceId => "BGP-LS instance ID (RFC 9552)",
+            BgpLsKey::MaxLsEntries => "Most BGP-LS routes in the RIB, 0 for no limit",
         }
     }
 }
 
+/// A config with an `originate-ls` block of each type and every keyword.
+#[cfg(test)]
+pub(crate) const ORIGINATE_LS_EXAMPLE: &str = "\
+service bgp {
+  asn 1
+  router-id 1.1.1.1
+
+  originate-ls node {
+    protocol isis-l2
+    nexthop 10.0.0.1
+    local-node {
+      as 65001
+      bgp-ls-id 7
+      ospf-area-id 0
+      igp-router-id 0x0a000001
+      tlv 600 0x01
+    }
+    attribute {
+      node-flags 128
+      node-opaque 0x0102
+      node-name \"core 1\"
+      isis-area-id 0x490001
+      local-ipv4-router-id 1.1.1.1
+      local-ipv6-router-id 2001:db8::1
+      tlv 1099 0x
+    }
+  }
+
+  originate-ls link {
+    protocol ospfv2
+    nexthop 2001:db8::1
+    link-local fe80::1
+    local-node {
+      igp-router-id 0x0a000001
+    }
+    remote-node {
+      igp-router-id 0x0a000002
+    }
+    link {
+      local-id 1
+      remote-id 2
+      ipv4-interface 10.0.0.1
+      ipv4-neighbor 10.0.0.2
+      ipv6-interface 2001:db8::1
+      ipv6-neighbor 2001:db8::2
+      multi-topology-id 0,2
+      tlv 300 0xff
+    }
+    attribute {
+      remote-ipv4-router-id 2.2.2.2
+      remote-ipv6-router-id 2001:db8::2
+      admin-group 3
+      max-bandwidth 125000000
+      max-reservable-bandwidth 0x7fc00001
+      unreserved-bandwidth 1,2,3,4,5,6,7,0.5
+      te-default-metric 20
+      link-protection 4
+      mpls-protocol-mask 192
+      igp-metric 10
+      srlg 1,2
+      link-opaque 0xab
+      link-name eth0
+    }
+  }
+
+  originate-ls prefix-v4 {
+    protocol 200
+    local-node {
+      as 65001
+    }
+    prefix {
+      multi-topology-id 2
+      ospf-route-type 1
+      ip-reachability 10.1.0.0/16
+      tlv 400 0x00
+    }
+    attribute {
+      igp-flags 1
+      route-tag 10,20
+      extended-route-tag 30
+      prefix-metric 5
+      ospf-forwarding-address 10.0.0.9
+      prefix-opaque 0x
+    }
+  }
+
+  originate-ls prefix-v6 {
+    protocol direct
+    prefix {
+      ip-reachability 2001:db8:1::/48
+    }
+    attribute {
+    }
+  }
+
+  originate-ls prefix-v4 {
+    protocol static
+    prefix {
+      ip-reachability 0x2101
+    }
+  }
+}";
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conf::language::{parse, Service};
+    use crate::conf::language::parse;
 
     #[test]
     fn test_parse_bgp_basic() {
@@ -2505,27 +4316,31 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level debug
   hold-time 90
   connect-retry 10
 }";
         let root = parse(input).unwrap();
-        assert_eq!(root.services.len(), 1);
 
-        let Service::Bgp(body) = &root.services[0];
-        assert!(body.settings.contains(&Setting::Asn(65001)));
+        let body = root.bgp().unwrap();
         assert!(body
-            .settings
-            .contains(&Setting::RouterId("1.1.1.1".parse().unwrap())));
+            .settings()
+            .any(|setting| setting == &Setting::Asn(65001)));
         assert!(body
-            .settings
-            .contains(&Setting::ListenAddr("127.0.0.1:179".to_string())));
+            .settings()
+            .any(|setting| setting == &Setting::RouterId("1.1.1.1".parse().unwrap())));
         assert!(body
-            .settings
-            .contains(&Setting::LogLevel("debug".to_string())));
-        assert!(body.settings.contains(&Setting::HoldTime(90)));
-        assert!(body.settings.contains(&Setting::ConnectRetry(10)));
+            .settings()
+            .any(|setting| setting == &Setting::ListenAddr("127.0.0.1:179".to_string())));
+        assert!(body
+            .settings()
+            .any(|setting| setting == &Setting::LogLevel("debug".to_string())));
+        assert!(body
+            .settings()
+            .any(|setting| setting == &Setting::HoldTime(90)));
+        assert!(body
+            .settings()
+            .any(|setting| setting == &Setting::ConnectRetry(10)));
     }
 
     #[test]
@@ -2552,25 +4367,35 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
-        assert_eq!(body.peers.len(), 2);
+        let body = root.bgp().unwrap();
+        assert_eq!(body.peers().count(), 2);
 
-        let peer1 = &body.peers[0];
+        let peer1 = body.peers().next().unwrap();
         assert_eq!(peer1.name, "peer1");
         assert!(peer1
-            .settings
-            .contains(&Setting::Address("fe80::ade0%peer1-us3".into())));
-        assert!(peer1.settings.contains(&Setting::RemoteAs(4242423914)));
-        assert!(peer1.settings.contains(&Setting::NextHopSelf(true)));
-        assert!(peer1.settings.contains(&Setting::Port(1179)));
+            .settings()
+            .any(|setting| setting == &Setting::Address("fe80::ade0%peer1-us3".into())));
+        assert!(peer1
+            .settings()
+            .any(|setting| setting == &Setting::RemoteAs(4242423914)));
+        assert!(peer1
+            .settings()
+            .any(|setting| setting == &Setting::NextHopSelf(true)));
+        assert!(peer1
+            .settings()
+            .any(|setting| setting == &Setting::Port(1179)));
 
-        let upstream = &body.peers[1];
+        let upstream = body.peers().nth(1).unwrap();
         assert_eq!(upstream.name, "upstream");
         assert!(upstream
-            .settings
-            .contains(&Setting::Address("10.0.0.1".into())));
-        assert!(upstream.settings.contains(&Setting::Passive(true)));
-        assert!(upstream.settings.contains(&Setting::RrClient(true)));
+            .settings()
+            .any(|setting| setting == &Setting::Address("10.0.0.1".into())));
+        assert!(upstream
+            .settings()
+            .any(|setting| setting == &Setting::Passive(true)));
+        assert!(upstream
+            .settings()
+            .any(|setting| setting == &Setting::RrClient(true)));
     }
 
     #[test]
@@ -2590,16 +4415,16 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
-        let peer = &body.peers[0];
-        assert_eq!(peer.families.len(), 2);
+        let body = root.bgp().unwrap();
+        let peer = body.peers().next().unwrap();
+        assert_eq!(peer.families().count(), 2);
 
         assert!(matches!(
-            &peer.families[0].directives[0],
+            peer.families().next().unwrap().directives().next().unwrap(),
             FamilyDirective::ExportPolicy(name) if name == "mine-only"
         ));
         assert!(matches!(
-            &peer.families[1].directives[0],
+            peer.families().nth(1).unwrap().directives().next().unwrap(),
             FamilyDirective::ImportPolicy(name) if name == "allow-all"
         ));
     }
@@ -2622,31 +4447,27 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
+        let body = root.bgp().unwrap();
 
-        let policy = &body.policies[0];
+        let policy = body.policies().next().unwrap();
         assert_eq!(policy.name, "mine-only");
         assert!(matches!(
-            &policy.rules[0],
+            policy.rules().next().unwrap(),
             PolicyRule::Match { set_name, action } if set_name == "my-prefixes" && action == "accept"
         ));
         assert!(matches!(
-            &policy.rules[1],
+            policy.rules().nth(1).unwrap(),
             PolicyRule::Default { action } if action == "reject"
         ));
 
-        let prefix_list = &body.prefix_lists[0];
+        let prefix_list = body.prefix_lists().next().unwrap();
         assert_eq!(prefix_list.name, "my-prefixes");
-        let prefix_strings: Vec<&str> = prefix_list
-            .prefixes
-            .iter()
-            .map(|e| e.prefix.as_str())
-            .collect();
+        let prefix_strings: Vec<&str> = prefix_list.prefixes().map(|e| e.prefix.as_str()).collect();
         assert_eq!(
             prefix_strings,
             vec!["172.23.211.0/27", "fd0d:fbde:bca5::/48"]
         );
-        assert!(prefix_list.prefixes.iter().all(|e| e.range.is_none()));
+        assert!(prefix_list.prefixes().all(|e| e.range.is_none()));
     }
 
     #[test]
@@ -2659,15 +4480,19 @@ service bgp {
   originate fd0d:fbde:bca5::/48 nexthop fe80::ade1
 }";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
-        assert!(body.settings.contains(&Setting::Originate(OriginateRoute {
-            prefix: "172.23.211.0/27".to_string(),
-            nexthop: "192.168.217.19".to_string(),
-        })));
-        assert!(body.settings.contains(&Setting::Originate(OriginateRoute {
-            prefix: "fd0d:fbde:bca5::/48".to_string(),
-            nexthop: "fe80::ade1".to_string(),
-        })));
+        let body = root.bgp().unwrap();
+        assert!(body.settings().any(|setting| setting
+            == &Setting::Originate(Box::new(OriginateRoute {
+                prefix: "172.23.211.0/27".to_string(),
+                nexthop: "192.168.217.19".to_string(),
+                ..Default::default()
+            }))));
+        assert!(body.settings().any(|setting| setting
+            == &Setting::Originate(Box::new(OriginateRoute {
+                prefix: "fd0d:fbde:bca5::/48".to_string(),
+                nexthop: "fe80::ade1".to_string(),
+                ..Default::default()
+            }))));
     }
 
     #[test]
@@ -2679,6 +4504,123 @@ service bgp {
             "expected nexthop in error: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn test_as_path_round_trip() {
+        let seg = |segment_type, asns: &[u32]| AsSegment {
+            segment_type,
+            asns: asns.to_vec(),
+        };
+        let cases = vec![
+            ("", vec![]),
+            ("65010", vec![seg(AsSegmentType::Sequence, &[65010])]),
+            (
+                "65010 65020 {65030 65040}",
+                vec![
+                    seg(AsSegmentType::Sequence, &[65010, 65020]),
+                    seg(AsSegmentType::Set, &[65030, 65040]),
+                ],
+            ),
+            (
+                "(65001 65002) [65003] 65010 {4200000000}",
+                vec![
+                    seg(AsSegmentType::ConfedSequence, &[65001, 65002]),
+                    seg(AsSegmentType::ConfedSet, &[65003]),
+                    seg(AsSegmentType::Sequence, &[65010]),
+                    seg(AsSegmentType::Set, &[4200000000]),
+                ],
+            ),
+        ];
+        for (text, segments) in cases {
+            assert_eq!(parse_as_path(text).unwrap(), segments, "{}", text);
+            assert_eq!(format_as_path(&segments), text);
+        }
+    }
+
+    #[test]
+    fn test_parse_originate_bad_attribute() {
+        let cases = [
+            ("origin bgp", "origin must be"),
+            ("med x", "invalid med"),
+            ("local-pref", "requires a value"),
+            ("med 1 med 2", "duplicate 'med'"),
+            ("color 5", "unknown originate attribute 'color'"),
+            ("link-local 1.1.1.1", "invalid link-local"),
+            ("as-path \"{65001\"", "unclosed segment"),
+            ("as-path \"{}\"", "empty segment"),
+            ("as-path \"{65001 (65002)}\"", "nested segment"),
+            ("as-path \"65001}\"", "unmatched closing bracket"),
+            ("as-path \"65001 x\"", "unexpected character"),
+            ("as-path 4294967296", "ASN out of range"),
+            ("aggregator 65001", "invalid aggregator"),
+            ("community 65536:1", "invalid community"),
+            ("community 1:2,x", "invalid community"),
+            ("large-community 1:2", "invalid large-community"),
+            ("originator-id ::1", "invalid originator-id"),
+            ("cluster-list 1.1.1", "invalid cluster-list"),
+        ];
+        for (attrs, want) in cases {
+            let input = format!(
+                "service bgp {{ asn 1\n router-id 1.1.1.1\n originate 10.0.0.0/24 nexthop 1.2.3.4 {}\n}}",
+                attrs
+            );
+            let err = parse(&input).unwrap_err();
+            assert!(err.message.contains(want), "{}: {}", attrs, err.message);
+        }
+    }
+
+    #[test]
+    fn test_originate_ls_round_trip() {
+        let input = ORIGINATE_LS_EXAMPLE;
+        let root = parse(input).unwrap();
+        let body = root.bgp().unwrap();
+        assert_eq!(body.originate_ls().count(), 5);
+        let link = body.originate_ls().nth(1).unwrap().route();
+        assert_eq!(link.link.ids, Some((1, 2)));
+        assert_eq!(link.link_local, Some("fe80::1".parse().unwrap()));
+        assert_eq!(
+            body.originate_ls()
+                .nth(2)
+                .unwrap()
+                .route()
+                .prefix
+                .ip_reachability,
+            Some(vec![16, 10, 1])
+        );
+        assert_eq!(
+            body.originate_ls().nth(3).unwrap().route().attribute,
+            Some(vec![])
+        );
+        assert_eq!(body.to_string(), input);
+    }
+
+    #[test]
+    fn test_parse_originate_ls_bad() {
+        let cases = [
+            ("originate-ls router {\n protocol static\n}", "originate-ls type must be"),
+            ("originate-ls node {\n}", "requires a protocol"),
+            ("originate-ls node {\n protocol rip\n}", "invalid protocol 'rip'"),
+            ("originate-ls node {\n protocol static\n protocol static\n}", "duplicate 'protocol'"),
+            ("originate-ls node {\n protocol static\n color 1\n}", "unknown originate-ls directive"),
+            ("originate-ls node {\n protocol static\n link {\n }\n}", "'link' is not allowed in originate-ls node"),
+            ("originate-ls link {\n protocol static\n prefix {\n }\n}", "'prefix' is not allowed"),
+            ("originate-ls node {\n protocol static\n local-node {\n as x\n }\n}", "invalid as 'x'"),
+            ("originate-ls node {\n protocol static\n local-node {\n igp-router-id 0a00\n }\n}", "invalid igp-router-id"),
+            ("originate-ls node {\n protocol static\n local-node {\n igp-router-id 0x0a0\n }\n}", "invalid igp-router-id"),
+            ("originate-ls node {\n protocol static\n local-node {\n tlv x 0x00\n }\n}", "invalid tlv type"),
+            ("originate-ls link {\n protocol static\n link {\n local-id 1\n }\n}", "must be set together"),
+            ("originate-ls prefix-v4 {\n protocol static\n prefix {\n ip-reachability 10.0.0.0/33\n }\n}", "invalid ip-reachability"),
+            ("originate-ls node {\n protocol static\n attribute {\n igp-metric 16777216\n }\n}", "invalid igp-metric"),
+            ("originate-ls node {\n protocol static\n attribute {\n unreserved-bandwidth 1,2\n }\n}", "invalid unreserved-bandwidth"),
+            ("originate-ls node {\n protocol static\n attribute {\n srlg 1,x\n }\n}", "invalid srlg"),
+            ("originate-ls node {\n protocol static\n attribute {\n color 1\n }\n}", "unknown attribute directive"),
+        ];
+        for (block, want) in cases {
+            let input = format!("service bgp {{\n asn 1\n router-id 1.1.1.1\n {}\n}}", block);
+            let err = parse(&input).unwrap_err();
+            assert!(err.message.contains(want), "{}: {}", block, err.message);
+        }
     }
 
     #[test]
@@ -2700,7 +4642,6 @@ service bgp {
   asn 4242423930
   router-id 172.23.211.1
   listen-addr [::]:179
-  grpc-listen-addr [::]:50051
   log-level debug
   hold-time 90
 
@@ -2733,19 +4674,27 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        assert_eq!(root.services.len(), 1);
 
-        let Service::Bgp(body) = &root.services[0];
+        let body = root.bgp().unwrap();
 
-        assert!(body.settings.contains(&Setting::Asn(4242423930)));
-        assert_eq!(body.peers.len(), 1);
-        assert!(body.settings.contains(&Setting::Originate(OriginateRoute {
-            prefix: "172.23.211.0/27".to_string(),
-            nexthop: "192.168.217.19".to_string(),
-        })));
-        assert_eq!(body.policies.len(), 1);
-        assert_eq!(body.prefix_lists.len(), 1);
-        assert!(body.peers[0].settings.contains(&Setting::NextHopSelf(true)));
+        assert!(body
+            .settings()
+            .any(|setting| setting == &Setting::Asn(4242423930)));
+        assert_eq!(body.peers().count(), 1);
+        assert!(body.settings().any(|setting| setting
+            == &Setting::Originate(Box::new(OriginateRoute {
+                prefix: "172.23.211.0/27".to_string(),
+                nexthop: "192.168.217.19".to_string(),
+                ..Default::default()
+            }))));
+        assert_eq!(body.policies().count(), 1);
+        assert_eq!(body.prefix_lists().count(), 1);
+        assert!(body
+            .peers()
+            .next()
+            .unwrap()
+            .settings()
+            .any(|setting| setting == &Setting::NextHopSelf(true)));
     }
 
     #[test]
@@ -2856,7 +4805,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level debug
   hold-time 90
   connect-retry 10
@@ -3081,14 +5029,7 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        let out = root.to_string();
-        // Check key structural elements without pinning exact whitespace counts.
-        assert!(out.contains("service bgp {"));
-        assert!(out.contains("  asn 65001"));
-        assert!(out.contains("  router-id 1.1.1.1"));
-        assert!(out.contains("  peer 10.0.0.1 {"));
-        assert!(out.contains("    remote-as 65002"));
-        assert!(out.ends_with("}\n"));
+        assert_eq!(root.to_string(), input);
     }
 
     #[test]
@@ -3141,6 +5082,58 @@ service bgp {
     }
 
     #[test]
+    fn test_parse_restart_block_errors() {
+        let cases = [
+            (
+                "service bgp { peer x { graceful-restart { }\n graceful-restart { } } }",
+                "duplicate 'graceful-restart' block",
+            ),
+            (
+                "service bgp { peer x { graceful-restart { weird 1 } } }",
+                "unknown graceful-restart directive 'weird'",
+            ),
+            (
+                "service bgp { peer x { graceful-restart { restart-time 70000 } } }",
+                "invalid restart-time '70000'",
+            ),
+            (
+                "service bgp { peer x { max-prefix 1\n max-prefix 2 } }",
+                "duplicate 'max-prefix'",
+            ),
+            (
+                "service bgp { peer x { add-path-send some } }",
+                "add-path-send must be 'all' or 'disabled'",
+            ),
+            (
+                "service bgp { llgr { }\n llgr { } }",
+                "duplicate 'llgr' block",
+            ),
+            (
+                "service bgp { llgr { stale-time x } }",
+                "invalid stale-time 'x'",
+            ),
+            (
+                "service bgp { llgr { family ipv4 } }",
+                "family requires safi",
+            ),
+            (
+                "service bgp { bgp-ls { max-ls-entries -1 } }",
+                "invalid max-ls-entries '-1'",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = parse(input).unwrap_err();
+            assert!(
+                err.message.contains(expected),
+                "for {:?}: expected {:?} in {:?}",
+                input,
+                expected,
+                err.message
+            );
+        }
+    }
+
+    #[test]
     fn test_parse_bmp_server() {
         let input = "\
 service bgp {
@@ -3155,12 +5148,18 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
-        assert_eq!(body.bmp_servers.len(), 2);
-        assert_eq!(body.bmp_servers[0].addr, "127.0.0.1:1790");
-        assert_eq!(body.bmp_servers[0].statistics_timeout, Some(60));
-        assert_eq!(body.bmp_servers[1].addr, "[::1]:1790");
-        assert_eq!(body.bmp_servers[1].statistics_timeout, None);
+        let body = root.bgp().unwrap();
+        assert_eq!(body.bmp_servers().count(), 2);
+        assert_eq!(body.bmp_servers().next().unwrap().addr, "127.0.0.1:1790");
+        assert_eq!(
+            body.bmp_servers().next().unwrap().statistics_timeout(),
+            Some(60)
+        );
+        assert_eq!(body.bmp_servers().nth(1).unwrap().addr, "[::1]:1790");
+        assert_eq!(
+            body.bmp_servers().nth(1).unwrap().statistics_timeout(),
+            None
+        );
     }
 
     #[test]
@@ -3187,93 +5186,72 @@ service bgp {
   }
 }";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
-        assert_eq!(body.rpki_caches.len(), 2);
+        let body = root.bgp().unwrap();
+        assert_eq!(body.rpki_caches().count(), 2);
 
-        let first = &body.rpki_caches[0];
+        let first = body.rpki_caches().next().unwrap();
         assert_eq!(first.addr, "127.0.0.1:323");
-        assert_eq!(first.preference, Some(1));
-        assert_eq!(first.transport, Some(TransportType::Tcp));
-        assert_eq!(first.refresh_interval, Some(3600));
+        assert_eq!(first.preference(), Some(1));
+        assert_eq!(first.transport(), Some(TransportType::Tcp));
+        assert_eq!(first.refresh_interval(), Some(3600));
 
-        let second = &body.rpki_caches[1];
-        assert_eq!(second.preference, Some(2));
-        assert_eq!(second.transport, Some(TransportType::Ssh));
-        assert_eq!(second.ssh_username.as_deref(), Some("rtr-user"));
-        assert_eq!(
-            second.ssh_private_key_file.as_deref(),
-            Some("/etc/bgp/rtr.key")
-        );
-        assert_eq!(second.retry_interval, Some(60));
-        assert_eq!(second.expire_interval, Some(7200));
+        let second = body.rpki_caches().nth(1).unwrap();
+        assert_eq!(second.preference(), Some(2));
+        assert_eq!(second.transport(), Some(TransportType::Ssh));
+        assert_eq!(second.ssh_username(), Some("rtr-user"));
+        assert_eq!(second.ssh_private_key_file(), Some("/etc/bgp/rtr.key"));
+        assert_eq!(second.retry_interval(), Some(60));
+        assert_eq!(second.expire_interval(), Some(7200));
     }
 
     #[test]
     fn test_parse_telemetry() {
+        // (block, json, cloudwatch-emf namespace, prometheus listen)
         let cases = [
-            (
-                "telemetry {\n  json {}\n}",
-                TelemetryBlock {
-                    json: true,
-                    cloudwatch_emf: None,
-                    prometheus: None,
-                },
-            ),
+            ("telemetry {\n  json {}\n}", true, None, None),
             (
                 "telemetry {\n  cloudwatch-emf {\n    namespace Rogg/Bgpgg\n  }\n}",
-                TelemetryBlock {
-                    json: false,
-                    cloudwatch_emf: Some(CloudwatchEmfBlock {
-                        namespace: "Rogg/Bgpgg".to_string(),
-                    }),
-                    prometheus: None,
-                },
+                false,
+                Some("Rogg/Bgpgg"),
+                None,
             ),
-            (
-                "telemetry {\n}",
-                TelemetryBlock {
-                    json: false,
-                    cloudwatch_emf: None,
-                    prometheus: None,
-                },
-            ),
-            (
-                "telemetry {\n  prometheus {}\n}",
-                TelemetryBlock {
-                    json: false,
-                    cloudwatch_emf: None,
-                    prometheus: Some(PrometheusBlock { listen: None }),
-                },
-            ),
+            ("telemetry {\n}", false, None, None),
+            ("telemetry {\n  prometheus {}\n}", false, None, Some(None)),
             (
                 "telemetry {\n  json {}\n  prometheus {\n    listen 0.0.0.0:9273\n  }\n}",
-                TelemetryBlock {
-                    json: true,
-                    cloudwatch_emf: None,
-                    prometheus: Some(PrometheusBlock {
-                        listen: Some("0.0.0.0:9273".to_string()),
-                    }),
-                },
+                true,
+                None,
+                Some(Some("0.0.0.0:9273")),
             ),
             (
                 "telemetry {\n  cloudwatch-emf {\n    namespace X\n  }\n  prometheus {}\n}",
-                TelemetryBlock {
-                    json: false,
-                    cloudwatch_emf: Some(CloudwatchEmfBlock {
-                        namespace: "X".to_string(),
-                    }),
-                    prometheus: Some(PrometheusBlock { listen: None }),
-                },
+                false,
+                Some("X"),
+                Some(None),
             ),
         ];
-        for (block_text, expected) in cases {
+        for (block_text, json, namespace, prometheus) in cases {
             let input = format!(
                 "service bgp {{\n  asn 65001\n  router-id 1.1.1.1\n\n  {}\n}}",
                 block_text
             );
             let root = parse(&input).unwrap();
-            let Service::Bgp(body) = &root.services[0];
-            assert_eq!(body.telemetry.as_ref(), Some(&expected), "input: {}", input);
+            let telemetry = root.bgp().unwrap().telemetry().unwrap();
+            assert_eq!(telemetry.json(), json, "input: {}", input);
+            assert_eq!(
+                telemetry
+                    .cloudwatch_emf()
+                    .and_then(CloudwatchEmfBlock::namespace),
+                namespace,
+                "input: {}",
+                input
+            );
+            assert_eq!(
+                telemetry.prometheus().map(PrometheusBlock::listen),
+                prometheus,
+                "input: {}",
+                input
+            );
         }
     }
 
@@ -3475,10 +5453,9 @@ service bgp {
             );
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("TopKey::{:?} grammar parse failed: {:?}", key, err));
-            let Service::Bgp(body) = &root.services[0];
+            let body = root.bgp().unwrap();
             assert!(
-                body.settings
-                    .iter()
+                body.settings()
                     .any(|s| s.to_string().starts_with(key.as_str())),
                 "TopKey::{:?} ({}) not present after round-trip",
                 key,
@@ -3498,11 +5475,10 @@ service bgp {
             );
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("PeerKey::{:?} grammar parse failed: {:?}", key, err));
-            let Service::Bgp(body) = &root.services[0];
-            let peer = &body.peers[0];
+            let body = root.bgp().unwrap();
+            let peer = body.peers().next().unwrap();
             assert!(
-                peer.settings
-                    .iter()
+                peer.settings()
                     .any(|s| s.to_string().starts_with(key.as_str())),
                 "PeerKey::{:?} ({}) not present after round-trip",
                 key,
@@ -3521,8 +5497,18 @@ service bgp {
             let root = parse(&input).unwrap_or_else(|err| {
                 panic!("FamilyDirectiveKey::{:?} parse failed: {:?}", key, err)
             });
-            let Service::Bgp(body) = &root.services[0];
-            assert_eq!(body.peers[0].families[0].directives.len(), 1);
+            let body = root.bgp().unwrap();
+            assert_eq!(
+                body.peers()
+                    .next()
+                    .unwrap()
+                    .families()
+                    .next()
+                    .unwrap()
+                    .directives()
+                    .count(),
+                1
+            );
         }
     }
 
@@ -3530,14 +5516,14 @@ service bgp {
     fn test_policy_rule_key_round_trip() {
         let input = "service bgp {\n  asn 1\n  router-id 0.0.0.0\n  policy mine-only {\n    match my-prefixes accept\n    default reject\n  }\n}";
         let root = parse(input).unwrap();
-        let Service::Bgp(body) = &root.services[0];
-        assert_eq!(body.policies[0].rules.len(), 2);
+        let body = root.bgp().unwrap();
+        assert_eq!(body.policies().next().unwrap().rules().count(), 2);
         assert!(matches!(
-            &body.policies[0].rules[0],
+            body.policies().next().unwrap().rules().next().unwrap(),
             PolicyRule::Match { .. }
         ));
         assert!(matches!(
-            &body.policies[0].rules[1],
+            body.policies().next().unwrap().rules().nth(1).unwrap(),
             PolicyRule::Default { .. }
         ));
     }
@@ -3553,8 +5539,8 @@ service bgp {
             );
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("BmpServerKey::{:?} parse failed: {:?}", key, err));
-            let Service::Bgp(body) = &root.services[0];
-            assert_eq!(body.bmp_servers[0].addr, "127.0.0.1:1790");
+            let body = root.bgp().unwrap();
+            assert_eq!(body.bmp_servers().next().unwrap().addr, "127.0.0.1:1790");
         }
     }
 
@@ -3569,8 +5555,8 @@ service bgp {
             );
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("RpkiCacheKey::{:?} parse failed: {:?}", key, err));
-            let Service::Bgp(body) = &root.services[0];
-            assert_eq!(body.rpki_caches[0].addr, "127.0.0.1:323");
+            let body = root.bgp().unwrap();
+            assert_eq!(body.rpki_caches().next().unwrap().addr, "127.0.0.1:323");
         }
     }
 
@@ -3585,8 +5571,8 @@ service bgp {
             );
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("BgpLsKey::{:?} parse failed: {:?}", key, err));
-            let Service::Bgp(body) = &root.services[0];
-            assert!(body.bgp_ls.is_some());
+            let body = root.bgp().unwrap();
+            assert!(body.bgp_ls().is_some());
         }
     }
 }

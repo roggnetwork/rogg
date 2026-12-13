@@ -11,16 +11,20 @@ rogg uses a custom configuration language stored in `rogg.conf`. The default pat
 rogg-bgpd --config /path/to/rogg.conf
 ```
 
-The same file is read and rewritten by `ggsh` in [configure mode](cli-reference.md#configure-mode). Each commit rotates the previous version into a numbered snapshot (`rogg.1.conf`, `rogg.2.conf`, ...) up to ten generations.
+The daemon rewrites the file on every config change: a `ggsh` [configure mode](cli-reference.md#configure-mode) commit, and gRPC calls that change config such as `AddPeer`, `DisablePeer` or `AddPolicy`. Each write keeps the file it replaced as `rogg.conf.prev`.
+
+All daemons share one `rogg.conf`, one `service` block each. A daemon rewrites only its own block and leaves the rest of the file as it is. Edit the file by hand only while the daemon is stopped: the next config change overwrites the block.
+
+The daemon keeps your lines in their order, with their `#` comments and blank lines.
 
 ## Files and Paths
 
 | Path | Purpose |
 |---|---|
-| `/etc/rogg/rogg.conf` | Daemon configuration. Override with `rogg-bgpd --config <path>` and `ggsh --config <path>`. |
-| `/etc/rogg/rogg.<N>.conf` | Snapshots rotated on commit, up to `.10`. |
-| `/etc/rogg/rogg.conf.lock` | Sibling lock file. ggsh holds an exclusive flock for the duration of a configure session; concurrent sessions and imperative gRPC writes are refused. |
-| `/run/rogg/rogg-bgpd.json` | Daemon discovery file. Written by `rogg-bgpd` after listeners bind; read by `ggsh` so the client can find the gRPC endpoint without flags. Override with `rogg-bgpd --runtime-dir <dir>` and `ggsh --runtime-dir <dir>`. |
+| `/etc/rogg/rogg.conf` | Daemon configuration. Override with `rogg-bgpd --config <path>`. |
+| `/etc/rogg/rogg.conf.prev` | The file as it was before the last write. |
+| `/etc/rogg/rogg.conf.lock` | Empty. A daemon locks it while it writes `rogg.conf`, so daemons sharing the file don't overwrite each other's changes. A write waits up to 5 seconds for the lock, then fails. |
+| `/run/rogg/rogg-bgpd.sock` | gRPC socket when the daemon runs as root. As another user it's `$XDG_RUNTIME_DIR/rogg/rogg-bgpd.sock`, or `/tmp/rogg-<uid>/rogg-bgpd.sock` without `XDG_RUNTIME_DIR`. Owner and group can use it. Override with `rogg-bgpd --grpc-socket <path>`. |
 | `${XDG_STATE_HOME:-$HOME/.local/state}/rogg/ggsh_history` | Per-user `ggsh` command history. |
 
 ## Syntax
@@ -47,7 +51,6 @@ service bgp {
   asn 65000                          # Required: local ASN
   router-id 1.1.1.1                  # Required: IPv4 router ID
   listen-addr 0.0.0.0:179            # Optional: BGP listen address
-  grpc-listen-addr 127.0.0.1:50051   # Optional: ggsh/gRPC listen address
   log-level info                     # Optional: error|warn|info|debug|trace
   hold-time 180                      # Optional: BGP hold time (seconds)
   connect-retry 30                   # Optional: connect retry interval (seconds)
@@ -60,7 +63,7 @@ service bgp {
 
 `listen-addr` is only where we accept connections. A `listen-addr` of `[::]` accepts both IPv4 and IPv6 peers. To set the source IP of the connections we open, use `local-addr` on the peer.
 
-`asn`, `router-id`, `listen-addr`, and `grpc-listen-addr` cannot be changed at runtime - a commit that touches them is rejected. Restart the daemon to apply.
+`asn`, `router-id` and `listen-addr` can't change while the daemon runs, since they affect every session. To change them, stop the daemon, edit `rogg.conf` and start it again. Everything else can change at runtime.
 
 ## Peer Block
 
@@ -82,6 +85,19 @@ peer upstream1 {
   enforce-first-as true
   send-rpki-community false
   admin-down false
+  add-path-receive false
+  max-prefix 5000
+  add-path-send disabled
+
+  graceful-restart {
+    enabled true
+    restart-time 120
+  }
+
+  llgr {
+    stale-time 3600
+    family ipv4 unicast
+  }
 
   family ipv4 unicast {
     import policy from-customers
@@ -119,6 +135,15 @@ To peer with an IPv6 link-local address, add the interface it is on after a `%`,
 | `min-route-advertisement-interval-secs` | u64 | MRAI. |
 | `allow-automatic-stop` | bool | FSM `AutomaticStop` enabled. |
 | `send-notification-without-open` | bool | Send NOTIFICATION before OPEN. |
+| `add-path-receive` | bool | Accept multiple paths per prefix (RFC 7911). |
+| `max-prefix` | `<N> [action terminate\|discard]` | Prefix limit for families without their own. |
+| `add-path-send` | `all\|disabled` | ADD-PATH send mode for families without their own. |
+
+`graceful-restart { ... }` sets Graceful Restart (RFC 4724): `enabled` (default `true`) and `restart-time` in seconds (default 120, at most 4095).
+
+`llgr { ... }` sets Long-Lived Graceful Restart (RFC 9494): `enabled` (default `true`), `stale-time` in seconds, and one `family <afi> <safi>` line per family. LLGR needs Graceful Restart. An `llgr` block in `service bgp` applies to every peer without its own.
+
+Changing a peer resets its session, except for its name, `admin-down`, `graceful-shutdown` and policy assignment, which apply to the running session.
 
 A peer cannot be both `rr-client` and `rs-client`. `rs-client` is also incompatible with receiving multiple paths (route servers use send-only ADD-PATH per RFC 7947).
 
@@ -149,8 +174,27 @@ service bgp {
   ...
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
+  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path "65010 65020 {65030 65040}" med 50 local-pref 200 community 65000:100
 }
 ```
+
+After `nexthop`, a line can set any of these path attributes:
+
+| Attribute | Value |
+|---|---|
+| `link-local` | IPv6 link-local next hop, sent beside an IPv6 `nexthop` |
+| `origin` | `igp` (default), `egp` or `incomplete` |
+| `as-path` | Quoted. Plain ASNs are a sequence, `{}` a set, `()` a confederation sequence, `[]` a confederation set |
+| `med`, `local-pref` | Number |
+| `atomic-aggregate` | No value |
+| `aggregator` | `<asn>:<ipv4>` |
+| `community` | Comma-separated, `65000:100` or decimal |
+| `ext-community` | Comma-separated, e.g. `rt:65000:1`, or raw hex `0x...` |
+| `large-community` | Comma-separated, `65000:1:2` |
+| `originator-id` | IPv4 address |
+| `cluster-list` | Comma-separated IPv4 addresses |
+
+AddRoute and RemoveRoute change these lines: an added route is saved as an `originate` line (replacing the line for the same prefix), and a removed one loses its line, so routes added through the API survive a restart. BGP-LS routes are saved the same way as `originate-ls` blocks, see [BGP-LS](#bgp-ls).
 
 ## RPKI Cache
 
@@ -195,8 +239,55 @@ RFC 9552 BGP Link-State carries IGP topology information over BGP. Enable AF on 
 ```
 bgp-ls {
   instance-id 1
+  max-ls-entries 100000
 }
 ```
+
+`instance-id` is the Identifier of the BGP-LS routes we originate. `max-ls-entries` caps the BGP-LS routes we keep (default 0, no limit).
+
+### Originate BGP-LS routes
+
+An `originate-ls` block originates one BGP-LS route. The type is `node`, `link`, `prefix-v4` or `prefix-v6`:
+
+```
+originate-ls link {
+  protocol ospfv2
+  nexthop 10.0.0.1
+  local-node {
+    as 65001
+    igp-router-id 0x0a000001
+  }
+  remote-node {
+    as 65001
+    igp-router-id 0x0a000002
+  }
+  link {
+    local-id 1
+    remote-id 2
+    ipv4-interface 10.0.0.1
+    ipv4-neighbor 10.0.0.2
+  }
+  attribute {
+    igp-metric 10
+    max-bandwidth 125000000
+    srlg 1,2
+    tlv 1099 0x0a0b
+  }
+}
+```
+
+| Line or block | Value |
+|---|---|
+| `protocol` | Required. `isis-l1`, `isis-l2`, `ospfv2`, `direct`, `static`, `ospfv3` or a number |
+| `nexthop`, `link-local` | Next hop, `0.0.0.0` when left out. `link-local` as for `originate` |
+| `local-node`, `remote-node` | `as`, `bgp-ls-id`, `ospf-area-id`, `igp-router-id` (hex). `remote-node` is for links only |
+| `link` | Links only. `local-id` and `remote-id` (together), `ipv4-interface`, `ipv4-neighbor`, `ipv6-interface`, `ipv6-neighbor`, `multi-topology-id` |
+| `prefix` | Prefixes only. `multi-topology-id`, `ospf-route-type`, `ip-reachability` (e.g. `10.1.0.0/16`) |
+| `attribute` | The BGP-LS attribute, one TLV per line, in order. Leave the block out to send no attribute |
+
+The `attribute` block takes the node, link and prefix attributes of RFC 9552 Section 5.3: `node-flags`, `node-opaque`, `node-name`, `isis-area-id`, `local-ipv4-router-id`, `local-ipv6-router-id`, `remote-ipv4-router-id`, `remote-ipv6-router-id`, `admin-group`, `max-bandwidth`, `max-reservable-bandwidth`, `unreserved-bandwidth` (8 values), `te-default-metric`, `link-protection`, `mpls-protocol-mask`, `igp-metric`, `srlg`, `link-opaque`, `link-name`, `igp-flags`, `route-tag`, `extended-route-tag`, `prefix-metric`, `ospf-forwarding-address` and `prefix-opaque`. Bandwidths are in bytes per second. Lists are comma-separated, and opaque values and router IDs are hex (`0x...`).
+
+The sub-blocks also take `tlv <type> <hex>` lines, for TLVs without a keyword.
 
 ## Telemetry
 
@@ -223,10 +314,6 @@ formats and the full metric reference.
 
 See [Policy](policy.md) for `policy`, `prefix-list`, `neighbor-set`, `as-path-set`, `community-set`, `ext-community-set`, and `large-community-set` blocks.
 
-## Snapshots
-
-Each commit through `ggsh` rotates the previous `rogg.conf` into `rogg.1.conf`, the prior `.1` into `.2`, and so on up to `.10`. List them with `ggsh show config history`.
-
 ## Complete Example
 
 ```
@@ -234,7 +321,6 @@ service bgp {
   asn 65000
   router-id 1.1.1.1
   listen-addr 0.0.0.0:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level info
 
   peer upstream1 {

@@ -21,6 +21,7 @@ use rogg::bgp::grpc::proto::{
     remove_route_request, AdminState, BgpState, ListRoutesRequest, MaxPrefixAction,
     MaxPrefixSetting, Peer, RemoveRouteRequest, SessionConfig,
 };
+use rogg::bgp::metrics;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use std::net::Ipv4Addr;
 use tokio::io::AsyncReadExt;
@@ -116,6 +117,7 @@ async fn test_max_prefix_limit() {
                             import_policies: vec![],
                             export_policies: vec![],
                             session_config: None,
+                            established_at_ms: None,
                         }],
                     )
                     .await
@@ -439,6 +441,17 @@ async fn test_remove_peer_sends_cease_notification() {
             peer.accept().await;
             peer
         };
+
+        // The TCP handshake alone doesn't mean the peer task holds the
+        // connection: wait for it, or RemovePeer may come first.
+        let direction = if passive { "Accepted" } else { "Dialed" };
+        assert_metric(
+            &server,
+            metrics::TCP_CONNECTION_COUNT,
+            &[("Peer", &peer.addr.to_string()), ("Direction", direction)],
+            &[],
+        )
+        .await;
 
         if !delay_open {
             peer.handshake_open(65002, Ipv4Addr::new(2, 2, 2, 2), 300)
