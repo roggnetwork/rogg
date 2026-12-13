@@ -35,7 +35,8 @@
 //! ```
 
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
 
 use crate::conf::bgp::{parse_peer_address, Afi, Safi, TransportType};
 use crate::conf::language::{
@@ -58,6 +59,7 @@ pub struct BgpServiceBody {
     pub bmp_servers: Vec<BmpServerBlock>,
     pub rpki_caches: Vec<RpkiCacheBlock>,
     pub bgp_ls: Option<BgpLsBlock>,
+    pub originate_ls: Vec<OriginateLsRoute>,
     pub telemetry: Option<TelemetryBlock>,
 }
 
@@ -326,6 +328,378 @@ fn parse_large_community(value: &str) -> Option<(u32, u32, u32)> {
 fn parse_aggregator(value: &str) -> Option<(u32, Ipv4Addr)> {
     let (asn, addr) = value.split_once(':')?;
     Some((asn.parse().ok()?, addr.parse().ok()?))
+}
+
+/// `originate-ls <type> { ... }` block: a BGP-LS route we originate. Its
+/// Identifier is the `bgp-ls` instance-id.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OriginateLsRoute {
+    pub nlri_type: LsNlriKind,
+    /// Protocol-ID, RFC 9552 Section 5.2.
+    pub protocol: u8,
+    pub nexthop: IpAddr,
+    /// RFC 2545 link-local next hop, sent beside the global `nexthop`.
+    pub link_local: Option<Ipv6Addr>,
+    pub local_node: LsNodeBlock,
+    /// Link NLRI only.
+    pub remote_node: LsNodeBlock,
+    /// Link NLRI only.
+    pub link: LsLinkBlock,
+    /// Prefix NLRI only.
+    pub prefix: LsPrefixBlock,
+    /// TLVs of the BGP-LS attribute, in order. None for no attribute.
+    pub attribute: Option<Vec<LsAttrItem>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LsNlriKind {
+    Node,
+    Link,
+    PrefixV4,
+    PrefixV6,
+}
+
+impl LsNlriKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            LsNlriKind::Node => "node",
+            LsNlriKind::Link => "link",
+            LsNlriKind::PrefixV4 => "prefix-v4",
+            LsNlriKind::PrefixV6 => "prefix-v6",
+        }
+    }
+}
+
+/// Protocol-ID names, RFC 9552 Section 5.2.
+const LS_PROTOCOLS: [(u8, &str); 6] = [
+    (1, "isis-l1"),
+    (2, "isis-l2"),
+    (3, "ospfv2"),
+    (4, "direct"),
+    (5, "static"),
+    (6, "ospfv3"),
+];
+
+/// A TLV kept as type and raw value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsTlvEntry {
+    pub tlv_type: u16,
+    pub value: Vec<u8>,
+}
+
+/// `local-node` / `remote-node` block: Node Descriptor sub-TLVs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsNodeBlock {
+    pub as_number: Option<u32>,
+    pub bgp_ls_id: Option<u32>,
+    pub ospf_area_id: Option<u32>,
+    pub igp_router_id: Option<Vec<u8>>,
+    pub tlvs: Vec<LsTlvEntry>,
+}
+
+/// `link` block: Link Descriptor TLVs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsLinkBlock {
+    /// Link Local and Remote Identifiers.
+    pub ids: Option<(u32, u32)>,
+    pub ipv4_interface: Option<Ipv4Addr>,
+    pub ipv4_neighbor: Option<Ipv4Addr>,
+    pub ipv6_interface: Option<Ipv6Addr>,
+    pub ipv6_neighbor: Option<Ipv6Addr>,
+    pub multi_topology_id: Vec<u16>,
+    pub tlvs: Vec<LsTlvEntry>,
+}
+
+/// `prefix` block: Prefix Descriptor TLVs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LsPrefixBlock {
+    pub multi_topology_id: Vec<u16>,
+    pub ospf_route_type: Option<u8>,
+    /// IP Reachability Information: prefix length and prefix bytes.
+    pub ip_reachability: Option<Vec<u8>>,
+    pub tlvs: Vec<LsTlvEntry>,
+}
+
+/// One TLV of the BGP-LS attribute, RFC 9552 Section 5.3. Bandwidths are
+/// IEEE floats kept as their bits.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum LsAttrItem {
+    NodeFlags(u8),
+    NodeOpaque(Vec<u8>),
+    NodeName(String),
+    IsisAreaId(Vec<u8>),
+    LocalIpv4RouterId(Ipv4Addr),
+    LocalIpv6RouterId(Ipv6Addr),
+    RemoteIpv4RouterId(Ipv4Addr),
+    RemoteIpv6RouterId(Ipv6Addr),
+    AdminGroup(u32),
+    MaxBandwidth(u32),
+    MaxReservableBandwidth(u32),
+    UnreservedBandwidth([u32; 8]),
+    TeDefaultMetric(u32),
+    LinkProtection(u16),
+    MplsProtocolMask(u8),
+    IgpMetric(u32),
+    Srlg(Vec<u32>),
+    LinkOpaque(Vec<u8>),
+    LinkName(String),
+    IgpFlags(u8),
+    RouteTag(Vec<u32>),
+    ExtendedRouteTag(Vec<u64>),
+    PrefixMetric(u32),
+    OspfForwardingAddress(IpAddr),
+    PrefixOpaque(Vec<u8>),
+    Tlv(LsTlvEntry),
+}
+
+impl fmt::Display for LsAttrItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let join = |values: Vec<String>| values.join(",");
+        match self {
+            LsAttrItem::NodeFlags(val) => write!(f, "node-flags {}", val),
+            LsAttrItem::NodeOpaque(val) => write!(f, "node-opaque {}", format_hex(val)),
+            LsAttrItem::NodeName(val) => write!(f, "node-name {}", quote_name(val)),
+            LsAttrItem::IsisAreaId(val) => write!(f, "isis-area-id {}", format_hex(val)),
+            LsAttrItem::LocalIpv4RouterId(val) => write!(f, "local-ipv4-router-id {}", val),
+            LsAttrItem::LocalIpv6RouterId(val) => write!(f, "local-ipv6-router-id {}", val),
+            LsAttrItem::RemoteIpv4RouterId(val) => write!(f, "remote-ipv4-router-id {}", val),
+            LsAttrItem::RemoteIpv6RouterId(val) => write!(f, "remote-ipv6-router-id {}", val),
+            LsAttrItem::AdminGroup(val) => write!(f, "admin-group {}", val),
+            LsAttrItem::MaxBandwidth(val) => write!(f, "max-bandwidth {}", format_float(*val)),
+            LsAttrItem::MaxReservableBandwidth(val) => {
+                write!(f, "max-reservable-bandwidth {}", format_float(*val))
+            }
+            LsAttrItem::UnreservedBandwidth(vals) => write!(
+                f,
+                "unreserved-bandwidth {}",
+                join(vals.iter().map(|val| format_float(*val)).collect())
+            ),
+            LsAttrItem::TeDefaultMetric(val) => write!(f, "te-default-metric {}", val),
+            LsAttrItem::LinkProtection(val) => write!(f, "link-protection {}", val),
+            LsAttrItem::MplsProtocolMask(val) => write!(f, "mpls-protocol-mask {}", val),
+            LsAttrItem::IgpMetric(val) => write!(f, "igp-metric {}", val),
+            LsAttrItem::Srlg(vals) => write!(f, "srlg {}", join(to_strings(vals))),
+            LsAttrItem::LinkOpaque(val) => write!(f, "link-opaque {}", format_hex(val)),
+            LsAttrItem::LinkName(val) => write!(f, "link-name {}", quote_name(val)),
+            LsAttrItem::IgpFlags(val) => write!(f, "igp-flags {}", val),
+            LsAttrItem::RouteTag(vals) => write!(f, "route-tag {}", join(to_strings(vals))),
+            LsAttrItem::ExtendedRouteTag(vals) => {
+                write!(f, "extended-route-tag {}", join(to_strings(vals)))
+            }
+            LsAttrItem::PrefixMetric(val) => write!(f, "prefix-metric {}", val),
+            LsAttrItem::OspfForwardingAddress(val) => {
+                write!(f, "ospf-forwarding-address {}", val)
+            }
+            LsAttrItem::PrefixOpaque(val) => write!(f, "prefix-opaque {}", format_hex(val)),
+            LsAttrItem::Tlv(tlv) => write!(f, "tlv {} {}", tlv.tlv_type, format_hex(&tlv.value)),
+        }
+    }
+}
+
+impl fmt::Display for OriginateLsRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "originate-ls {} {{", self.nlri_type.as_str())?;
+        let protocol = LS_PROTOCOLS
+            .iter()
+            .find(|(id, _)| *id == self.protocol)
+            .map_or_else(|| self.protocol.to_string(), |(_, name)| name.to_string());
+        writeln!(f, "  protocol {}", protocol)?;
+        if self.nexthop != IpAddr::V4(Ipv4Addr::UNSPECIFIED) {
+            writeln!(f, "  nexthop {}", self.nexthop)?;
+        }
+        if let Some(addr) = &self.link_local {
+            writeln!(f, "  link-local {}", addr)?;
+        }
+        write_ls_block(f, "local-node", node_lines(&self.local_node), false)?;
+        write_ls_block(f, "remote-node", node_lines(&self.remote_node), false)?;
+        write_ls_block(f, "link", link_lines(&self.link), false)?;
+        let v6 = self.nlri_type == LsNlriKind::PrefixV6;
+        write_ls_block(f, "prefix", prefix_lines(&self.prefix, v6), false)?;
+        if let Some(items) = &self.attribute {
+            write_ls_block(f, "attribute", to_strings(items), true)?;
+        }
+        write!(f, "}}")
+    }
+}
+
+/// `  <name> { <lines> }`. Left out when empty unless `always`.
+fn write_ls_block(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    lines: Vec<String>,
+    always: bool,
+) -> fmt::Result {
+    if lines.is_empty() && !always {
+        return Ok(());
+    }
+    writeln!(f, "  {} {{", name)?;
+    for line in lines {
+        writeln!(f, "    {}", line)?;
+    }
+    writeln!(f, "  }}")
+}
+
+fn node_lines(node: &LsNodeBlock) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(asn) = node.as_number {
+        lines.push(format!("as {}", asn));
+    }
+    if let Some(id) = node.bgp_ls_id {
+        lines.push(format!("bgp-ls-id {}", id));
+    }
+    if let Some(area) = node.ospf_area_id {
+        lines.push(format!("ospf-area-id {}", area));
+    }
+    if let Some(id) = &node.igp_router_id {
+        lines.push(format!("igp-router-id {}", format_hex(id)));
+    }
+    lines.extend(tlv_lines(&node.tlvs));
+    lines
+}
+
+fn link_lines(link: &LsLinkBlock) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some((local, remote)) = link.ids {
+        lines.push(format!("local-id {}", local));
+        lines.push(format!("remote-id {}", remote));
+    }
+    if let Some(addr) = link.ipv4_interface {
+        lines.push(format!("ipv4-interface {}", addr));
+    }
+    if let Some(addr) = link.ipv4_neighbor {
+        lines.push(format!("ipv4-neighbor {}", addr));
+    }
+    if let Some(addr) = link.ipv6_interface {
+        lines.push(format!("ipv6-interface {}", addr));
+    }
+    if let Some(addr) = link.ipv6_neighbor {
+        lines.push(format!("ipv6-neighbor {}", addr));
+    }
+    if !link.multi_topology_id.is_empty() {
+        lines.push(format!(
+            "multi-topology-id {}",
+            to_strings(&link.multi_topology_id).join(",")
+        ));
+    }
+    lines.extend(tlv_lines(&link.tlvs));
+    lines
+}
+
+fn prefix_lines(prefix: &LsPrefixBlock, v6: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !prefix.multi_topology_id.is_empty() {
+        lines.push(format!(
+            "multi-topology-id {}",
+            to_strings(&prefix.multi_topology_id).join(",")
+        ));
+    }
+    if let Some(route_type) = prefix.ospf_route_type {
+        lines.push(format!("ospf-route-type {}", route_type));
+    }
+    if let Some(bytes) = &prefix.ip_reachability {
+        lines.push(format!(
+            "ip-reachability {}",
+            format_reachability(bytes, v6)
+        ));
+    }
+    lines.extend(tlv_lines(&prefix.tlvs));
+    lines
+}
+
+fn tlv_lines(tlvs: &[LsTlvEntry]) -> Vec<String> {
+    tlvs.iter()
+        .map(|tlv| format!("tlv {} {}", tlv.tlv_type, format_hex(&tlv.value)))
+        .collect()
+}
+
+fn to_strings<T: ToString>(values: &[T]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+
+/// `0x` and lowercase hex digits.
+fn format_hex(bytes: &[u8]) -> String {
+    let digits: String = bytes.iter().map(|byte| format!("{:02x}", byte)).collect();
+    format!("0x{}", digits)
+}
+
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.strip_prefix("0x")?;
+    if !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|idx| u8::from_str_radix(digits.get(idx..idx + 2)?, 16).ok())
+        .collect()
+}
+
+/// An IEEE float as a decimal, or its bits in hex when the decimal doesn't
+/// parse back to the same bits.
+fn format_float(bits: u32) -> String {
+    let text = f32::from_bits(bits).to_string();
+    match text.parse::<f32>() {
+        Ok(value) if value.to_bits() == bits => text,
+        _ => format!("0x{:08x}", bits),
+    }
+}
+
+fn parse_float(text: &str) -> Option<u32> {
+    match text.strip_prefix("0x") {
+        Some(digits) => u32::from_str_radix(digits, 16).ok(),
+        None => text.parse::<f32>().ok().map(f32::to_bits),
+    }
+}
+
+/// Whether a name prints and parses back unchanged.
+pub(crate) fn is_printable_name(name: &str) -> bool {
+    !name.contains(|ch: char| ch == '"' || ch.is_control())
+}
+
+/// A name, quoted when it has spaces or config syntax characters.
+fn quote_name(name: &str) -> String {
+    if name.is_empty() || name.contains(|ch: char| ch.is_whitespace() || "#{}".contains(ch)) {
+        format!("\"{}\"", name)
+    } else {
+        name.to_string()
+    }
+}
+
+/// IP Reachability Information as `<addr>/<len>`, or hex when the bytes
+/// aren't a prefix of that family.
+fn format_reachability(bytes: &[u8], v6: bool) -> String {
+    let max_len = if v6 { 128 } else { 32 };
+    let Some((&len, prefix)) = bytes.split_first() else {
+        return format_hex(bytes);
+    };
+    if len > max_len || prefix.len() != (len as usize).div_ceil(8) {
+        return format_hex(bytes);
+    }
+    let mut octets = [0u8; 16];
+    octets[..prefix.len()].copy_from_slice(prefix);
+    if v6 {
+        format!("{}/{}", Ipv6Addr::from(octets), len)
+    } else {
+        let addr = Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]);
+        format!("{}/{}", addr, len)
+    }
+}
+
+fn parse_reachability(text: &str) -> Option<Vec<u8>> {
+    if text.starts_with("0x") {
+        return parse_hex(text);
+    }
+    let (addr, len) = text.split_once('/')?;
+    let len: u8 = len.parse().ok()?;
+    let (octets, max_len) = match addr.parse::<IpAddr>().ok()? {
+        IpAddr::V4(addr) => (addr.octets().to_vec(), 32),
+        IpAddr::V6(addr) => (addr.octets().to_vec(), 128),
+    };
+    if len > max_len {
+        return None;
+    }
+    let mut bytes = vec![len];
+    bytes.extend_from_slice(&octets[..(len as usize).div_ceil(8)]);
+    Some(bytes)
 }
 
 /// `peer <NAME> { address <ADDRESS> ... }` block.
@@ -1082,6 +1456,15 @@ impl fmt::Display for BgpServiceBody {
             }
             first = false;
         }
+        for route in &self.originate_ls {
+            if !first {
+                writeln!(f)?;
+            }
+            for line in route.to_string().lines() {
+                writeln!(f, "  {}", line)?;
+            }
+            first = false;
+        }
         if let Some(telemetry) = &self.telemetry {
             if !first {
                 writeln!(f)?;
@@ -1157,7 +1540,7 @@ fn quote_if_needed(s: &str) -> String {
 /// the Setting variant's inner type decides `T` via inference.
 fn parse_value<T>(key: &str, value: Option<&str>) -> Result<T, String>
 where
-    T: std::str::FromStr,
+    T: FromStr,
     T::Err: fmt::Display,
 {
     let val = value.ok_or_else(|| format!("{} requires a value", key))?;
@@ -1291,6 +1674,15 @@ pub(crate) fn parse_bgp_body(
                 finish_statement(tokens, pos)?;
                 body.settings.push(Setting::Originate(Box::new(route)));
             }
+            "originate-ls" => {
+                let kind = expect_word(tokens, pos)
+                    .map_err(|_| parse_err(line, "originate-ls requires a type"))?
+                    .0;
+                skip_newlines(tokens, pos);
+                expect_open_brace(tokens, pos)?;
+                body.originate_ls
+                    .push(parse_originate_ls_block(&kind, line, tokens, pos)?);
+            }
             _ => {
                 let value = take_word(tokens, pos);
                 finish_statement(tokens, pos)?;
@@ -1389,6 +1781,471 @@ fn parse_originate_setting(
         }
     }
     Ok(route)
+}
+
+/// Parse the lines of a block up to and including its closing brace.
+/// `handle` gets each line's keyword and consumes the rest of the line.
+fn parse_block_lines(
+    tokens: &[Token],
+    pos: &mut usize,
+    block: &str,
+    mut handle: impl FnMut(&str, usize, &[Token], &mut usize) -> Result<(), ParseError>,
+) -> Result<(), ParseError> {
+    loop {
+        skip_newlines(tokens, pos);
+        match peek_kind(tokens, *pos) {
+            Some(TokenKind::CloseBrace) => break,
+            None => return Err(unexpected_eof(tokens, *pos)),
+            Some(TokenKind::OpenBrace) => {
+                return Err(parse_err(
+                    tokens[*pos].line,
+                    format!("unexpected '{{' inside {}", block),
+                ));
+            }
+            _ => {}
+        }
+        let (key, line) = expect_word(tokens, pos)?;
+        handle(&key, line, tokens, pos)?;
+    }
+    expect_close_brace(tokens, pos)
+}
+
+/// The rest of a `<key> <value>` line, parsed with `parse`.
+fn parse_line_value<T>(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<T, ParseError> {
+    let value = expect_word(tokens, pos)
+        .map_err(|_| parse_err(line, format!("{} requires a value", key)))?
+        .0;
+    let parsed =
+        parse(&value).ok_or_else(|| parse_err(line, format!("invalid {} '{}'", key, value)))?;
+    finish_statement(tokens, pos)?;
+    Ok(parsed)
+}
+
+/// The rest of a `<key> <value>` line, parsed with `FromStr`.
+fn parse_line_from_str<T: FromStr>(
+    key: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<T, ParseError> {
+    parse_line_value(key, line, tokens, pos, |value| value.parse().ok())
+}
+
+/// The rest of a `tlv <type> <hex>` line.
+fn parse_tlv_line(
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<LsTlvEntry, ParseError> {
+    let tlv_type = expect_word(tokens, pos)
+        .map_err(|_| parse_err(line, "tlv requires a type and a value"))?
+        .0;
+    let tlv_type = tlv_type
+        .parse()
+        .map_err(|_| parse_err(line, format!("invalid tlv type '{}'", tlv_type)))?;
+    let value = parse_line_value("tlv", line, tokens, pos, parse_hex)?;
+    Ok(LsTlvEntry { tlv_type, value })
+}
+
+/// Fail when a keyword was already seen in this block.
+fn check_once(seen: &mut Vec<String>, key: &str, line: usize) -> Result<(), ParseError> {
+    if seen.iter().any(|other| other == key) {
+        return Err(parse_err(line, format!("duplicate '{}'", key)));
+    }
+    seen.push(key.to_string());
+    Ok(())
+}
+
+/// A comma-separated list of numbers.
+fn parse_number_list<T: FromStr>(value: &str) -> Option<Vec<T>> {
+    parse_list(value, |item| item.parse().ok())
+}
+
+/// Consume the body of an `originate-ls <type> { ... }` block after its
+/// opening brace.
+fn parse_originate_ls_block(
+    kind: &str,
+    line: usize,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<OriginateLsRoute, ParseError> {
+    let nlri_type = match kind {
+        "node" => LsNlriKind::Node,
+        "link" => LsNlriKind::Link,
+        "prefix-v4" => LsNlriKind::PrefixV4,
+        "prefix-v6" => LsNlriKind::PrefixV6,
+        _ => {
+            return Err(parse_err(
+                line,
+                format!(
+                    "originate-ls type must be node, link, prefix-v4 or prefix-v6, got '{}'",
+                    kind
+                ),
+            ))
+        }
+    };
+    let mut route = OriginateLsRoute {
+        nlri_type,
+        protocol: 0,
+        nexthop: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        link_local: None,
+        local_node: LsNodeBlock::default(),
+        remote_node: LsNodeBlock::default(),
+        link: LsLinkBlock::default(),
+        prefix: LsPrefixBlock::default(),
+        attribute: None,
+    };
+    let is_link = nlri_type == LsNlriKind::Link;
+    let is_prefix = matches!(nlri_type, LsNlriKind::PrefixV4 | LsNlriKind::PrefixV6);
+    let mut seen = Vec::new();
+    parse_block_lines(tokens, pos, "originate-ls", |key, line, tokens, pos| {
+        check_once(&mut seen, key, line)?;
+        let sub_block = |tokens: &[Token], pos: &mut usize, allowed: bool| {
+            if !allowed {
+                return Err(parse_err(
+                    line,
+                    format!("'{}' is not allowed in originate-ls {}", key, kind),
+                ));
+            }
+            skip_newlines(tokens, pos);
+            expect_open_brace(tokens, pos)
+        };
+        match key {
+            "protocol" => {
+                route.protocol = parse_line_value(key, line, tokens, pos, |value| {
+                    LS_PROTOCOLS
+                        .iter()
+                        .find(|(_, name)| *name == value)
+                        .map(|(id, _)| *id)
+                        .or_else(|| value.parse().ok())
+                })?
+            }
+            "nexthop" => route.nexthop = parse_line_from_str(key, line, tokens, pos)?,
+            "link-local" => route.link_local = Some(parse_line_from_str(key, line, tokens, pos)?),
+            "local-node" => {
+                sub_block(tokens, pos, true)?;
+                route.local_node = parse_ls_node_block(key, tokens, pos)?;
+            }
+            "remote-node" => {
+                sub_block(tokens, pos, is_link)?;
+                route.remote_node = parse_ls_node_block(key, tokens, pos)?;
+            }
+            "link" => {
+                sub_block(tokens, pos, is_link)?;
+                route.link = parse_ls_link_block(tokens, pos)?;
+            }
+            "prefix" => {
+                sub_block(tokens, pos, is_prefix)?;
+                route.prefix = parse_ls_prefix_block(tokens, pos)?;
+            }
+            "attribute" => {
+                sub_block(tokens, pos, true)?;
+                route.attribute = Some(parse_ls_attribute_block(tokens, pos)?);
+            }
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown originate-ls directive '{}'", key),
+                ))
+            }
+        }
+        Ok(())
+    })?;
+    if route.protocol == 0 {
+        return Err(parse_err(line, "originate-ls requires a protocol"));
+    }
+    Ok(route)
+}
+
+fn parse_ls_node_block(
+    block: &str,
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<LsNodeBlock, ParseError> {
+    let mut node = LsNodeBlock::default();
+    let mut seen = Vec::new();
+    parse_block_lines(tokens, pos, block, |key, line, tokens, pos| {
+        if key == "tlv" {
+            node.tlvs.push(parse_tlv_line(line, tokens, pos)?);
+            return Ok(());
+        }
+        check_once(&mut seen, key, line)?;
+        match key {
+            "as" => node.as_number = Some(parse_line_from_str(key, line, tokens, pos)?),
+            "bgp-ls-id" => node.bgp_ls_id = Some(parse_line_from_str(key, line, tokens, pos)?),
+            "ospf-area-id" => {
+                node.ospf_area_id = Some(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "igp-router-id" => {
+                node.igp_router_id = Some(parse_line_value(key, line, tokens, pos, parse_hex)?)
+            }
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown {} directive '{}'", block, key),
+                ))
+            }
+        }
+        Ok(())
+    })?;
+    Ok(node)
+}
+
+fn parse_ls_link_block(tokens: &[Token], pos: &mut usize) -> Result<LsLinkBlock, ParseError> {
+    let mut link = LsLinkBlock::default();
+    let mut local_id: Option<u32> = None;
+    let mut remote_id: Option<u32> = None;
+    let mut seen = Vec::new();
+    let mut ids_line = 0;
+    parse_block_lines(tokens, pos, "link", |key, line, tokens, pos| {
+        if key == "tlv" {
+            link.tlvs.push(parse_tlv_line(line, tokens, pos)?);
+            return Ok(());
+        }
+        check_once(&mut seen, key, line)?;
+        match key {
+            "local-id" => {
+                local_id = Some(parse_line_from_str(key, line, tokens, pos)?);
+                ids_line = line;
+            }
+            "remote-id" => {
+                remote_id = Some(parse_line_from_str(key, line, tokens, pos)?);
+                ids_line = line;
+            }
+            "ipv4-interface" => {
+                link.ipv4_interface = Some(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv4-neighbor" => {
+                link.ipv4_neighbor = Some(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv6-interface" => {
+                link.ipv6_interface = Some(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ipv6-neighbor" => {
+                link.ipv6_neighbor = Some(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "multi-topology-id" => {
+                link.multi_topology_id =
+                    parse_line_value(key, line, tokens, pos, parse_number_list)?
+            }
+            _ => return Err(parse_err(line, format!("unknown link directive '{}'", key))),
+        }
+        Ok(())
+    })?;
+    link.ids = match (local_id, remote_id) {
+        (Some(local), Some(remote)) => Some((local, remote)),
+        (None, None) => None,
+        _ => {
+            return Err(parse_err(
+                ids_line,
+                "local-id and remote-id must be set together",
+            ))
+        }
+    };
+    Ok(link)
+}
+
+fn parse_ls_prefix_block(tokens: &[Token], pos: &mut usize) -> Result<LsPrefixBlock, ParseError> {
+    let mut prefix = LsPrefixBlock::default();
+    let mut seen = Vec::new();
+    parse_block_lines(tokens, pos, "prefix", |key, line, tokens, pos| {
+        if key == "tlv" {
+            prefix.tlvs.push(parse_tlv_line(line, tokens, pos)?);
+            return Ok(());
+        }
+        check_once(&mut seen, key, line)?;
+        match key {
+            "multi-topology-id" => {
+                prefix.multi_topology_id =
+                    parse_line_value(key, line, tokens, pos, parse_number_list)?
+            }
+            "ospf-route-type" => {
+                prefix.ospf_route_type = Some(parse_line_from_str(key, line, tokens, pos)?)
+            }
+            "ip-reachability" => {
+                prefix.ip_reachability = Some(parse_line_value(
+                    key,
+                    line,
+                    tokens,
+                    pos,
+                    parse_reachability,
+                )?)
+            }
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown prefix directive '{}'", key),
+                ))
+            }
+        }
+        Ok(())
+    })?;
+    Ok(prefix)
+}
+
+/// Lines of an `attribute { ... }` block, in order. A TLV can repeat.
+fn parse_ls_attribute_block(
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<Vec<LsAttrItem>, ParseError> {
+    let mut items = Vec::new();
+    parse_block_lines(tokens, pos, "attribute", |key, line, tokens, pos| {
+        let value = |parse: fn(&str) -> Option<LsAttrItem>, tokens: &[Token], pos: &mut usize| {
+            parse_line_value(key, line, tokens, pos, parse)
+        };
+        let item = match key {
+            "node-flags" => value(
+                |val| val.parse().ok().map(LsAttrItem::NodeFlags),
+                tokens,
+                pos,
+            )?,
+            "node-opaque" => value(
+                |val| parse_hex(val).map(LsAttrItem::NodeOpaque),
+                tokens,
+                pos,
+            )?,
+            "node-name" => value(
+                |val| Some(LsAttrItem::NodeName(val.to_string())),
+                tokens,
+                pos,
+            )?,
+            "isis-area-id" => value(
+                |val| parse_hex(val).map(LsAttrItem::IsisAreaId),
+                tokens,
+                pos,
+            )?,
+            "local-ipv4-router-id" => value(
+                |val| val.parse().ok().map(LsAttrItem::LocalIpv4RouterId),
+                tokens,
+                pos,
+            )?,
+            "local-ipv6-router-id" => value(
+                |val| val.parse().ok().map(LsAttrItem::LocalIpv6RouterId),
+                tokens,
+                pos,
+            )?,
+            "remote-ipv4-router-id" => value(
+                |val| val.parse().ok().map(LsAttrItem::RemoteIpv4RouterId),
+                tokens,
+                pos,
+            )?,
+            "remote-ipv6-router-id" => value(
+                |val| val.parse().ok().map(LsAttrItem::RemoteIpv6RouterId),
+                tokens,
+                pos,
+            )?,
+            "admin-group" => value(
+                |val| val.parse().ok().map(LsAttrItem::AdminGroup),
+                tokens,
+                pos,
+            )?,
+            "max-bandwidth" => value(
+                |val| parse_float(val).map(LsAttrItem::MaxBandwidth),
+                tokens,
+                pos,
+            )?,
+            "max-reservable-bandwidth" => value(
+                |val| parse_float(val).map(LsAttrItem::MaxReservableBandwidth),
+                tokens,
+                pos,
+            )?,
+            "unreserved-bandwidth" => value(
+                |val| {
+                    let bandwidths = parse_list(val, parse_float)?;
+                    bandwidths
+                        .try_into()
+                        .ok()
+                        .map(LsAttrItem::UnreservedBandwidth)
+                },
+                tokens,
+                pos,
+            )?,
+            "te-default-metric" => value(
+                |val| val.parse().ok().map(LsAttrItem::TeDefaultMetric),
+                tokens,
+                pos,
+            )?,
+            "link-protection" => value(
+                |val| val.parse().ok().map(LsAttrItem::LinkProtection),
+                tokens,
+                pos,
+            )?,
+            "mpls-protocol-mask" => value(
+                |val| val.parse().ok().map(LsAttrItem::MplsProtocolMask),
+                tokens,
+                pos,
+            )?,
+            "igp-metric" => value(
+                |val| {
+                    let metric: u32 = val.parse().ok()?;
+                    (metric < 1 << 24).then_some(LsAttrItem::IgpMetric(metric))
+                },
+                tokens,
+                pos,
+            )?,
+            "srlg" => value(
+                |val| parse_number_list(val).map(LsAttrItem::Srlg),
+                tokens,
+                pos,
+            )?,
+            "link-opaque" => value(
+                |val| parse_hex(val).map(LsAttrItem::LinkOpaque),
+                tokens,
+                pos,
+            )?,
+            "link-name" => value(
+                |val| Some(LsAttrItem::LinkName(val.to_string())),
+                tokens,
+                pos,
+            )?,
+            "igp-flags" => value(
+                |val| val.parse().ok().map(LsAttrItem::IgpFlags),
+                tokens,
+                pos,
+            )?,
+            "route-tag" => value(
+                |val| parse_number_list(val).map(LsAttrItem::RouteTag),
+                tokens,
+                pos,
+            )?,
+            "extended-route-tag" => value(
+                |val| parse_number_list(val).map(LsAttrItem::ExtendedRouteTag),
+                tokens,
+                pos,
+            )?,
+            "prefix-metric" => value(
+                |val| val.parse().ok().map(LsAttrItem::PrefixMetric),
+                tokens,
+                pos,
+            )?,
+            "ospf-forwarding-address" => value(
+                |val| val.parse().ok().map(LsAttrItem::OspfForwardingAddress),
+                tokens,
+                pos,
+            )?,
+            "prefix-opaque" => value(
+                |val| parse_hex(val).map(LsAttrItem::PrefixOpaque),
+                tokens,
+                pos,
+            )?,
+            "tlv" => LsAttrItem::Tlv(parse_tlv_line(line, tokens, pos)?),
+            _ => {
+                return Err(parse_err(
+                    line,
+                    format!("unknown attribute directive '{}'", key),
+                ))
+            }
+        };
+        items.push(item);
+        Ok(())
+    })?;
+    Ok(items)
 }
 
 fn unexpected_eof(tokens: &[Token], pos: usize) -> ParseError {
@@ -2036,7 +2893,7 @@ fn parse_scalar<T>(
     pos: &mut usize,
 ) -> Result<T, ParseError>
 where
-    T: std::str::FromStr,
+    T: FromStr,
     T::Err: fmt::Display,
 {
     let value = expect_word(tokens, pos)
@@ -2770,6 +3627,109 @@ impl BgpLsKey {
     }
 }
 
+/// A config with an `originate-ls` block of each type and every keyword.
+#[cfg(test)]
+pub(crate) const ORIGINATE_LS_EXAMPLE: &str = "\
+service bgp {
+  asn 1
+  router-id 1.1.1.1
+
+  originate-ls node {
+    protocol isis-l2
+    nexthop 10.0.0.1
+    local-node {
+      as 65001
+      bgp-ls-id 7
+      ospf-area-id 0
+      igp-router-id 0x0a000001
+      tlv 600 0x01
+    }
+    attribute {
+      node-flags 128
+      node-opaque 0x0102
+      node-name \"core 1\"
+      isis-area-id 0x490001
+      local-ipv4-router-id 1.1.1.1
+      local-ipv6-router-id 2001:db8::1
+      tlv 1099 0x
+    }
+  }
+
+  originate-ls link {
+    protocol ospfv2
+    nexthop 2001:db8::1
+    link-local fe80::1
+    local-node {
+      igp-router-id 0x0a000001
+    }
+    remote-node {
+      igp-router-id 0x0a000002
+    }
+    link {
+      local-id 1
+      remote-id 2
+      ipv4-interface 10.0.0.1
+      ipv4-neighbor 10.0.0.2
+      ipv6-interface 2001:db8::1
+      ipv6-neighbor 2001:db8::2
+      multi-topology-id 0,2
+      tlv 300 0xff
+    }
+    attribute {
+      remote-ipv4-router-id 2.2.2.2
+      remote-ipv6-router-id 2001:db8::2
+      admin-group 3
+      max-bandwidth 125000000
+      max-reservable-bandwidth 0x7fc00001
+      unreserved-bandwidth 1,2,3,4,5,6,7,0.5
+      te-default-metric 20
+      link-protection 4
+      mpls-protocol-mask 192
+      igp-metric 10
+      srlg 1,2
+      link-opaque 0xab
+      link-name eth0
+    }
+  }
+
+  originate-ls prefix-v4 {
+    protocol 200
+    local-node {
+      as 65001
+    }
+    prefix {
+      multi-topology-id 2
+      ospf-route-type 1
+      ip-reachability 10.1.0.0/16
+      tlv 400 0x00
+    }
+    attribute {
+      igp-flags 1
+      route-tag 10,20
+      extended-route-tag 30
+      prefix-metric 5
+      ospf-forwarding-address 10.0.0.9
+      prefix-opaque 0x
+    }
+  }
+
+  originate-ls prefix-v6 {
+    protocol direct
+    prefix {
+      ip-reachability 2001:db8:1::/48
+    }
+    attribute {
+    }
+  }
+
+  originate-ls prefix-v4 {
+    protocol static
+    prefix {
+      ip-reachability 0x2101
+    }
+  }
+}";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3025,6 +3985,51 @@ service bgp {
             );
             let err = parse(&input).unwrap_err();
             assert!(err.message.contains(want), "{}: {}", attrs, err.message);
+        }
+    }
+
+    #[test]
+    fn test_originate_ls_round_trip() {
+        let input = ORIGINATE_LS_EXAMPLE;
+        let root = parse(input).unwrap();
+        let Service::Bgp(body) = &root.services[0];
+        assert_eq!(body.originate_ls.len(), 5);
+        let link = &body.originate_ls[1];
+        assert_eq!(link.link.ids, Some((1, 2)));
+        assert_eq!(link.link_local, Some("fe80::1".parse().unwrap()));
+        assert_eq!(
+            body.originate_ls[2].prefix.ip_reachability,
+            Some(vec![16, 10, 1])
+        );
+        assert_eq!(body.originate_ls[3].attribute, Some(vec![]));
+        assert_eq!(body.to_string(), input);
+    }
+
+    #[test]
+    fn test_parse_originate_ls_bad() {
+        let cases = [
+            ("originate-ls router {\n protocol static\n}", "originate-ls type must be"),
+            ("originate-ls node {\n}", "requires a protocol"),
+            ("originate-ls node {\n protocol rip\n}", "invalid protocol 'rip'"),
+            ("originate-ls node {\n protocol static\n protocol static\n}", "duplicate 'protocol'"),
+            ("originate-ls node {\n protocol static\n color 1\n}", "unknown originate-ls directive"),
+            ("originate-ls node {\n protocol static\n link {\n }\n}", "'link' is not allowed in originate-ls node"),
+            ("originate-ls link {\n protocol static\n prefix {\n }\n}", "'prefix' is not allowed"),
+            ("originate-ls node {\n protocol static\n local-node {\n as x\n }\n}", "invalid as 'x'"),
+            ("originate-ls node {\n protocol static\n local-node {\n igp-router-id 0a00\n }\n}", "invalid igp-router-id"),
+            ("originate-ls node {\n protocol static\n local-node {\n igp-router-id 0x0a0\n }\n}", "invalid igp-router-id"),
+            ("originate-ls node {\n protocol static\n local-node {\n tlv x 0x00\n }\n}", "invalid tlv type"),
+            ("originate-ls link {\n protocol static\n link {\n local-id 1\n }\n}", "must be set together"),
+            ("originate-ls prefix-v4 {\n protocol static\n prefix {\n ip-reachability 10.0.0.0/33\n }\n}", "invalid ip-reachability"),
+            ("originate-ls node {\n protocol static\n attribute {\n igp-metric 16777216\n }\n}", "invalid igp-metric"),
+            ("originate-ls node {\n protocol static\n attribute {\n unreserved-bandwidth 1,2\n }\n}", "invalid unreserved-bandwidth"),
+            ("originate-ls node {\n protocol static\n attribute {\n srlg 1,x\n }\n}", "invalid srlg"),
+            ("originate-ls node {\n protocol static\n attribute {\n color 1\n }\n}", "unknown attribute directive"),
+        ];
+        for (block, want) in cases {
+            let input = format!("service bgp {{\n asn 1\n router-id 1.1.1.1\n {}\n}}", block);
+            let err = parse(&input).unwrap_err();
+            assert!(err.message.contains(want), "{}: {}", block, err.message);
         }
     }
 
