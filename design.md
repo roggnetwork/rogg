@@ -122,10 +122,11 @@ One PR per step into `epic/config`.
 8. Save routes: `originate` with path attributes, and BGP-LS routes.
    Batch calls write once per batch. Syntax still open.
 
-With a second daemon: a short write-time flock on `rogg.conf.lock` (empty,
-no UUID) around read, splice, write and rename, with a 5 s timeout. ggsh
-configure across daemons does one `ApplyConfig` per daemon, in order. It's
-not atomic across daemons.
+Every write holds a short flock on `rogg.conf.lock` (empty, no UUID)
+around read, splice, write and rename, with a 5 s timeout, so daemons
+sharing the file don't lose each other's writes. With a second daemon,
+ggsh configure across daemons does one `ApplyConfig` per daemon, in order.
+It's not atomic across daemons.
 
 Later, only if needed: commit-confirmed, git history of the config,
 create-or-update calls that report what changed.
