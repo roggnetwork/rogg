@@ -1192,9 +1192,7 @@ pub struct BgpConfig {
     /// BGP-LS operational configuration (RFC 9552).
     #[serde(default)]
     pub bgp_ls: BgpLsConfig,
-    /// Static prefixes injected into the loc-rib at startup. Each entry pairs a
-    /// prefix with its forwarding next-hop. Validated when the daemon parses
-    /// the config; bad entries log a warning and are skipped at injection time.
+    /// Routes we originate, with their path attributes.
     #[serde(default)]
     pub originate: Vec<OriginateRoute>,
     /// Metric emission. None = no telemetry.
@@ -1374,7 +1372,7 @@ impl BgpConfig {
                 Setting::SysName(val) => config.sys_name = Some(val.clone()),
                 Setting::SysDescr(val) => config.sys_descr = Some(val.clone()),
                 Setting::EnhancedRrStaleTtl(val) => config.enhanced_rr_stale_ttl = Some(*val),
-                Setting::Originate(route) => config.originate.push(route.clone()),
+                Setting::Originate(route) => config.originate.push(route.as_ref().clone()),
                 _ => {}
             }
         }
@@ -1540,7 +1538,7 @@ impl BgpConfig {
             }
         }
         for route in &self.originate {
-            settings.push(Setting::Originate(route.clone()));
+            settings.push(Setting::Originate(Box::new(route.clone())));
         }
 
         let peers = self
@@ -2500,6 +2498,7 @@ fn families_from_peer_config(peer: &PeerConfig) -> Vec<FamilyBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conf::language_bgp::{AsSegment, AsSegmentType, RouteOrigin};
     use std::env;
     use std::fs::{self, File};
     use std::io::Write;
@@ -2745,24 +2744,59 @@ service bgp {
   router-id 1.1.1.1
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
+  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" med 50 local-pref 200 atomic-aggregate aggregator 65010:1.1.1.1 community 65000:100,65535:65281 ext-community rt:65000:1 large-community 65000:1:2 originator-id 1.1.1.1 cluster-list 2.2.2.2,3.3.3.3
+  originate 2001:db8:1::/48 nexthop 2001:db8::1 link-local fe80::1
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
+        let full = OriginateRoute {
+            prefix: "10.1.0.0/24".to_string(),
+            nexthop: "192.168.1.1".to_string(),
+            link_local: None,
+            origin: RouteOrigin::Egp,
+            as_path: vec![
+                AsSegment {
+                    segment_type: AsSegmentType::Sequence,
+                    asns: vec![65010, 65020],
+                },
+                AsSegment {
+                    segment_type: AsSegmentType::Set,
+                    asns: vec![65030, 65040],
+                },
+            ],
+            med: Some(50),
+            local_pref: Some(200),
+            atomic_aggregate: true,
+            aggregator: Some((65010, Ipv4Addr::new(1, 1, 1, 1))),
+            communities: vec![65000 << 16 | 100, 0xFFFFFF01],
+            ext_communities: vec!["rt:65000:1".to_string()],
+            large_communities: vec![(65000, 1, 2)],
+            originator_id: Some(Ipv4Addr::new(1, 1, 1, 1)),
+            cluster_list: vec![Ipv4Addr::new(2, 2, 2, 2), Ipv4Addr::new(3, 3, 3, 3)],
+        };
+        assert_eq!(config.originate[2], full);
         assert_eq!(
-            config.originate,
+            config.originate[3].link_local,
+            Some("fe80::1".parse().unwrap())
+        );
+        let rendered = config.to_conf_str();
+        for line in input.lines().filter(|line| line.contains("originate")) {
+            assert!(rendered.contains(line), "missing {line:?} in {rendered}");
+        }
+        assert_eq!(
+            config.originate[..2],
             vec![
                 OriginateRoute {
                     prefix: "10.0.0.0/24".to_string(),
                     nexthop: "192.168.1.1".to_string(),
+                    ..Default::default()
                 },
                 OriginateRoute {
                     prefix: "2001:db8::/32".to_string(),
                     nexthop: "fe80::1".to_string(),
+                    ..Default::default()
                 },
             ]
         );
-        let rendered = config.to_conf_str();
-        assert!(rendered.contains("originate 10.0.0.0/24 nexthop 192.168.1.1"));
-        assert!(rendered.contains("originate 2001:db8::/32 nexthop fe80::1"));
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         assert_eq!(reparsed.originate, config.originate);
     }

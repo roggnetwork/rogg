@@ -1571,6 +1571,7 @@ async fn test_originate_propagates_at_startup() {
     bad.originate.push(OriginateRoute {
         prefix: "not-a-prefix".to_string(),
         nexthop: "192.168.1.1".to_string(),
+        ..Default::default()
     });
     assert!(BgpServer::from_config(bad).is_err());
 
@@ -1580,6 +1581,7 @@ async fn test_originate_propagates_at_startup() {
     config1.originate.push(OriginateRoute {
         prefix: "10.99.0.0/24".to_string(),
         nexthop: "192.168.1.1".to_string(),
+        ..Default::default()
     });
     let config2 = bgp_config(65001, "127.0.0.2:0", Ipv4Addr::new(2, 2, 2, 2), 90);
 
