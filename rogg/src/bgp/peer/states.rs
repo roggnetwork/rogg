@@ -444,7 +444,7 @@ pub(super) mod tests {
             addr: addr.ip(),
             port: addr.port(),
             fsm: Fsm::with_state(state, false),
-            convergence_reported: HashSet::new(),
+            eor_received: HashSet::new(),
             conn: Some(TcpConnection::new(tcp_tx, tcp_rx)),
             conn_pending: None,
             conn_dialed: false,

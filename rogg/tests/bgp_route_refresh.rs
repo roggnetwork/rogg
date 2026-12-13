@@ -80,8 +80,8 @@ async fn start_gr_server() -> TestServer {
     start_test_server(config).await
 }
 
-/// Handshake a FakePeer with Enhanced Route Refresh and GR for IPv4 Unicast.
-async fn connect_enhanced_rr_gr(server: &TestServer, restarting: bool) -> FakePeer {
+/// Handshake a FakePeer with Enhanced Route Refresh, IPv4 Unicast and `gr_cap`.
+async fn connect_enhanced_rr_gr(server: &TestServer, gr_cap: Vec<u8>) -> FakePeer {
     FakePeer::connect_and_handshake(
         Some("127.0.0.2"),
         server,
@@ -92,7 +92,7 @@ async fn connect_enhanced_rr_gr(server: &TestServer, restarting: bool) -> FakePe
             vec![2, 0],
             build_enhanced_route_refresh_capability(),
             build_capability_4byte_asn(65002),
-            build_gr_capability(120, restarting),
+            gr_cap,
         ]),
     )
     .await
@@ -399,11 +399,12 @@ async fn test_enhanced_rr_stale_ttl_expiry() {
 #[tokio::test]
 async fn test_gr_drop_after_borr_keeps_routes() {
     let server = start_gr_server().await;
-    let mut fake = connect_enhanced_rr_gr(&server, false).await;
+    let mut fake = connect_enhanced_rr_gr(&server, build_gr_capability(120, false)).await;
     poll_peer_established(&server, "127.0.0.2").await;
     apply_permit_all(&server, "127.0.0.2").await;
 
     fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+    fake.send_raw(&build_raw_update(&[], &[], &[], None)).await; // End-of-RIB
     fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await;
 
     // Drop TCP without NOTIFICATION mid refresh.
@@ -554,7 +555,7 @@ async fn test_eorr_keeps_other_peer_routes() {
 async fn test_eorr_before_eor_keeps_gr_stale_routes() {
     for send_borr in [false, true] {
         let server = start_gr_server().await;
-        let mut fake = connect_enhanced_rr_gr(&server, false).await;
+        let mut fake = connect_enhanced_rr_gr(&server, build_gr_capability(120, false)).await;
         poll_peer_established(&server, "127.0.0.2").await;
         apply_permit_all(&server, "127.0.0.2").await;
         fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
@@ -564,7 +565,7 @@ async fn test_eorr_before_eor_keeps_gr_stale_routes() {
         drop(fake.stream.take());
         poll_peer_not_established(&server, "127.0.0.2").await;
 
-        let mut fake = connect_enhanced_rr_gr(&server, true).await;
+        let mut fake = connect_enhanced_rr_gr(&server, build_gr_capability(120, true)).await;
         poll_peer_established(&server, "127.0.0.2").await;
         if send_borr {
             fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await; // BoRR
@@ -587,5 +588,52 @@ async fn test_eorr_before_eor_keeps_gr_stale_routes() {
         )
         .await;
         assert!(has_route(&server, "10.0.1.0/24").await);
+    }
+}
+
+/// RFC 7313 Section 4: with GR, a refresh before End-of-RIB is ignored and
+/// one after it is honored, on a first session and after a restart.
+#[tokio::test]
+async fn test_borr_needs_eor_in_session() {
+    // GR capability for IPv6 Unicast only, R-bit set.
+    let gr_cap_ipv6 = vec![64, 6, 0x80, 120, 0, 2, 1, 0x80];
+    let cases = [
+        ("first session", build_gr_capability(120, false), false),
+        ("after restart", gr_cap_ipv6, true),
+    ];
+    for (name, gr_cap, restart_first) in cases {
+        let server = start_gr_server().await;
+        let mut fake = connect_enhanced_rr_gr(&server, gr_cap.clone()).await;
+        poll_peer_established(&server, "127.0.0.2").await;
+        apply_permit_all(&server, "127.0.0.2").await;
+        if restart_first {
+            drop(fake.stream.take());
+            poll_peer_not_established(&server, "127.0.0.2").await;
+            fake = connect_enhanced_rr_gr(&server, gr_cap).await;
+            poll_peer_established(&server, "127.0.0.2").await;
+        }
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 2], "10.0.2.0/24").await;
+
+        fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await; // BoRR
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+        fake.send_raw(&build_raw_route_refresh(1, 2, 1)).await; // EoRR
+        poll_while(
+            || has_route(&server, "10.0.2.0/24"),
+            Duration::from_secs(2),
+            &format!("{name}: refresh before End-of-RIB deleted 10.0.2.0/24"),
+        )
+        .await;
+
+        fake.send_raw(&build_raw_update(&[], &[], &[], None)).await; // End-of-RIB
+        fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await;
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+        fake.send_raw(&build_raw_route_refresh(1, 2, 1)).await;
+        poll_until(
+            || async { !has_route(&server, "10.0.2.0/24").await },
+            &format!("{name}: refresh after End-of-RIB kept 10.0.2.0/24"),
+        )
+        .await;
+        assert!(has_route(&server, "10.0.1.0/24").await, "{name}");
     }
 }

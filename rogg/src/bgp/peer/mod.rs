@@ -574,8 +574,8 @@ pub struct Peer {
     /// Each `PeerUpdate` takes one until the server drops it. The peer stops
     /// reading while none are free.
     route_update_permits: Arc<Semaphore>,
-    /// AFI/SAFIs whose session_convergence was emitted this session.
-    convergence_reported: HashSet<AfiSafi>,
+    /// AFI/SAFIs whose End-of-RIB arrived this session.
+    eor_received: HashSet<AfiSafi>,
 }
 
 impl Peer {
@@ -626,7 +626,7 @@ impl Peer {
             pending_routes: Vec::new(),
             route_flush_watermark: ROUTE_FLUSH_WATERMARK,
             route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
-            convergence_reported: HashSet::new(),
+            eor_received: HashSet::new(),
         }
     }
 
@@ -918,8 +918,8 @@ impl Peer {
     /// Handle End-of-RIB marker received (RFC 4724)
     pub(super) async fn handle_eor_received(&mut self, afi_safi: AfiSafi) {
         // Convergence: Established -> EoR elapsed, with or without GR.
-        if let Some(established_at) = self.established_at {
-            if self.convergence_reported.insert(afi_safi) {
+        if self.eor_received.insert(afi_safi) {
+            if let Some(established_at) = self.established_at {
                 self.metric(
                     metrics::SESSION_CONVERGENCE_MILLISECONDS,
                     established_at.elapsed().as_millis() as u64,
@@ -1192,7 +1192,7 @@ pub mod test_helpers {
             pending_routes: Vec::new(),
             route_flush_watermark: ROUTE_FLUSH_WATERMARK,
             route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
-            convergence_reported: HashSet::new(),
+            eor_received: HashSet::new(),
         }
     }
 }

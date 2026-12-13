@@ -66,7 +66,7 @@ impl Peer {
                 self.fsm.timers.reset_hold_timer();
                 self.established_at = Some(Instant::now());
                 self.session = self.session.wrapping_add(1);
-                self.convergence_reported.clear();
+                self.eor_received.clear();
                 self.cancel_gr_restart_timer();
                 self.metric(
                     metrics::SESSION_ESTABLISHED_COUNT,
