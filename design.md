@@ -61,11 +61,11 @@ op on the server loop:
 
 1. Check: parse, validate everything, resolve references (sets, policies)
    and plan the effects (peer add, remove, reset). Report all errors at
-   once. Nothing has changed yet. Anything that can fail, such as binding
-   the Prometheus, BGP or gRPC listener, happens here.
+   once. Nothing has changed yet.
 2. Write: tmp file, fsync, rename. Keep the old file as `rogg.conf.prev`.
-3. Apply in memory. This can't fail. BMP and RPKI connects run in the
-   background as state, not as config errors.
+3. Apply in memory. A valid config is never rejected here. Runtime
+   failures, such as BMP and RPKI connects or a listener bind, are logged
+   as state, not reported as config errors.
 
 A crash at any point leaves the file and the restarted daemon agreeing.
 

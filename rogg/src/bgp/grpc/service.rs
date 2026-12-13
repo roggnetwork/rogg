@@ -30,6 +30,7 @@ use crate::conf::bgp::{
 };
 use crate::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status};
 
@@ -566,6 +567,12 @@ fn rib_from_proto(rib_type: Option<i32>, peer_address: Option<String>) -> Result
     }
 }
 
+/// Milliseconds since the Unix epoch, 0 for times before it.
+fn unix_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
 fn peer_to_proto(peer: GetPeersResponse) -> ProtoPeer {
     ProtoPeer {
         address: peer.address,
@@ -575,6 +582,7 @@ fn peer_to_proto(peer: GetPeersResponse) -> ProtoPeer {
         import_policies: peer.import_policies,
         export_policies: peer.export_policies,
         session_config: None,
+        established_at_ms: peer.established_at.map(unix_ms),
     }
 }
 
@@ -804,6 +812,7 @@ impl BgpService for BgpGrpcService {
             import_policies: peer.import_policies.clone(),
             export_policies: peer.export_policies.clone(),
             session_config: Some(peer_config_to_proto(&peer.config)),
+            established_at_ms: peer.established_at.map(unix_ms),
         };
 
         let proto_statistics = ProtoPeerStatistics {

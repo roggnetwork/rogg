@@ -63,7 +63,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -169,6 +169,8 @@ pub struct GetPeersResponse {
     pub admin_state: AdminState,
     pub import_policies: Vec<String>,
     pub export_policies: Vec<String>,
+    /// When the session reached Established.
+    pub established_at: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +181,8 @@ pub struct GetPeerResponse {
     pub admin_state: AdminState,
     pub import_policies: Vec<String>,
     pub export_policies: Vec<String>,
+    /// When the session reached Established.
+    pub established_at: Option<SystemTime>,
     pub statistics: PeerStatistics,
     pub config: PeerConfig,
 }
@@ -276,6 +280,8 @@ pub struct ConnectionState {
     /// When this connection entered its current state. None until the first
     /// state change.
     pub state_changed_at: Option<Instant>,
+    /// Wall-clock time the session reached Established. None when it isn't.
+    pub established_at: Option<SystemTime>,
     /// The peer task's session number.
     pub session: u64,
 }
@@ -290,6 +296,7 @@ impl ConnectionState {
         self.conn_info = None;
         self.capabilities = None;
         self.state_changed_at = Some(Instant::now());
+        self.established_at = None;
     }
 
     pub fn supports_four_octet_asn(&self) -> bool {
@@ -827,10 +834,15 @@ impl BgpServer {
         }
     }
 
-    /// Diff `self.config.peers` (the running peer set) vs `new.peers` and
-    /// apply: spawn added, drop removed, restart modified. Called by
-    /// `commit_config` BEFORE `self.config` is replaced with `new`.
-    pub(crate) async fn reconfigure_peers(&mut self, new: &BgpConfig, bind_addr: SocketAddr) {
+    /// Diff `self.config.peers` vs `new.peers` and apply: spawn added, drop
+    /// removed, restart changed. Admin-down, graceful shutdown and policy
+    /// changes keep the session. Returns the peers whose graceful shutdown
+    /// or policies changed.
+    pub(crate) async fn reconfigure_peers(
+        &mut self,
+        new: &BgpConfig,
+        bind_addr: SocketAddr,
+    ) -> Vec<IpAddr> {
         let old_ips: Vec<IpAddr> = self
             .config
             .peers
@@ -845,20 +857,64 @@ impl BgpServer {
             }
         }
 
+        let mut changed_policy_peers = Vec::new();
         for new_cfg in &new.peers {
             let Some(ip) = new_cfg.ip() else {
                 continue;
             };
-            match self.config.find_peer(ip) {
-                None => self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr),
-                Some(old_cfg) if old_cfg != new_cfg => {
-                    info!(%ip, "peer config changed -- restarting session");
-                    self.shutdown_and_remove_peer(ip).await;
-                    self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr);
+            let Some(old_cfg) = self.config.find_peer(ip).cloned() else {
+                self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr);
+                continue;
+            };
+            if old_cfg == *new_cfg {
+                continue;
+            }
+            if old_cfg.needs_session_reset(new_cfg) {
+                info!(%ip, "peer config changed -- restarting session");
+                self.shutdown_and_remove_peer(ip).await;
+                self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr);
+                continue;
+            }
+            if old_cfg.admin_down != new_cfg.admin_down {
+                if new_cfg.admin_down {
+                    self.admin_stop_peer(ip).await;
+                } else {
+                    self.admin_start_peer(ip, new_cfg.passive_mode);
                 }
-                Some(_) => {}
+            }
+            if old_cfg.graceful_shutdown != new_cfg.graceful_shutdown
+                || old_cfg.afi_safis != new_cfg.afi_safis
+            {
+                changed_policy_peers.push(ip);
             }
         }
+        changed_policy_peers
+    }
+
+    /// Stop a peer's session and keep it stopped. Returns false if unknown.
+    pub(crate) async fn admin_stop_peer(&mut self, peer_ip: IpAddr) -> bool {
+        let Some(entry) = self.peers.get_mut(&peer_ip) else {
+            return false;
+        };
+        entry.admin_state = AdminState::Down;
+        let _ = entry.peer_tx.send(PeerOp::ManualStop);
+        self.remove_peer_routes(peer_ip).await;
+        true
+    }
+
+    /// Start a peer stopped by `admin_stop_peer`. Returns false if unknown.
+    pub(crate) fn admin_start_peer(&mut self, peer_ip: IpAddr, passive: bool) -> bool {
+        let Some(entry) = self.peers.get_mut(&peer_ip) else {
+            return false;
+        };
+        entry.admin_state = AdminState::Up;
+        // RFC 4271: ManualStart for admin-enabled peers
+        let _ = entry.peer_tx.send(if passive {
+            PeerOp::ManualStartPassive
+        } else {
+            PeerOp::ManualStart
+        });
+        true
     }
 
     fn init_configured_bmp_servers(&mut self) {
@@ -877,21 +933,13 @@ impl BgpServer {
     }
 
     /// Diff `old.bmp_servers` vs `new.bmp_servers` by address; spawn added,
-    /// drop removed, restart on statistics-timeout change. Called by
-    /// `commit_config`.
-    pub(crate) async fn reconfigure_bmp_servers(
-        &mut self,
-        old: &BgpConfig,
-        new: &BgpConfig,
-    ) -> Result<(), String> {
-        let mut new_by_addr: HashMap<SocketAddr, &BmpConfig> = HashMap::new();
-        for cfg in &new.bmp_servers {
-            let addr = cfg
-                .address
-                .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid BMP server address '{}': {}", cfg.address, e))?;
-            new_by_addr.insert(addr, cfg);
-        }
+    /// drop removed, restart on statistics-timeout change.
+    pub(crate) fn reconfigure_bmp_servers(&mut self, old: &BgpConfig, new: &BgpConfig) {
+        let new_by_addr: HashMap<SocketAddr, &BmpConfig> = new
+            .bmp_servers
+            .iter()
+            .filter_map(|c| c.address.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .collect();
         let old_by_addr: HashMap<SocketAddr, &BmpConfig> = old
             .bmp_servers
             .iter()
@@ -915,7 +963,6 @@ impl BgpServer {
             }
             self.spawn_single_bmp_task(*addr, stats);
         }
-        Ok(())
     }
 
     /// Spawn (or restart) a BMP task for `addr` with the given statistics
@@ -950,33 +997,23 @@ impl BgpServer {
 
     /// Diff `old.rpki_caches` vs `new.rpki_caches` by address. Spawns the RTR
     /// manager on first addition; sends `AddCache`/`RemoveCache` for deltas.
-    pub(crate) async fn reconfigure_rpki_caches(
-        &mut self,
-        old: &BgpConfig,
-        new: &BgpConfig,
-    ) -> Result<(), String> {
-        let mut new_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = HashMap::new();
-        for cfg in &new.rpki_caches {
-            let addr = cfg
-                .address
-                .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cfg.address, e))?;
-            rpki_cache_to_transport(cfg)?;
-            new_by_addr.insert(addr, cfg);
-        }
+    pub(crate) fn reconfigure_rpki_caches(&mut self, old: &BgpConfig, new: &BgpConfig) {
+        let new_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = new
+            .rpki_caches
+            .iter()
+            .filter_map(|c| c.address.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .collect();
         let old_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = old
             .rpki_caches
             .iter()
             .filter_map(|c| c.address.parse::<SocketAddr>().ok().map(|a| (a, c)))
             .collect();
 
-        if new_by_addr.is_empty() && old_by_addr.is_empty() {
-            return Ok(());
-        }
-
         for addr in old_by_addr.keys() {
             if !new_by_addr.contains_key(addr) {
-                self.stop_single_rpki_cache(*addr)?;
+                if let Err(e) = self.stop_single_rpki_cache(*addr) {
+                    error!(%addr, error = %e, "failed to remove RPKI cache");
+                }
             }
         }
 
@@ -984,10 +1021,10 @@ impl BgpServer {
             if old_by_addr.contains_key(addr) {
                 continue;
             }
-            self.spawn_single_rpki_cache(cfg)?;
-            let _ = addr;
+            if let Err(e) = self.spawn_single_rpki_cache(cfg) {
+                error!(%addr, error = %e, "failed to add RPKI cache");
+            }
         }
-        Ok(())
     }
 
     /// Send `AddCache` to the RTR manager for `cfg`, spawning the manager if

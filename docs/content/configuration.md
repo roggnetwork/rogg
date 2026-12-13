@@ -116,6 +116,8 @@ The block header is the peer's IP address (IPv4 or IPv6). Use `interface <name>`
 | `allow-automatic-stop` | bool | FSM `AutomaticStop` enabled. |
 | `send-notification-without-open` | bool | Send NOTIFICATION before OPEN. |
 
+Changing a peer resets its session, except for `admin-down`, `graceful-shutdown` and policy assignment, which apply to the running session.
+
 A peer cannot be both `rr-client` and `rs-client`. `rs-client` is also incompatible with receiving multiple paths (route servers use send-only ADD-PATH per RFC 7947).
 
 ### Family Block

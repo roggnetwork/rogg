@@ -36,7 +36,7 @@ use crate::telemetry::{MetricRecord, Unit};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 // Server operations sent from peer tasks to the main server loop
@@ -257,6 +257,7 @@ impl BgpServer {
         peer.conn.state = state;
         peer.conn.session = session;
         peer.conn.state_changed_at = Some(Instant::now());
+        peer.conn.established_at = (state == BgpState::Established).then(SystemTime::now);
         info!(%peer_ip, ?state, "peer state changed");
 
         // When peer becomes Established, send BMP PeerUp and propagate all routes
@@ -934,18 +935,31 @@ impl BgpServer {
         }
     }
 
+    /// Re-run import policy on one peer's adj-rib-in, on the routes at
+    /// `keys` or on all of them.
+    pub(super) fn reapply_import_policy(
+        &mut self,
+        peer_ip: IpAddr,
+        keys: Option<&[RouteKey]>,
+    ) -> RouteDelta {
+        let local_asn = self.config.asn;
+        let vrp_table = &self.vrp_table;
+        let Some(peer) = self.peers.get(&peer_ip) else {
+            return RouteDelta::new();
+        };
+        let import_policies = &peer.import_policies;
+        self.rib.reimport(peer_ip, keys, |route_key, path| {
+            apply_import(vrp_table, local_asn, import_policies, route_key, path)
+        })
+    }
+
     /// Re-run import policy on every peer's adj-rib-in, on the routes at
     /// `keys` or on all of them.
     pub(super) fn reevaluate_routes(&mut self, keys: Option<&[RouteKey]>) -> RouteDelta {
-        let local_asn = self.config.asn;
-        let vrp_table = &self.vrp_table;
+        let peer_ips: Vec<IpAddr> = self.peers.keys().copied().collect();
         let mut delta = RouteDelta::new();
-        for (&peer_ip, peer) in &self.peers {
-            let import_policies = &peer.import_policies;
-            let peer_delta = self.rib.reimport(peer_ip, keys, |route_key, path| {
-                apply_import(vrp_table, local_asn, import_policies, route_key, path)
-            });
-            delta.extend(peer_delta);
+        for peer_ip in peer_ips {
+            delta.extend(self.reapply_import_policy(peer_ip, keys));
         }
         delta
     }
