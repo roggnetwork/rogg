@@ -24,6 +24,10 @@ use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMess
 #[allow(hidden_glob_reexports)]
 use rogg::conf::bgp::PeerConfig;
 use std::net::Ipv4Addr;
+#[cfg(target_os = "linux")]
+use tokio::net::{TcpSocket, TcpStream};
+#[cfg(target_os = "linux")]
+use tokio::time::timeout;
 
 /// Wait until the server emitted a collision metric for the fake peer.
 /// The collision FSM has no externally visible state transitions while a
@@ -162,6 +166,60 @@ async fn test_collision_connect_state() {
     // Verify session established on incoming connection
     // Without fix: incoming was dropped, this will timeout
     poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
+}
+
+/// RFC 4271 Section 6.8: an inbound connection that arrives while our dial is
+/// still in flight is held, and the dial goes on. The peer may already see our
+/// dial as its inbound connection and resolve the collision on it.
+// Linux only: a full accept queue drops SYNs, which stalls the dial.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_collision_while_dialing() {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.3:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(0).unwrap();
+    let listen_addr = listener.local_addr().unwrap();
+    let filler = TcpStream::connect(listen_addr).await.unwrap();
+
+    let mut peer = FakePeer::new("127.0.0.3:0", 65002).await;
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    config.connect_retry_secs = 20;
+    config
+        .insert_peer(PeerConfig {
+            address: "127.0.0.3".to_string(),
+            port: listen_addr.port(),
+            ..Default::default()
+        })
+        .unwrap();
+    let server = start_test_server(config).await;
+    poll_peer_state(&server, BgpState::Connect).await;
+
+    let mut candidate = peer.connect_again(&server).await;
+    poll_collision_event(&server, metrics::COLLISION_DETECTED_COUNT).await;
+
+    // Free the accept queue; the dial completes on a SYN retransmit
+    let (queued, _) = listener.accept().await.unwrap();
+    assert_eq!(queued.peer_addr().unwrap(), filler.local_addr().unwrap());
+    let (dialed, _) = timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("dial was cancelled")
+        .unwrap();
+    peer.stream = Some(dialed);
+    peer.read_open().await;
+
+    // The peer resolves on its side; the candidate wins (3.3.3.3 > 1.1.1.1)
+    candidate
+        .send_open(65002, Ipv4Addr::new(3, 3, 3, 3), 300)
+        .await;
+    let notif = peer.read_notification().await;
+    assert_eq!(
+        notif.error(),
+        &BgpError::Cease(CeaseSubcode::ConnectionCollisionResolution)
+    );
+    candidate.read_open().await;
+    candidate.read_keepalive().await;
+    candidate.send_keepalive().await;
+    poll_peers(&server, vec![candidate.to_peer(BgpState::Established)]).await;
 }
 
 /// RFC 4271 6.8: the peer's first OPEN resolves the collision; higher BGP ID
