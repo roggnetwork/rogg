@@ -129,9 +129,14 @@ impl TestServer {
             .unwrap_or_else(|e| panic!("parse {}: {}", path.display(), e))
     }
 
+    /// Path to the `rogg.conf` this server commits to.
+    pub fn config_path(&self) -> PathBuf {
+        self.config_dir.path().join("rogg.conf")
+    }
+
     /// True if `rogg.conf` exists on disk for this server.
     pub fn rogg_conf_exists(&self) -> bool {
-        self.config_dir.path().join("rogg.conf").exists()
+        self.config_path().exists()
     }
 
     /// Path to snapshot file at `index` (e.g. `rogg.1.conf`).
