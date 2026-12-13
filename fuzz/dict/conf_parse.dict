@@ -40,7 +40,6 @@
 "foo"
 "ge"
 "graceful-shutdown"
-"grpc-listen-addr"
 "has-asn"
 "hold-time"
 "idle-hold-time-secs"

@@ -12,21 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::conf::language::{self, Service};
+use crate::conf::fs::read_service_block;
+use crate::conf::language::{self, lines, stmts, Item, Root, Service};
 use crate::conf::language_bgp::{
-    AddPathSendMode as LangAddPathSendMode, AsPathSetBlock, BgpLsBlock, BgpServiceBody,
-    BmpServerBlock, CloudwatchEmfBlock, CommunityOp, CommunityOpKind, CommunitySetBlock,
-    Disposition, ExtCommunitySetBlock, FamilyBlock, FamilyDirective, LargeCommunitySetBlock,
-    MasklengthRange, MatchClause, MatchOptionKind, MatchSetRef, MaxPrefixActionKind, MedSet,
-    NeighborSetBlock, OriginateRoute, PeerBlock, PolicyBlock, PolicyRule, PrefixListBlock,
-    PrefixListEntry, PrometheusBlock, RpkiCacheBlock, RpkiValidationKind, SetClause, Setting,
-    StatementBlock, TelemetryBlock,
+    AddPathSendMode as LangAddPathSendMode, AsPathSetBlock, BgpLsBlock, BgpLsStmt, BgpServiceBody,
+    BmpServerBlock, BmpServerStmt, BodyStmt, CloudwatchEmfBlock, CloudwatchEmfStmt, CommunityOp,
+    CommunityOpKind, CommunitySetBlock, Disposition, ExtCommunitySetBlock, FamilyBlock,
+    FamilyDirective, GracefulRestartBlock, GracefulRestartStmt, JsonBlock, LargeCommunitySetBlock,
+    LlgrBlock, LlgrStmt, MasklengthRange, MatchClause, MatchOptionKind, MatchSetRef,
+    MaxPrefixActionKind, MedSet, NeighborSetBlock, OriginateLsBlock, OriginateLsRoute,
+    OriginateRoute, PeerBlock, PeerStmt, PolicyBlock, PolicyRule, PrefixListBlock, PrefixListEntry,
+    PrometheusBlock, PrometheusStmt, RpkiCacheBlock, RpkiCacheStmt, RpkiValidationKind, SetClause,
+    Setting, StatementBlock, StatementStmt, TelemetryBlock, TelemetryStmt,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::time::Duration;
 use tracing::error;
 
@@ -295,7 +299,22 @@ impl Default for GracefulRestartConfig {
     }
 }
 
-const MAX_LLGR_STALE_TIME: u32 = 0xFFFFFF; // 24-bit max
+/// Largest Restart Time, 12 bits (RFC 4724).
+const MAX_GR_RESTART_TIME: u16 = 4095;
+
+/// Largest Long-lived Stale Time, 24 bits (RFC 9494).
+const MAX_LLGR_STALE_TIME: u32 = 0xFFFFFF;
+
+/// Fail when an LLGR stale time doesn't fit in 24 bits.
+fn validate_llgr_stale_time(llgr: &LlgrConfig) -> Result<(), String> {
+    match llgr.stale_time {
+        Some(stale_time) if stale_time > MAX_LLGR_STALE_TIME => Err(format!(
+            "LLGR stale_time {} exceeds 24-bit maximum ({})",
+            stale_time, MAX_LLGR_STALE_TIME
+        )),
+        _ => Ok(()),
+    }
+}
 
 fn default_llgr_enabled() -> bool {
     true
@@ -509,8 +528,8 @@ pub struct PeerConfig {
     #[serde(default)]
     pub afi_safis: Vec<AfiSafiConfig>,
     /// Administratively shut down. When true the peer task does not auto-start
-    /// and active sessions are stopped. Persisted so DisablePeer survives a
-    /// SaveConfig + restart cycle.
+    /// and active sessions are stopped. DisablePeer saves it, so it survives
+    /// a restart.
     #[serde(default)]
     pub admin_down: bool,
 }
@@ -544,6 +563,28 @@ fn default_port() -> u16 {
 }
 
 impl PeerConfig {
+    /// Whether changing to `new` needs a session reset. The name, admin-down,
+    /// graceful shutdown and per-family policies apply to a running session.
+    pub fn needs_session_reset(&self, new: &PeerConfig) -> bool {
+        let strip = |peer: &PeerConfig| {
+            let mut peer = peer.clone();
+            peer.name.clear();
+            peer.admin_down = false;
+            peer.graceful_shutdown = false;
+            // No families means IPv4 unicast (RFC 4760).
+            if peer.afi_safis.is_empty() {
+                peer.afi_safis
+                    .push(AfiSafiConfig::new(Afi::Ipv4, Safi::Unicast));
+            }
+            for family in &mut peer.afi_safis {
+                family.import_policy.clear();
+                family.export_policy.clear();
+            }
+            peer
+        };
+        strip(self) != strip(new)
+    }
+
     /// A peer at `address` in `asn`, named after its address, with defaults
     /// for everything else.
     pub fn new(addr: IpAddr, asn: u32) -> Self {
@@ -637,6 +678,17 @@ impl PeerConfig {
         self.afi_safis.iter().map(|c| c.afi_safi()).collect()
     }
 
+    /// AFI/SAFIs to advertise in our OPEN. Configured families if any are
+    /// listed, otherwise IPv4 Unicast as the implicit default.
+    pub fn advertised_afi_safis(&self) -> Vec<AfiSafi> {
+        let configured = self.afi_safi_list();
+        if configured.is_empty() {
+            vec![AfiSafi::new(Afi::Ipv4, Safi::Unicast)]
+        } else {
+            configured
+        }
+    }
+
     /// Get the effective max_prefix setting for a given address family.
     /// Returns the per-family override if present, else the peer-level default.
     pub fn effective_max_prefix(&self, family: &AfiSafi) -> Option<MaxPrefixSetting> {
@@ -686,15 +738,14 @@ impl PeerConfig {
                 "rs-client peers must not use add-path-receive (route server uses send-only ADD-PATH mode per RFC 7947)".to_string(),
             );
         }
+        if self.graceful_restart.restart_time > MAX_GR_RESTART_TIME {
+            return Err(format!(
+                "graceful-restart restart_time {} exceeds 12-bit maximum ({})",
+                self.graceful_restart.restart_time, MAX_GR_RESTART_TIME
+            ));
+        }
         if let Some(llgr) = &self.llgr {
-            if let Some(stale_time) = llgr.stale_time {
-                if stale_time > MAX_LLGR_STALE_TIME {
-                    return Err(format!(
-                        "LLGR stale_time {} exceeds 24-bit maximum ({})",
-                        stale_time, MAX_LLGR_STALE_TIME
-                    ));
-                }
-            }
+            validate_llgr_stale_time(llgr)?;
             if llgr.enabled && !self.graceful_restart.enabled {
                 return Err(
                     "LLGR requires graceful-restart to be enabled (RFC 9494 Section 4.5)"
@@ -759,7 +810,7 @@ impl Default for PeerConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct BmpConfig {
     pub addr: String,
     /// Statistics reporting interval in seconds. 0 or None disables statistics.
@@ -799,7 +850,7 @@ impl std::str::FromStr for TransportType {
 }
 
 /// Configuration for an RPKI cache server (RTR, RFC 8210).
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct RpkiCacheConfig {
     /// Address in "host:port" format (e.g. "127.0.0.1:8282").
@@ -831,7 +882,7 @@ pub struct RpkiCacheConfig {
 }
 
 /// Container for all defined sets used in policy matching (YAML representation)
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct DefinedSetsConfig {
     #[serde(default)]
@@ -849,14 +900,14 @@ pub struct DefinedSetsConfig {
 }
 
 /// Named prefix set with masklength range support (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct PrefixSetConfig {
     pub name: String,
     pub prefixes: Vec<PrefixMatchConfig>,
 }
 
 /// Prefix with optional masklength range (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct PrefixMatchConfig {
     /// CIDR prefix like "10.0.0.0/8"
@@ -867,42 +918,42 @@ pub struct PrefixMatchConfig {
 }
 
 /// Named neighbor (IP address) set (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct NeighborSetConfig {
     pub name: String,
     pub neighbors: Vec<String>,
 }
 
 /// Named AS path set with regex patterns (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AsPathSetConfig {
     pub name: String,
     pub patterns: Vec<String>,
 }
 
 /// Named community set (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct CommunitySetConfig {
     pub name: String,
     pub communities: Vec<String>,
 }
 
 /// Named extended community set (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ExtCommunitySetConfig {
     pub name: String,
     pub ext_communities: Vec<String>,
 }
 
 /// Named large community set (YAML representation)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct LargeCommunitySetConfig {
     pub name: String,
     pub large_communities: Vec<String>,
 }
 
 /// Enum wrapper for any defined set config type (used in management API)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DefinedSetConfig {
     PrefixSet(PrefixSetConfig),
     NeighborSet(NeighborSetConfig),
@@ -923,17 +974,48 @@ impl DefinedSetConfig {
             DefinedSetConfig::LargeCommunitySet(c) => &c.name,
         }
     }
+
+    /// The set's block in `service bgp`.
+    pub fn block(&self) -> Result<BodyStmt, String> {
+        Ok(match self {
+            DefinedSetConfig::PrefixSet(set) => BodyStmt::PrefixList(prefix_set_to_block(set)?),
+            DefinedSetConfig::NeighborSet(set) => BodyStmt::NeighborSet(NeighborSetBlock {
+                name: set.name.clone(),
+                items: lines(set.neighbors.iter().cloned()),
+            }),
+            DefinedSetConfig::AsPathSet(set) => BodyStmt::AsPathSet(AsPathSetBlock {
+                name: set.name.clone(),
+                items: lines(set.patterns.iter().cloned()),
+            }),
+            DefinedSetConfig::CommunitySet(set) => BodyStmt::CommunitySet(CommunitySetBlock {
+                name: set.name.clone(),
+                items: lines(set.communities.iter().cloned()),
+            }),
+            DefinedSetConfig::ExtCommunitySet(set) => {
+                BodyStmt::ExtCommunitySet(ExtCommunitySetBlock {
+                    name: set.name.clone(),
+                    items: lines(set.ext_communities.iter().cloned()),
+                })
+            }
+            DefinedSetConfig::LargeCommunitySet(set) => {
+                BodyStmt::LargeCommunitySet(LargeCommunitySetBlock {
+                    name: set.name.clone(),
+                    items: lines(set.large_communities.iter().cloned()),
+                })
+            }
+        })
+    }
 }
 
 /// Named policy definition from YAML config
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct PolicyDefinitionConfig {
     pub name: String,
     pub statements: Vec<StatementConfig>,
 }
 
 /// Statement definition from YAML
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct StatementConfig {
     #[serde(default)]
     pub name: Option<String>,
@@ -943,7 +1025,7 @@ pub struct StatementConfig {
 }
 
 /// Conditions that must match for a statement to apply
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ConditionsConfig {
     #[serde(default)]
@@ -988,7 +1070,7 @@ pub struct ConditionsConfig {
 }
 
 /// Reference to a defined set with match option
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct MatchSetRefConfig {
     pub set_name: String,
@@ -1022,7 +1104,7 @@ pub enum RpkiValidationConfig {
 }
 
 /// Actions to apply when conditions match
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ActionsConfig {
     #[serde(default)]
@@ -1044,7 +1126,7 @@ pub struct ActionsConfig {
 }
 
 /// MED action
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum MedActionConfig {
     /// Simple set: med: 100
@@ -1054,7 +1136,7 @@ pub enum MedActionConfig {
 }
 
 /// Community action
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct CommunityActionConfig {
     /// Operation: "add", "remove", "replace"
     pub operation: String,
@@ -1063,7 +1145,7 @@ pub struct CommunityActionConfig {
 }
 
 /// Extended Community action
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ExtCommunityActionConfig {
     /// Operation: "add", "remove", "replace"
     pub operation: String,
@@ -1072,7 +1154,7 @@ pub struct ExtCommunityActionConfig {
 }
 
 /// Large Community action
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct LargeCommunityActionConfig {
     /// Operation: "add", "remove", "replace"
     pub operation: String,
@@ -1081,7 +1163,7 @@ pub struct LargeCommunityActionConfig {
 }
 
 /// BGP-LS operational configuration (RFC 9552).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BgpLsConfig {
     /// Maximum number of LS NLRIs in Loc-RIB. 0 = unlimited.
@@ -1122,15 +1204,13 @@ pub fn default_prometheus_listen() -> String {
     "127.0.0.1:9273".to_string()
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct BgpConfig {
     pub asn: u32,
     #[serde(default = "default_listen_addr")]
     pub listen_addr: String,
     pub router_id: Ipv4Addr,
-    #[serde(default = "default_grpc_listen_addr")]
-    pub grpc_listen_addr: String,
     #[serde(default = "default_hold_time")]
     pub hold_time_secs: u16,
     #[serde(default = "default_connect_retry_time")]
@@ -1169,11 +1249,12 @@ pub struct BgpConfig {
     /// BGP-LS operational configuration (RFC 9552).
     #[serde(default)]
     pub bgp_ls: BgpLsConfig,
-    /// Static prefixes injected into the loc-rib at startup. Each entry pairs a
-    /// prefix with its forwarding next-hop. Validated when the daemon parses
-    /// the config; bad entries log a warning and are skipped at injection time.
+    /// Routes we originate, with their path attributes.
     #[serde(default)]
     pub originate: Vec<OriginateRoute>,
+    /// BGP-LS routes we originate, with their BGP-LS attribute.
+    #[serde(default)]
+    pub originate_ls: Vec<OriginateLsRoute>,
     /// Metric emission. None = no telemetry.
     #[serde(default)]
     pub telemetry: Option<TelemetryConfig>,
@@ -1181,10 +1262,6 @@ pub struct BgpConfig {
 
 fn default_listen_addr() -> String {
     "0.0.0.0:179".to_string()
-}
-
-fn default_grpc_listen_addr() -> String {
-    "127.0.0.1:50051".to_string()
 }
 
 /// RFC 4271 Section 4.2: Hold Time is 0 or at least 3 seconds.
@@ -1248,10 +1325,11 @@ impl BgpConfig {
             .unwrap_or_else(|| format!("bgpgg version {}", env!("CARGO_PKG_VERSION")))
     }
 
-    /// Load configuration from a rogg.conf file.
-    pub fn from_conf_file(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let contents = fs::read_to_string(path)?;
-        Self::from_conf_str(&contents)
+    /// Load the `service bgp` block of a rogg.conf file. Other blocks are
+    /// not parsed.
+    pub fn from_conf_file(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let text = read_service_block(path, "bgp")?.ok_or("missing 'service bgp' block")?;
+        Self::from_conf_str(&text)
     }
 
     /// Append a peer, named after its address if unnamed. Errors if the
@@ -1290,16 +1368,55 @@ impl BgpConfig {
         Some(self.peers.remove(pos))
     }
 
+    /// Validate peers and the BMP, RPKI and Prometheus addresses.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(llgr) = &self.llgr {
+            validate_llgr_stale_time(llgr)?;
+        }
+        for peer in &self.peers {
+            peer.validate()
+                .map_err(|e| format!("peer {}: {}", peer.addr, e))?;
+        }
+        for bmp in &self.bmp_servers {
+            bmp.addr
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("invalid BMP server address '{}': {}", bmp.addr, e))?;
+        }
+        for cache in &self.rpki_caches {
+            cache
+                .addr
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cache.addr, e))?;
+        }
+        if let Some(prometheus) = self
+            .telemetry
+            .as_ref()
+            .and_then(|telemetry| telemetry.prometheus.as_ref())
+        {
+            prometheus.listen.parse::<SocketAddr>().map_err(|e| {
+                format!(
+                    "invalid prometheus listen address '{}': {}",
+                    prometheus.listen, e
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// Parse a rogg.conf string into a BgpConfig.
     pub fn from_conf_str(input: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let root = language::parse(input)?;
-        let Service::Bgp(bgp) = root.services.first().ok_or("missing 'service bgp' block")?;
+        let bgp = root.bgp().ok_or("missing 'service bgp' block")?;
+        Ok(BgpConfig::from_body(bgp)?)
+    }
 
+    /// The config a `service bgp` block describes.
+    pub fn from_body(bgp: &BgpServiceBody) -> Result<Self, String> {
         let mut config = BgpConfig::default();
         let mut has_asn = false;
         let mut has_router_id = false;
 
-        for setting in &bgp.settings {
+        for setting in bgp.settings() {
             match setting {
                 Setting::Asn(val) => {
                     config.asn = *val;
@@ -1310,7 +1427,6 @@ impl BgpConfig {
                     has_router_id = true;
                 }
                 Setting::ListenAddr(val) => config.listen_addr = val.clone(),
-                Setting::GrpcListenAddr(val) => config.grpc_listen_addr = val.clone(),
                 Setting::LogLevel(val) => config.log_level = val.clone(),
                 Setting::HoldTime(val) => config.hold_time_secs = *val,
                 Setting::ConnectRetry(val) => config.connect_retry_secs = *val,
@@ -1318,89 +1434,91 @@ impl BgpConfig {
                 Setting::SysName(val) => config.sys_name = Some(val.clone()),
                 Setting::SysDescr(val) => config.sys_descr = Some(val.clone()),
                 Setting::EnhancedRrStaleTtl(val) => config.enhanced_rr_stale_ttl = Some(*val),
-                Setting::Originate(route) => config.originate.push(route.clone()),
+                Setting::Originate(route) => config.originate.push(route.as_ref().clone()),
                 _ => {}
             }
         }
 
-        if let Some(bgp_ls) = &bgp.bgp_ls {
-            config.bgp_ls.instance_id = bgp_ls.instance_id;
+        if let Some(bgp_ls) = bgp.bgp_ls() {
+            config.bgp_ls.instance_id = bgp_ls.instance_id().unwrap_or_default();
+            config.bgp_ls.max_ls_entries = bgp_ls.max_ls_entries().unwrap_or_default();
         }
+        config.originate_ls = bgp.originate_ls().map(OriginateLsBlock::route).collect();
 
-        if let Some(telemetry_block) = &bgp.telemetry {
+        if let Some(telemetry_block) = bgp.telemetry() {
             config.telemetry = Some(telemetry_config_from_block(telemetry_block));
         }
+        config.llgr = bgp.llgr().map(llgr_config);
 
         if !has_asn {
-            return Err("missing required field 'asn'".into());
+            return Err("missing required field 'asn'".to_string());
         }
         if !has_router_id {
-            return Err("missing required field 'router-id'".into());
+            return Err("missing required field 'router-id'".to_string());
         }
         if (1..MIN_HOLD_TIME_SECS).contains(&config.hold_time_secs) {
             return Err(format!(
                 "hold-time must be 0 or at least {}, got {}",
                 MIN_HOLD_TIME_SECS, config.hold_time_secs
-            )
-            .into());
+            ));
         }
         // RFC 6286 2.2: a zero BGP Identifier is rejected by every peer
         if config.router_id.is_unspecified() {
-            return Err("router-id must not be 0.0.0.0".into());
+            return Err("router-id must not be 0.0.0.0".to_string());
         }
 
-        for peer_block in &bgp.peers {
+        for peer_block in bgp.peers() {
             config.insert_peer(peer_config_from_block(peer_block)?)?;
         }
 
-        for prefix_list_block in &bgp.prefix_lists {
+        for prefix_list_block in bgp.prefix_lists() {
             config
                 .defined_sets
                 .prefix_sets
                 .push(prefix_list_block_to_set(prefix_list_block));
         }
-        for block in &bgp.neighbor_sets {
+        for block in bgp.neighbor_sets() {
             config
                 .defined_sets
                 .neighbor_sets
                 .push(neighbor_set_block_to_config(block));
         }
-        for block in &bgp.as_path_sets {
+        for block in bgp.as_path_sets() {
             config
                 .defined_sets
                 .as_path_sets
                 .push(as_path_set_block_to_config(block));
         }
-        for block in &bgp.community_sets {
+        for block in bgp.community_sets() {
             config
                 .defined_sets
                 .community_sets
                 .push(community_set_block_to_config(block));
         }
-        for block in &bgp.ext_community_sets {
+        for block in bgp.ext_community_sets() {
             config
                 .defined_sets
                 .ext_community_sets
                 .push(ext_community_set_block_to_config(block));
         }
-        for block in &bgp.large_community_sets {
+        for block in bgp.large_community_sets() {
             config
                 .defined_sets
                 .large_community_sets
                 .push(large_community_set_block_to_config(block));
         }
 
-        for policy_block in &bgp.policies {
+        for policy_block in bgp.policies() {
             config
                 .policy_definitions
                 .push(policy_block_to_definition(policy_block)?);
         }
 
-        for bmp_block in &bgp.bmp_servers {
+        for bmp_block in bgp.bmp_servers() {
             config.bmp_servers.push(bmp_config_from_block(bmp_block));
         }
 
-        for rpki_block in &bgp.rpki_caches {
+        for rpki_block in bgp.rpki_caches() {
             config.rpki_caches.push(rpki_config_from_block(rpki_block));
         }
 
@@ -1414,7 +1532,6 @@ impl Default for BgpConfig {
             asn: 65000,
             listen_addr: "0.0.0.0:179".to_string(),
             router_id: Ipv4Addr::new(1, 1, 1, 1),
-            grpc_listen_addr: default_grpc_listen_addr(),
             hold_time_secs: default_hold_time(),
             connect_retry_secs: default_connect_retry_time(),
             peers: Vec::new(),
@@ -1430,36 +1547,31 @@ impl Default for BgpConfig {
             enhanced_rr_stale_ttl: default_enhanced_rr_stale_ttl(),
             bgp_ls: BgpLsConfig::default(),
             originate: Vec::new(),
+            originate_ls: Vec::new(),
             telemetry: None,
         }
     }
 }
 
 impl BgpConfig {
-    /// Render this config back into a brace-format `rogg.conf` string. Used by the
-    /// daemon's `GetRunningConfig` RPC so ggsh can fetch the running state.
-    ///
-    /// Only fields covered by the current config language grammar are emitted;
-    /// richer BgpConfig-only fields (bmp_servers, defined_sets, etc.) are omitted
-    /// because the language doesn't express them yet.
-    pub fn to_conf_str(&self) -> String {
-        let body = self.to_bgp_service_body();
-        let root = crate::conf::language::Root {
-            services: vec![crate::conf::language::Service::Bgp(body)],
+    /// This config as `rogg.conf` text.
+    pub fn to_conf_str(&self) -> Result<String, String> {
+        let root = Root {
+            items: vec![
+                Item::Stmt(Service::Bgp(self.to_bgp_service_body()?)),
+                Item::Newline,
+            ],
         };
-        root.to_string()
+        Ok(root.to_string())
     }
 
     /// Convert this BgpConfig back into a language-level `BgpServiceBody` AST.
     /// Settings at their default values are omitted so a parse-then-render
     /// round-trip preserves the source file's explicit-setting set.
-    pub fn to_bgp_service_body(&self) -> BgpServiceBody {
+    pub fn to_bgp_service_body(&self) -> Result<BgpServiceBody, String> {
         let mut settings = vec![Setting::Asn(self.asn), Setting::RouterId(self.router_id)];
         if self.listen_addr != default_listen_addr() {
             settings.push(Setting::ListenAddr(self.listen_addr.clone()));
-        }
-        if self.grpc_listen_addr != default_grpc_listen_addr() {
-            settings.push(Setting::GrpcListenAddr(self.grpc_listen_addr.clone()));
         }
         if self.log_level != default_log_level() {
             settings.push(Setting::LogLevel(self.log_level.clone()));
@@ -1485,104 +1597,131 @@ impl BgpConfig {
             }
         }
         for route in &self.originate {
-            settings.push(Setting::Originate(route.clone()));
+            settings.push(Setting::Originate(Box::new(route.clone())));
         }
 
-        let peers = self
-            .peers
-            .iter()
-            .map(|p| PeerBlock {
-                name: p.name.clone(),
-                settings: peer_settings_from_config(p),
-                families: families_from_peer_config(p),
-            })
-            .collect();
-
-        // Prefix sets: emit only entries the grammar can express. Sets that
-        // become empty after filtering masklength-range entries are dropped.
-        let prefix_lists = self
-            .defined_sets
+        let mut blocks: Vec<BodyStmt> = Vec::new();
+        blocks.extend(
+            self.peers
+                .iter()
+                .map(|peer| BodyStmt::Peer(peer_block_from_config(peer))),
+        );
+        blocks.extend(
+            self.bmp_servers
+                .iter()
+                .map(|bmp| BodyStmt::BmpServer(bmp_block_from_config(bmp))),
+        );
+        blocks.extend(
+            self.rpki_caches
+                .iter()
+                .map(|rpki| BodyStmt::RpkiCache(rpki_block_from_config(rpki))),
+        );
+        for policy in &self.policy_definitions {
+            blocks.push(BodyStmt::Policy(policy_definition_to_block(policy)?));
+        }
+        let sets = &self.defined_sets;
+        let defined_sets = sets
             .prefix_sets
             .iter()
-            .filter_map(prefix_set_to_block)
-            .collect();
-        let neighbor_sets = self
-            .defined_sets
-            .neighbor_sets
-            .iter()
-            .map(neighbor_set_config_to_block)
-            .collect();
-        let as_path_sets = self
-            .defined_sets
-            .as_path_sets
-            .iter()
-            .map(as_path_set_config_to_block)
-            .collect();
-        let community_sets = self
-            .defined_sets
-            .community_sets
-            .iter()
-            .map(community_set_config_to_block)
-            .collect();
-        let ext_community_sets = self
-            .defined_sets
-            .ext_community_sets
-            .iter()
-            .map(ext_community_set_config_to_block)
-            .collect();
-        let large_community_sets = self
-            .defined_sets
-            .large_community_sets
-            .iter()
-            .map(large_community_set_config_to_block)
-            .collect();
-
-        // Policies: skip any whose statements fall outside the rogg.conf
-        // subset (rich condition kinds, attribute-rewriting actions, etc.).
-        let policies = self
-            .policy_definitions
-            .iter()
-            .filter_map(policy_definition_to_block)
-            .collect();
-
-        let bmp_servers = self.bmp_servers.iter().map(bmp_block_from_config).collect();
-
-        let rpki_caches = self
-            .rpki_caches
-            .iter()
-            .map(rpki_block_from_config)
-            .collect();
-
-        let bgp_ls = if self.bgp_ls.instance_id != 0 {
-            Some(BgpLsBlock {
-                instance_id: self.bgp_ls.instance_id,
-            })
-        } else {
-            None
-        };
-
-        let telemetry = self.telemetry.as_ref().map(telemetry_block_from_config);
-
-        BgpServiceBody {
-            settings,
-            peers,
-            policies,
-            prefix_lists,
-            neighbor_sets,
-            as_path_sets,
-            community_sets,
-            ext_community_sets,
-            large_community_sets,
-            bmp_servers,
-            rpki_caches,
-            bgp_ls,
-            telemetry,
+            .cloned()
+            .map(DefinedSetConfig::PrefixSet)
+            .chain(
+                sets.neighbor_sets
+                    .iter()
+                    .cloned()
+                    .map(DefinedSetConfig::NeighborSet),
+            )
+            .chain(
+                sets.as_path_sets
+                    .iter()
+                    .cloned()
+                    .map(DefinedSetConfig::AsPathSet),
+            )
+            .chain(
+                sets.community_sets
+                    .iter()
+                    .cloned()
+                    .map(DefinedSetConfig::CommunitySet),
+            )
+            .chain(
+                sets.ext_community_sets
+                    .iter()
+                    .cloned()
+                    .map(DefinedSetConfig::ExtCommunitySet),
+            )
+            .chain(
+                sets.large_community_sets
+                    .iter()
+                    .cloned()
+                    .map(DefinedSetConfig::LargeCommunitySet),
+            );
+        for set in defined_sets {
+            blocks.push(set.block()?);
         }
+        let bgp_ls = [
+            (self.bgp_ls.instance_id != 0)
+                .then_some(BgpLsStmt::InstanceId(self.bgp_ls.instance_id)),
+            (self.bgp_ls.max_ls_entries != 0)
+                .then_some(BgpLsStmt::MaxLsEntries(self.bgp_ls.max_ls_entries)),
+        ];
+        if bgp_ls.iter().any(Option::is_some) {
+            blocks.push(BodyStmt::BgpLs(BgpLsBlock {
+                items: lines(bgp_ls.into_iter().flatten()),
+            }));
+        }
+        blocks.extend(
+            self.originate_ls
+                .iter()
+                .map(|route| BodyStmt::OriginateLs(OriginateLsBlock::from(route))),
+        );
+        if let Some(telemetry) = &self.telemetry {
+            blocks.push(BodyStmt::Telemetry(telemetry_block_from_config(telemetry)));
+        }
+        if let Some(llgr) = &self.llgr {
+            blocks.push(BodyStmt::Llgr(llgr_block(llgr)));
+        }
+
+        // Settings first, then each block after a blank line.
+        let mut items = lines(settings.into_iter().map(BodyStmt::Setting));
+        for block in blocks {
+            language::push_block(&mut items, block);
+        }
+        Ok(BgpServiceBody { items })
     }
 }
 
-/// Emit the subset of PeerConfig fields that the language currently represents.
-/// The name is the block header, not a setting.
+/// The `peer` block for `peer`.
+pub fn peer_block_from_config(peer: &PeerConfig) -> PeerBlock {
+    let mut stmts: Vec<PeerStmt> = peer_settings_from_config(peer)
+        .into_iter()
+        .map(PeerStmt::Setting)
+        .collect();
+    if let Some(setting) = &peer.max_prefix {
+        let (limit, action) = max_prefix_to_lang(setting);
+        stmts.push(PeerStmt::MaxPrefix { limit, action });
+    }
+    if peer.add_path_send != AddPathSend::default() {
+        stmts.push(PeerStmt::AddPathSend(add_path_send_to_lang(
+            peer.add_path_send,
+        )));
+    }
+    let mut items = lines(stmts);
+    if let Some(block) = graceful_restart_block(&peer.graceful_restart) {
+        language::push_block(&mut items, PeerStmt::GracefulRestart(block));
+    }
+    if let Some(llgr) = &peer.llgr {
+        language::push_block(&mut items, PeerStmt::Llgr(llgr_block(llgr)));
+    }
+    for family in families_from_peer_config(peer) {
+        language::push_block(&mut items, PeerStmt::Family(family));
+    }
+    PeerBlock {
+        name: peer.name.clone(),
+        items,
+    }
+}
+
+/// The settings of a `peer` block. The name is the block header.
 fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
     let mut out = vec![Setting::Address(match &peer.interface {
         Some(interface) => format!("{}%{}", peer.addr, interface),
@@ -1650,104 +1789,114 @@ fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
     if peer.admin_down {
         out.push(Setting::AdminDown(true));
     }
+    if peer.add_path_receive {
+        out.push(Setting::AddPathReceive(true));
+    }
     out
 }
 
-fn bmp_block_from_config(cfg: &BmpConfig) -> BmpServerBlock {
+/// The `bmp-server` block for `cfg`.
+pub fn bmp_block_from_config(cfg: &BmpConfig) -> BmpServerBlock {
     BmpServerBlock {
         addr: cfg.addr.clone(),
-        statistics_timeout: cfg.statistics_timeout,
+        items: lines(cfg.statistics_timeout.map(BmpServerStmt::StatisticsTimeout)),
     }
 }
 
 fn telemetry_config_from_block(block: &TelemetryBlock) -> TelemetryConfig {
-    let sink = if block.json {
+    let sink = if block.json() {
         Some(TelemetrySink::Json)
     } else {
         block
-            .cloudwatch_emf
-            .as_ref()
-            .map(|emf| TelemetrySink::CloudwatchEmf {
-                namespace: emf.namespace.clone(),
+            .cloudwatch_emf()
+            .and_then(CloudwatchEmfBlock::namespace)
+            .map(|namespace| TelemetrySink::CloudwatchEmf {
+                namespace: namespace.to_string(),
             })
     };
-    let prometheus = block.prometheus.as_ref().map(|prom| PrometheusConfig {
+    let prometheus = block.prometheus().map(|prom| PrometheusConfig {
         listen: prom
-            .listen
-            .clone()
-            .unwrap_or_else(default_prometheus_listen),
+            .listen()
+            .map_or_else(default_prometheus_listen, str::to_string),
     });
     TelemetryConfig { sink, prometheus }
 }
 
 fn telemetry_block_from_config(cfg: &TelemetryConfig) -> TelemetryBlock {
-    let mut block = match &cfg.sink {
-        Some(TelemetrySink::Json) => TelemetryBlock {
-            json: true,
-            ..Default::default()
-        },
-        Some(TelemetrySink::CloudwatchEmf { namespace }) => TelemetryBlock {
-            cloudwatch_emf: Some(CloudwatchEmfBlock {
-                namespace: namespace.clone(),
-            }),
-            ..Default::default()
-        },
-        None => TelemetryBlock::default(),
-    };
-    block.prometheus = cfg.prometheus.as_ref().map(|prom| PrometheusBlock {
+    let mut stmts = Vec::new();
+    match &cfg.sink {
+        Some(TelemetrySink::Json) => stmts.push(TelemetryStmt::Json(JsonBlock::default())),
+        Some(TelemetrySink::CloudwatchEmf { namespace }) => {
+            stmts.push(TelemetryStmt::CloudwatchEmf(CloudwatchEmfBlock {
+                items: lines([CloudwatchEmfStmt::Namespace(namespace.clone())]),
+            }))
+        }
+        None => {}
+    }
+    if let Some(prom) = &cfg.prometheus {
         // Emit the default listen compactly as `prometheus {}`.
-        listen: if prom.listen == default_prometheus_listen() {
-            None
-        } else {
-            Some(prom.listen.clone())
-        },
-    });
-    block
+        let listen = (prom.listen != default_prometheus_listen())
+            .then(|| PrometheusStmt::Listen(prom.listen.clone()));
+        stmts.push(TelemetryStmt::Prometheus(PrometheusBlock {
+            items: lines(listen),
+        }));
+    }
+    TelemetryBlock {
+        items: lines(stmts),
+    }
 }
 
 fn bmp_config_from_block(block: &BmpServerBlock) -> BmpConfig {
     BmpConfig {
         addr: block.addr.clone(),
-        statistics_timeout: block.statistics_timeout,
+        statistics_timeout: block.statistics_timeout(),
     }
 }
 
-fn rpki_block_from_config(cfg: &RpkiCacheConfig) -> RpkiCacheBlock {
-    // Emit non-default scalars only, so rendered config stays compact.
-    let transport = if matches!(cfg.transport, TransportType::Tcp) {
-        None
-    } else {
-        Some(cfg.transport.clone())
-    };
-    let preference = if cfg.preference == 0 {
-        None
-    } else {
-        Some(cfg.preference)
-    };
+/// The `rpki-cache` block for `cfg`, without the scalars at their defaults.
+pub fn rpki_block_from_config(cfg: &RpkiCacheConfig) -> RpkiCacheBlock {
+    let mut stmts = Vec::new();
+    if cfg.preference != 0 {
+        stmts.push(RpkiCacheStmt::Preference(cfg.preference));
+    }
+    if !matches!(cfg.transport, TransportType::Tcp) {
+        stmts.push(RpkiCacheStmt::Transport(cfg.transport.clone()));
+    }
+    if let Some(value) = &cfg.ssh_username {
+        stmts.push(RpkiCacheStmt::SshUsername(value.clone()));
+    }
+    if let Some(value) = &cfg.ssh_private_key_file {
+        stmts.push(RpkiCacheStmt::SshPrivateKeyFile(value.clone()));
+    }
+    if let Some(value) = &cfg.ssh_known_hosts_file {
+        stmts.push(RpkiCacheStmt::SshKnownHostsFile(value.clone()));
+    }
+    if let Some(value) = cfg.retry_interval {
+        stmts.push(RpkiCacheStmt::RetryInterval(value));
+    }
+    if let Some(value) = cfg.refresh_interval {
+        stmts.push(RpkiCacheStmt::RefreshInterval(value));
+    }
+    if let Some(value) = cfg.expire_interval {
+        stmts.push(RpkiCacheStmt::ExpireInterval(value));
+    }
     RpkiCacheBlock {
         addr: cfg.addr.clone(),
-        preference,
-        transport,
-        ssh_username: cfg.ssh_username.clone(),
-        ssh_private_key_file: cfg.ssh_private_key_file.clone(),
-        ssh_known_hosts_file: cfg.ssh_known_hosts_file.clone(),
-        retry_interval: cfg.retry_interval,
-        refresh_interval: cfg.refresh_interval,
-        expire_interval: cfg.expire_interval,
+        items: lines(stmts),
     }
 }
 
 fn rpki_config_from_block(block: &RpkiCacheBlock) -> RpkiCacheConfig {
     RpkiCacheConfig {
         addr: block.addr.clone(),
-        preference: block.preference.unwrap_or(0),
-        transport: block.transport.clone().unwrap_or_default(),
-        ssh_username: block.ssh_username.clone(),
-        ssh_private_key_file: block.ssh_private_key_file.clone(),
-        ssh_known_hosts_file: block.ssh_known_hosts_file.clone(),
-        retry_interval: block.retry_interval,
-        refresh_interval: block.refresh_interval,
-        expire_interval: block.expire_interval,
+        preference: block.preference().unwrap_or(0),
+        transport: block.transport().unwrap_or_default(),
+        ssh_username: block.ssh_username().map(str::to_string),
+        ssh_private_key_file: block.ssh_private_key_file().map(str::to_string),
+        ssh_known_hosts_file: block.ssh_known_hosts_file().map(str::to_string),
+        retry_interval: block.retry_interval(),
+        refresh_interval: block.refresh_interval(),
+        expire_interval: block.expire_interval(),
     }
 }
 
@@ -1787,7 +1936,7 @@ fn peer_config_from_block(peer: &PeerBlock) -> Result<PeerConfig, String> {
         name: peer.name.clone(),
         ..PeerConfig::default()
     };
-    for setting in &peer.settings {
+    for setting in peer.settings() {
         match setting {
             Setting::Address(val) => {
                 let (ip, interface) =
@@ -1819,30 +1968,32 @@ fn peer_config_from_block(peer: &PeerBlock) -> Result<PeerConfig, String> {
             Setting::SendRpkiCommunity(val) => config.send_rpki_community = *val,
             Setting::ExtendedNextHop(val) => config.extended_next_hop = *val,
             Setting::AdminDown(val) => config.admin_down = *val,
+            Setting::AddPathReceive(val) => config.add_path_receive = *val,
             _ => {}
         }
     }
+    if let Some((limit, action)) = peer.max_prefix() {
+        config.max_prefix = Some(max_prefix_from_lang(limit, action));
+    }
+    if let Some(mode) = peer.add_path_send() {
+        config.add_path_send = add_path_send_from_lang(mode);
+    }
+    if let Some(block) = peer.graceful_restart() {
+        config.graceful_restart = graceful_restart_config(block);
+    }
+    config.llgr = peer.llgr().map(llgr_config);
 
-    for family in &peer.families {
+    for family in peer.families() {
         let entry = afi_safi_entry_mut(&mut config.afi_safis, family.afi, family.safi);
-        for directive in &family.directives {
+        for directive in family.directives() {
             match directive {
                 FamilyDirective::ImportPolicy(name) => entry.import_policy.push(name.clone()),
                 FamilyDirective::ExportPolicy(name) => entry.export_policy.push(name.clone()),
                 FamilyDirective::MaxPrefix { limit, action } => {
-                    entry.max_prefix = Some(MaxPrefixSetting {
-                        limit: *limit,
-                        action: match action {
-                            MaxPrefixActionKind::Terminate => MaxPrefixAction::Terminate,
-                            MaxPrefixActionKind::Discard => MaxPrefixAction::Discard,
-                        },
-                    });
+                    entry.max_prefix = Some(max_prefix_from_lang(*limit, *action));
                 }
                 FamilyDirective::AddPathSend(mode) => {
-                    entry.add_path_send = Some(match mode {
-                        LangAddPathSendMode::All => AddPathSend::All,
-                        LangAddPathSendMode::Disabled => AddPathSend::Disabled,
-                    });
+                    entry.add_path_send = Some(add_path_send_from_lang(*mode));
                 }
             }
         }
@@ -1876,8 +2027,8 @@ pub fn afi_safi_entry_mut(
 /// condition; `default -> ACTION` becomes a statement with no conditions.
 /// Action strings outside `{accept, reject}` are a parse error.
 fn policy_block_to_definition(block: &PolicyBlock) -> Result<PolicyDefinitionConfig, String> {
-    let mut statements = Vec::with_capacity(block.rules.len());
-    for rule in &block.rules {
+    let mut statements = Vec::new();
+    for rule in block.rules() {
         match rule {
             PolicyRule::Match { set_name, action } => {
                 statements.push(StatementConfig {
@@ -1912,14 +2063,14 @@ fn policy_block_to_definition(block: &PolicyBlock) -> Result<PolicyDefinitionCon
 
 fn statement_block_to_config(block: &StatementBlock) -> Result<StatementConfig, String> {
     let mut conditions = ConditionsConfig::default();
-    for clause in &block.matches {
+    for clause in block.matches() {
         apply_match_clause(&mut conditions, clause)?;
     }
     let mut actions = ActionsConfig::default();
-    for clause in &block.sets {
+    for clause in block.sets() {
         apply_set_clause(&mut actions, clause);
     }
-    match block.disposition {
+    match block.disposition() {
         Some(Disposition::Accept) => actions.accept = Some(true),
         Some(Disposition::Reject) => actions.reject = Some(true),
         None => {}
@@ -2043,12 +2194,12 @@ fn community_op_to_str(op: CommunityOpKind) -> &'static str {
     }
 }
 
-fn community_op_from_str(s: &str) -> Option<CommunityOpKind> {
+fn community_op_from_str(s: &str) -> Result<CommunityOpKind, String> {
     match s {
-        "add" => Some(CommunityOpKind::Add),
-        "remove" => Some(CommunityOpKind::Remove),
-        "replace" => Some(CommunityOpKind::Replace),
-        _ => None,
+        "add" => Ok(CommunityOpKind::Add),
+        "remove" => Ok(CommunityOpKind::Remove),
+        "replace" => Ok(CommunityOpKind::Replace),
+        other => Err(format!("unknown community operation '{}'", other)),
     }
 }
 
@@ -2057,19 +2208,20 @@ fn community_op_from_str(s: &str) -> Option<CommunityOpKind> {
 /// with `Any` or no conditions, action exactly `accept` xor `reject`,
 /// no transformations, no statement name) emit as `match` / `default`.
 /// Anything else emits as a full `statement { ... }` block.
-fn policy_definition_to_block(def: &PolicyDefinitionConfig) -> Option<PolicyBlock> {
+pub fn policy_definition_to_block(def: &PolicyDefinitionConfig) -> Result<PolicyBlock, String> {
     let mut rules = Vec::with_capacity(def.statements.len());
     for stmt in &def.statements {
         if let Some(rule) = shorthand_for(stmt) {
             rules.push(rule);
         } else {
-            let block = statement_config_to_block(stmt)?;
+            let block = statement_config_to_block(stmt)
+                .map_err(|err| format!("policy '{}': {}", def.name, err))?;
             rules.push(PolicyRule::Statement(block));
         }
     }
-    Some(PolicyBlock {
+    Ok(PolicyBlock {
         name: def.name.clone(),
-        rules,
+        items: lines(rules),
     })
 }
 
@@ -2116,7 +2268,7 @@ fn shorthand_for(stmt: &StatementConfig) -> Option<PolicyRule> {
 
 /// Convert a `StatementConfig` to a `StatementBlock`. Action fields that
 /// have no grammar (e.g. empty community op string) are dropped via `?`.
-fn statement_config_to_block(stmt: &StatementConfig) -> Option<StatementBlock> {
+fn statement_config_to_block(stmt: &StatementConfig) -> Result<StatementBlock, String> {
     let mut matches = Vec::new();
     let conds = &stmt.conditions;
     if let Some(r) = &conds.match_prefix_set {
@@ -2211,14 +2363,17 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Option<StatementBlock> {
         (true, false) => Some(Disposition::Accept),
         (false, true) => Some(Disposition::Reject),
         (false, false) => None,
-        (true, true) => return None,
+        (true, true) => return Err("a statement cannot both accept and reject".to_string()),
     };
 
-    Some(StatementBlock {
+    let stmts = matches
+        .into_iter()
+        .map(StatementStmt::Match)
+        .chain(sets.into_iter().map(StatementStmt::Set))
+        .chain(disposition.map(StatementStmt::Disposition));
+    Ok(StatementBlock {
         name: stmt.name.clone(),
-        matches,
-        sets,
-        disposition,
+        items: lines(stmts),
     })
 }
 
@@ -2265,8 +2420,7 @@ fn prefix_list_block_to_set(block: &PrefixListBlock) -> PrefixSetConfig {
     PrefixSetConfig {
         name: block.name.clone(),
         prefixes: block
-            .prefixes
-            .iter()
+            .prefixes()
             .map(|e| PrefixMatchConfig {
                 prefix: e.prefix.clone(),
                 masklength_range: e.range.as_ref().map(masklength_range_to_runtime),
@@ -2311,126 +2465,155 @@ fn runtime_to_masklength_range(s: &str) -> Option<MasklengthRange> {
 fn neighbor_set_block_to_config(block: &NeighborSetBlock) -> NeighborSetConfig {
     NeighborSetConfig {
         name: block.name.clone(),
-        neighbors: block.neighbors.clone(),
-    }
-}
-
-fn neighbor_set_config_to_block(cfg: &NeighborSetConfig) -> NeighborSetBlock {
-    NeighborSetBlock {
-        name: cfg.name.clone(),
-        neighbors: cfg.neighbors.clone(),
+        neighbors: stmts(&block.items).cloned().collect(),
     }
 }
 
 fn as_path_set_block_to_config(block: &AsPathSetBlock) -> AsPathSetConfig {
     AsPathSetConfig {
         name: block.name.clone(),
-        patterns: block.patterns.clone(),
-    }
-}
-
-fn as_path_set_config_to_block(cfg: &AsPathSetConfig) -> AsPathSetBlock {
-    AsPathSetBlock {
-        name: cfg.name.clone(),
-        patterns: cfg.patterns.clone(),
+        patterns: stmts(&block.items).cloned().collect(),
     }
 }
 
 fn community_set_block_to_config(block: &CommunitySetBlock) -> CommunitySetConfig {
     CommunitySetConfig {
         name: block.name.clone(),
-        communities: block.communities.clone(),
-    }
-}
-
-fn community_set_config_to_block(cfg: &CommunitySetConfig) -> CommunitySetBlock {
-    CommunitySetBlock {
-        name: cfg.name.clone(),
-        communities: cfg.communities.clone(),
+        communities: stmts(&block.items).cloned().collect(),
     }
 }
 
 fn ext_community_set_block_to_config(block: &ExtCommunitySetBlock) -> ExtCommunitySetConfig {
     ExtCommunitySetConfig {
         name: block.name.clone(),
-        ext_communities: block.ext_communities.clone(),
-    }
-}
-
-fn ext_community_set_config_to_block(cfg: &ExtCommunitySetConfig) -> ExtCommunitySetBlock {
-    ExtCommunitySetBlock {
-        name: cfg.name.clone(),
-        ext_communities: cfg.ext_communities.clone(),
+        ext_communities: stmts(&block.items).cloned().collect(),
     }
 }
 
 fn large_community_set_block_to_config(block: &LargeCommunitySetBlock) -> LargeCommunitySetConfig {
     LargeCommunitySetConfig {
         name: block.name.clone(),
-        large_communities: block.large_communities.clone(),
+        large_communities: stmts(&block.items).cloned().collect(),
     }
 }
 
-fn large_community_set_config_to_block(cfg: &LargeCommunitySetConfig) -> LargeCommunitySetBlock {
-    LargeCommunitySetBlock {
-        name: cfg.name.clone(),
-        large_communities: cfg.large_communities.clone(),
+/// The `prefix-list` block for `set`. An entry whose `masklength_range`
+/// doesn't parse gets no range.
+fn prefix_set_to_block(set: &PrefixSetConfig) -> Result<PrefixListBlock, String> {
+    let mut prefixes = Vec::new();
+    for entry in &set.prefixes {
+        let range = match entry.masklength_range.as_deref() {
+            Some(range) => Some(runtime_to_masklength_range(range).ok_or_else(|| {
+                format!(
+                    "prefix set '{}': invalid masklength range '{}'",
+                    set.name, range
+                )
+            })?),
+            None => None,
+        };
+        prefixes.push(PrefixListEntry {
+            prefix: entry.prefix.clone(),
+            range,
+        });
+    }
+    Ok(PrefixListBlock {
+        name: set.name.clone(),
+        items: lines(prefixes),
+    })
+}
+
+fn max_prefix_to_lang(setting: &MaxPrefixSetting) -> (u32, MaxPrefixActionKind) {
+    let action = match setting.action {
+        MaxPrefixAction::Terminate => MaxPrefixActionKind::Terminate,
+        MaxPrefixAction::Discard => MaxPrefixActionKind::Discard,
+    };
+    (setting.limit, action)
+}
+
+fn max_prefix_from_lang(limit: u32, action: MaxPrefixActionKind) -> MaxPrefixSetting {
+    let action = match action {
+        MaxPrefixActionKind::Terminate => MaxPrefixAction::Terminate,
+        MaxPrefixActionKind::Discard => MaxPrefixAction::Discard,
+    };
+    MaxPrefixSetting { limit, action }
+}
+
+fn add_path_send_to_lang(mode: AddPathSend) -> LangAddPathSendMode {
+    match mode {
+        AddPathSend::All => LangAddPathSendMode::All,
+        AddPathSend::Disabled => LangAddPathSendMode::Disabled,
     }
 }
 
-/// Convert a runtime `PrefixSetConfig` into a `PrefixListBlock`. Entries
-/// whose `masklength_range` string fails to parse fall back to no range
-/// (rare; grammar accepts the same shapes the runtime emits).
-fn prefix_set_to_block(set: &PrefixSetConfig) -> Option<PrefixListBlock> {
-    let prefixes: Vec<PrefixListEntry> = set
-        .prefixes
-        .iter()
-        .map(|e| PrefixListEntry {
-            prefix: e.prefix.clone(),
-            range: e
-                .masklength_range
-                .as_deref()
-                .and_then(runtime_to_masklength_range),
-        })
+fn add_path_send_from_lang(mode: LangAddPathSendMode) -> AddPathSend {
+    match mode {
+        LangAddPathSendMode::All => AddPathSend::All,
+        LangAddPathSendMode::Disabled => AddPathSend::Disabled,
+    }
+}
+
+/// The `graceful-restart` block for `cfg`, if it isn't the default.
+fn graceful_restart_block(cfg: &GracefulRestartConfig) -> Option<GracefulRestartBlock> {
+    let defaults = GracefulRestartConfig::default();
+    let mut stmts = Vec::new();
+    if cfg.enabled != defaults.enabled {
+        stmts.push(GracefulRestartStmt::Enabled(cfg.enabled));
+    }
+    if cfg.restart_time != defaults.restart_time {
+        stmts.push(GracefulRestartStmt::RestartTime(cfg.restart_time));
+    }
+    (!stmts.is_empty()).then(|| GracefulRestartBlock {
+        items: lines(stmts),
+    })
+}
+
+fn graceful_restart_config(block: &GracefulRestartBlock) -> GracefulRestartConfig {
+    let defaults = GracefulRestartConfig::default();
+    GracefulRestartConfig {
+        enabled: block.enabled().unwrap_or(defaults.enabled),
+        restart_time: block.restart_time().unwrap_or(defaults.restart_time),
+    }
+}
+
+fn llgr_block(cfg: &LlgrConfig) -> LlgrBlock {
+    let mut stmts = Vec::new();
+    if !cfg.enabled {
+        stmts.push(LlgrStmt::Enabled(false));
+    }
+    if let Some(stale_time) = cfg.stale_time {
+        stmts.push(LlgrStmt::StaleTime(stale_time));
+    }
+    for family in cfg.afi_safis.iter().flatten() {
+        stmts.push(LlgrStmt::Family(family.afi, family.safi));
+    }
+    LlgrBlock {
+        items: lines(stmts),
+    }
+}
+
+fn llgr_config(block: &LlgrBlock) -> LlgrConfig {
+    let families: Vec<AfiSafi> = block
+        .families()
+        .map(|(afi, safi)| AfiSafi::new(afi, safi))
         .collect();
-    if prefixes.is_empty() {
-        None
-    } else {
-        Some(PrefixListBlock {
-            name: set.name.clone(),
-            prefixes,
-        })
+    LlgrConfig {
+        enabled: block.enabled().unwrap_or(true),
+        stale_time: block.stale_time(),
+        afi_safis: (!families.is_empty()).then_some(families),
     }
 }
 
-/// Build the `family` blocks for a peer's `afi_safis` entries that carry
-/// any per-family setting (policies, max-prefix, or add-path-send).
+/// The `family` blocks for a peer's `afi_safis` entries.
 fn families_from_peer_config(peer: &PeerConfig) -> Vec<FamilyBlock> {
     let mut blocks = Vec::new();
     for entry in &peer.afi_safis {
-        let has_anything = !entry.import_policy.is_empty()
-            || !entry.export_policy.is_empty()
-            || entry.max_prefix.is_some()
-            || entry.add_path_send.is_some();
-        if !has_anything {
-            continue;
-        }
         let mut directives = Vec::new();
-        if let Some(mp) = &entry.max_prefix {
-            directives.push(FamilyDirective::MaxPrefix {
-                limit: mp.limit,
-                action: match mp.action {
-                    MaxPrefixAction::Terminate => MaxPrefixActionKind::Terminate,
-                    MaxPrefixAction::Discard => MaxPrefixActionKind::Discard,
-                },
-            });
+        if let Some(setting) = &entry.max_prefix {
+            let (limit, action) = max_prefix_to_lang(setting);
+            directives.push(FamilyDirective::MaxPrefix { limit, action });
         }
-        if let Some(aps) = entry.add_path_send {
-            let mode = match aps {
-                AddPathSend::All => LangAddPathSendMode::All,
-                AddPathSend::Disabled => LangAddPathSendMode::Disabled,
-            };
-            directives.push(FamilyDirective::AddPathSend(mode));
+        if let Some(mode) = entry.add_path_send {
+            directives.push(FamilyDirective::AddPathSend(add_path_send_to_lang(mode)));
         }
         for name in &entry.import_policy {
             directives.push(FamilyDirective::ImportPolicy(name.clone()));
@@ -2441,7 +2624,7 @@ fn families_from_peer_config(peer: &PeerConfig) -> Vec<FamilyBlock> {
         blocks.push(FamilyBlock {
             afi: entry.afi,
             safi: entry.safi,
-            directives,
+            items: lines(directives),
         });
     }
     blocks
@@ -2450,20 +2633,70 @@ fn families_from_peer_config(peer: &PeerConfig) -> Vec<FamilyBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conf::language_bgp::{AsSegment, AsSegmentType, RouteOrigin};
     use std::env;
     use std::fs::{self, File};
     use std::io::Write;
 
     #[test]
+    fn test_needs_session_reset() {
+        fn ipv4_export(policy: &str) -> AfiSafiConfig {
+            let mut family = AfiSafiConfig::new(Afi::Ipv4, Safi::Unicast);
+            family.export_policy = vec![policy.to_string()];
+            family
+        }
+        struct TestCase {
+            desc: &'static str,
+            change: fn(&mut PeerConfig),
+            reset: bool,
+        }
+        let cases = [
+            TestCase {
+                desc: "name",
+                change: |peer| peer.name = "edge1".to_string(),
+                reset: false,
+            },
+            TestCase {
+                desc: "admin-down",
+                change: |peer| peer.admin_down = true,
+                reset: false,
+            },
+            TestCase {
+                desc: "graceful shutdown",
+                change: |peer| peer.graceful_shutdown = true,
+                reset: false,
+            },
+            TestCase {
+                desc: "policy on implicit ipv4 unicast",
+                change: |peer| peer.afi_safis = vec![ipv4_export("deny")],
+                reset: false,
+            },
+            TestCase {
+                desc: "remote asn",
+                change: |peer| peer.asn = Some(65002),
+                reset: true,
+            },
+            TestCase {
+                desc: "new family",
+                change: |peer| peer.afi_safis = vec![AfiSafiConfig::new(Afi::Ipv6, Safi::Unicast)],
+                reset: true,
+            },
+        ];
+        let old = PeerConfig::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 65001);
+        for tc in cases {
+            let mut new = old.clone();
+            (tc.change)(&mut new);
+            assert_eq!(old.needs_session_reset(&new), tc.reset, "{}", tc.desc);
+        }
+    }
+
+    #[test]
     fn test_to_conf_str_round_trip() {
-        // Render a BgpConfig back to text and reparse; the parse result should
-        // carry the same language-level fields (what the grammar can express).
         let input = "\
 service bgp {
   asn 4242423930
   router-id 172.23.211.1
   listen-addr [::]:179
-  grpc-listen-addr [::]:50051
   log-level debug
   hold-time 90
 
@@ -2472,42 +2705,71 @@ service bgp {
     remote-as 65000
     passive true
     rr-client true
+    add-path-receive true
+    max-prefix 1000 action discard
+    add-path-send all
+
+    graceful-restart {
+      restart-time 90
+    }
+
+    llgr {
+      stale-time 3600
+      family ipv4 unicast
+    }
+
+    family ipv4 unicast {}
+
+    family ls link-state {}
   }
 
   peer peer1 {
     addr fe80::ade0%peer1-us3
     remote-as 65001
+
+    graceful-restart {
+      enabled false
+    }
+
+    llgr {
+      enabled false
+    }
   }
-}";
+
+  bgp-ls {
+    instance-id 7
+    max-ls-entries 100
+  }
+
+  llgr {
+    stale-time 600
+  }
+}
+";
         let config = BgpConfig::from_conf_str(input).unwrap();
-        let rendered = config.to_conf_str();
-        let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
-        assert_eq!(reparsed.asn, config.asn);
-        assert_eq!(reparsed.router_id, config.router_id);
-        assert_eq!(reparsed.listen_addr, config.listen_addr);
-        assert_eq!(reparsed.grpc_listen_addr, config.grpc_listen_addr);
-        assert_eq!(reparsed.log_level, config.log_level);
-        assert_eq!(reparsed.hold_time_secs, config.hold_time_secs);
-        assert_eq!(reparsed.peers, config.peers);
-        assert!(rendered.contains("peer peer1 {\n    addr fe80::ade0%peer1-us3\n"));
+        let rendered = config.to_conf_str().unwrap();
+        assert_eq!(rendered, input);
+        assert_eq!(BgpConfig::from_conf_str(&rendered).unwrap(), config);
     }
 
     #[test]
     fn test_to_conf_str_omits_default_settings() {
         // A file that doesn't mention connect-retry/hold-time/log-level/
-        // grpc-listen-addr/listen-addr should round-trip identically -- the
+        // listen-addr should round-trip identically -- the
         // renderer must not re-add the defaults that fill them in.
         let input = "\
 service bgp {
   asn 65000
   router-id 1.1.1.1
 }";
-        let rendered = BgpConfig::from_conf_str(input).unwrap().to_conf_str();
+        let rendered = BgpConfig::from_conf_str(input)
+            .unwrap()
+            .to_conf_str()
+            .unwrap();
         for hidden in [
             "connect-retry",
             "hold-time",
             "log-level",
-            "grpc-listen-addr",
             "listen-addr",
             "telemetry",
         ] {
@@ -2563,7 +2825,7 @@ service bgp {
                 input
             );
 
-            let rendered = config.to_conf_str();
+            let rendered = config.to_conf_str().unwrap();
             let reparsed = BgpConfig::from_conf_str(&rendered)
                 .unwrap_or_else(|err| panic!("reparse failed:\n{}\nerror: {}", rendered, err));
             assert_eq!(
@@ -2603,7 +2865,7 @@ service bgp {
             })
             .unwrap();
 
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered)
             .unwrap_or_else(|err| panic!("reparse failed:\n{}\nerror: {}", rendered, err));
 
@@ -2643,24 +2905,59 @@ service bgp {
   router-id 1.1.1.1
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
+  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" med 50 local-pref 200 atomic-aggregate aggregator 65010:1.1.1.1 community 65000:100,65535:65281 ext-community rt:65000:1 large-community 65000:1:2 originator-id 1.1.1.1 cluster-list 2.2.2.2,3.3.3.3
+  originate 2001:db8:1::/48 nexthop 2001:db8::1 link-local fe80::1
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
+        let full = OriginateRoute {
+            prefix: "10.1.0.0/24".to_string(),
+            nexthop: "192.168.1.1".to_string(),
+            link_local: None,
+            origin: RouteOrigin::Egp,
+            as_path: vec![
+                AsSegment {
+                    segment_type: AsSegmentType::Sequence,
+                    asns: vec![65010, 65020],
+                },
+                AsSegment {
+                    segment_type: AsSegmentType::Set,
+                    asns: vec![65030, 65040],
+                },
+            ],
+            med: Some(50),
+            local_pref: Some(200),
+            atomic_aggregate: true,
+            aggregator: Some((65010, Ipv4Addr::new(1, 1, 1, 1))),
+            communities: vec![65000 << 16 | 100, 0xFFFFFF01],
+            ext_communities: vec!["rt:65000:1".to_string()],
+            large_communities: vec![(65000, 1, 2)],
+            originator_id: Some(Ipv4Addr::new(1, 1, 1, 1)),
+            cluster_list: vec![Ipv4Addr::new(2, 2, 2, 2), Ipv4Addr::new(3, 3, 3, 3)],
+        };
+        assert_eq!(config.originate[2], full);
         assert_eq!(
-            config.originate,
+            config.originate[3].link_local,
+            Some("fe80::1".parse().unwrap())
+        );
+        let rendered = config.to_conf_str().unwrap();
+        for line in input.lines().filter(|line| line.contains("originate")) {
+            assert!(rendered.contains(line), "missing {line:?} in {rendered}");
+        }
+        assert_eq!(
+            config.originate[..2],
             vec![
                 OriginateRoute {
                     prefix: "10.0.0.0/24".to_string(),
                     nexthop: "192.168.1.1".to_string(),
+                    ..Default::default()
                 },
                 OriginateRoute {
                     prefix: "2001:db8::/32".to_string(),
                     nexthop: "fe80::1".to_string(),
+                    ..Default::default()
                 },
             ]
         );
-        let rendered = config.to_conf_str();
-        assert!(rendered.contains("originate 10.0.0.0/24 nexthop 192.168.1.1"));
-        assert!(rendered.contains("originate 2001:db8::/32 nexthop fe80::1"));
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         assert_eq!(reparsed.originate, config.originate);
     }
@@ -2708,7 +3005,7 @@ service bgp {
         assert_eq!(set.prefixes[0].prefix, "172.23.211.0/27");
         assert!(set.prefixes[0].masklength_range.is_none());
 
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         assert_eq!(reparsed.policy_definitions.len(), 1);
         assert_eq!(reparsed.policy_definitions[0].name, policy.name);
@@ -2765,7 +3062,7 @@ service bgp {
             ["out-v6".to_string()]
         );
 
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         let parsed_peer = reparsed.peers.first().unwrap();
         assert_eq!(
@@ -2814,7 +3111,7 @@ service bgp {
                 name: "lc".to_string(),
                 large_communities: vec!["65000:1:1".to_string()],
             });
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         assert_eq!(reparsed.defined_sets.neighbor_sets.len(), 1);
         assert_eq!(
@@ -2872,7 +3169,7 @@ service bgp {
             export_policy: Vec::new(),
         });
         config.insert_peer(peer).unwrap();
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         let p = reparsed.peers.first().unwrap();
         let v4 = p
@@ -2969,7 +3266,7 @@ service bgp {
             }],
         });
 
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         assert_eq!(reparsed.policy_definitions.len(), 1);
         let stmt = &reparsed.policy_definitions[0].statements[0];
@@ -3032,7 +3329,7 @@ service bgp {
                 },
             }],
         });
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         let stmt = &reparsed.policy_definitions[0].statements[0];
         assert!(matches!(
@@ -3066,7 +3363,7 @@ service bgp {
                 },
             }],
         });
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         assert!(
             rendered.contains("policy rich"),
             "rich policy not emitted: {}",
@@ -3122,7 +3419,7 @@ service bgp {
                 },
             ],
         });
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         let set = &reparsed.defined_sets.prefix_sets[0];
         let original = &config.defined_sets.prefix_sets[0];
@@ -3170,7 +3467,7 @@ service bgp {
         assert_eq!(cache.refresh_interval, Some(3600));
         assert_eq!(cache.expire_interval, Some(7200));
 
-        let rendered = config.to_conf_str();
+        let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
         assert_eq!(reparsed.bmp_servers.len(), 1);
         assert_eq!(
@@ -3199,7 +3496,6 @@ service bgp {
         assert_eq!(config.asn, 65000);
         assert_eq!(config.listen_addr, "0.0.0.0:179");
         assert_eq!(config.router_id, Ipv4Addr::new(1, 1, 1, 1));
-        assert_eq!(config.grpc_listen_addr, "127.0.0.1:50051");
     }
 
     #[test]
@@ -3307,6 +3603,95 @@ service bgp {
                 ..Default::default()
             };
             assert_eq!(peer.validate().is_ok(), supported, "{afi} {safi}");
+        }
+    }
+
+    #[test]
+    fn test_bgp_config_validate() {
+        let base = || BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1));
+        let cases: Vec<(&str, BgpConfig, Option<&str>)> = vec![
+            ("default", base(), None),
+            (
+                "bad peer",
+                BgpConfig {
+                    peers: vec![PeerConfig {
+                        addr: "192.0.2.1".to_string(),
+                        afi_safis: vec![AfiSafiConfig::new(Afi::Ipv4, Safi::Multicast)],
+                        ..Default::default()
+                    }],
+                    ..base()
+                },
+                Some("peer 192.0.2.1: unsupported family"),
+            ),
+            (
+                "bad BMP address",
+                BgpConfig {
+                    bmp_servers: vec![BmpConfig {
+                        addr: "nope".to_string(),
+                        statistics_timeout: None,
+                    }],
+                    ..base()
+                },
+                Some("invalid BMP server address 'nope'"),
+            ),
+            (
+                "bad RPKI address",
+                BgpConfig {
+                    rpki_caches: vec![RpkiCacheConfig {
+                        addr: "nope".to_string(),
+                        ..Default::default()
+                    }],
+                    ..base()
+                },
+                Some("invalid RPKI cache address 'nope'"),
+            ),
+            (
+                "bad prometheus address",
+                BgpConfig {
+                    telemetry: Some(TelemetryConfig {
+                        sink: None,
+                        prometheus: Some(PrometheusConfig {
+                            listen: "nope".to_string(),
+                        }),
+                    }),
+                    ..base()
+                },
+                Some("invalid prometheus listen address 'nope'"),
+            ),
+            (
+                "restart time over 12 bits",
+                BgpConfig {
+                    peers: vec![PeerConfig {
+                        addr: "192.0.2.1".to_string(),
+                        graceful_restart: GracefulRestartConfig {
+                            enabled: true,
+                            restart_time: 4096,
+                        },
+                        ..Default::default()
+                    }],
+                    ..base()
+                },
+                Some("restart_time 4096 exceeds 12-bit maximum"),
+            ),
+            (
+                "stale time over 24 bits",
+                BgpConfig {
+                    llgr: Some(LlgrConfig {
+                        enabled: true,
+                        stale_time: Some(0x100_0000),
+                        afi_safis: None,
+                    }),
+                    ..base()
+                },
+                Some("stale_time 16777216 exceeds 24-bit maximum"),
+            ),
+        ];
+        for (name, config, want_err) in cases {
+            match (config.validate(), want_err) {
+                (Ok(()), None) => {}
+                (Err(err), Some(want)) => assert!(err.contains(want), "{name}: {err}"),
+                (got, want) => panic!("{name}: got {got:?}, want {want:?}"),
+            }
         }
     }
 
@@ -3549,7 +3934,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:179
-  grpc-listen-addr 127.0.0.1:50051
   log-level debug
   hold-time 90
   connect-retry 10
@@ -3558,7 +3942,6 @@ service bgp {
         assert_eq!(config.asn, 65001);
         assert_eq!(config.router_id, Ipv4Addr::new(1, 1, 1, 1));
         assert_eq!(config.listen_addr, "127.0.0.1:179");
-        assert_eq!(config.grpc_listen_addr, "127.0.0.1:50051");
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.hold_time_secs, 90);
         assert_eq!(config.connect_retry_secs, 10);
@@ -3597,7 +3980,6 @@ service bgp {
         assert_eq!(config.asn, 65001);
         assert_eq!(config.router_id, Ipv4Addr::new(2, 2, 2, 2));
         assert_eq!(config.listen_addr, "0.0.0.0:179");
-        assert_eq!(config.grpc_listen_addr, "127.0.0.1:50051");
         assert_eq!(config.hold_time_secs, 180);
     }
 
@@ -3719,7 +4101,7 @@ service bgp {
         let order: Vec<&str> = config.peers.iter().map(|p| p.addr.as_str()).collect();
         assert_eq!(order, ["10.0.0.5", "10.0.0.1", "10.0.0.3"]);
 
-        let reparsed = BgpConfig::from_conf_str(&config.to_conf_str()).unwrap();
+        let reparsed = BgpConfig::from_conf_str(&config.to_conf_str().unwrap()).unwrap();
         let reparsed_order: Vec<&str> = reparsed.peers.iter().map(|p| p.addr.as_str()).collect();
         assert_eq!(reparsed_order, order);
     }

@@ -310,6 +310,7 @@ mod tests {
     use crate::conf::bgp::BgpConfig;
     use crate::conf::testutil::TempDir;
     use crate::telemetry::{CaptureSink, Telemetry, Value};
+    use std::fs;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
     use std::time::Instant;
@@ -321,7 +322,7 @@ mod tests {
             .with_listen_addr("127.0.0.1:0".parse().unwrap());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rogg.conf");
-        std::fs::write(&path, config.to_conf_str()).unwrap();
+        fs::write(&path, config.to_conf_str().unwrap()).unwrap();
         let mut server = BgpServer::new(path).expect("valid config");
 
         let capture = CaptureSink::new();

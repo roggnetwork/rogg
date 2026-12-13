@@ -58,24 +58,13 @@ fn extended_next_hop_families() -> [AfiSafi; 1] {
     [AfiSafi::new(Afi::Ipv4, Safi::Unicast)]
 }
 
-/// AFI/SAFIs to advertise in our OPEN. Configured families if any are
-/// listed, otherwise IPv4 Unicast as the implicit default.
-fn advertised_afi_safis(config: &PeerConfig) -> Vec<AfiSafi> {
-    let configured = config.afi_safi_list();
-    if configured.is_empty() {
-        vec![AfiSafi::new(Afi::Ipv4, Safi::Unicast)]
-    } else {
-        configured
-    }
-}
-
 /// Build optional parameters for OPEN message.
 fn build_optional_params(
     asn: u32,
     config: &PeerConfig,
     llgr: &Option<LlgrConfig>,
 ) -> Vec<OptionalParam> {
-    let afi_safis = advertised_afi_safis(config);
+    let afi_safis = config.advertised_afi_safis();
     let mut caps = Vec::new();
 
     // Multiprotocol capabilities (RFC 4760)

@@ -41,11 +41,8 @@ service BgpService {
     rpc SetPeerGracefulShutdown(SetPeerGracefulShutdownRequest) returns (SetPeerGracefulShutdownResponse);
 
     // Config-mode management (ggsh configure/commit flow)
-    rpc GetRunningConfig(GetRunningConfigRequest) returns (GetRunningConfigResponse);
-    rpc CommitConfig(CommitConfigRequest) returns (CommitConfigResponse);
-    rpc SaveConfig(SaveConfigRequest) returns (SaveConfigResponse);
-    rpc RollbackConfig(RollbackConfigRequest) returns (RollbackConfigResponse);
-    rpc ListConfigSnapshots(ListConfigSnapshotsRequest) returns (ListConfigSnapshotsResponse);
+    rpc GetConfig(GetConfigRequest) returns (stream ConfigChunk);
+    rpc ApplyConfig(stream ApplyConfigRequest) returns (ApplyConfigResponse);
 }
 
 message GetServerInfoRequest {}
@@ -57,68 +54,25 @@ message GetServerInfoResponse {
     uint64 num_paths = 4;   // Total number of paths in RIB
 }
 
-message GetRunningConfigRequest {}
+message GetConfigRequest {}
 
-message GetRunningConfigResponse {
-    // Current running config as rogg.conf brace-format text.
-    string text = 1;
+// The running `service bgp { ... }` text, in chunks so a large config has no
+// message size limit. The first chunk carries the hash.
+message ConfigChunk {
+    string hash = 1;
+    string text = 2;
 }
 
-// CommitConfig applies the candidate carried in `text`. Daemon parses,
-// validates, reconfigures, persists rogg.conf (rotating prior into .1).
-//
-// `session_uuid` must match the per-session UUID that the operator wrote
-// to the sibling `.lock` file when entering configure mode (ggsh does
-// this on `configure`). Daemon reads the file content and rejects the
-// request on mismatch. See conf::fs::read_session_uuid.
-message CommitConfigRequest {
-    string text = 1;
-    string session_uuid = 2;
+// Replace the whole config. With `expected_hash` (from GetConfig) in the
+// first message, the apply fails with ABORTED unless the running config
+// still has that hash. The text may be split across messages.
+message ApplyConfigRequest {
+    optional string expected_hash = 1;
+    string text = 2;
 }
 
-message CommitConfigResponse {
-    bool ok = 1;
-    string error = 2;
-}
-
-// SaveConfig persists the daemon's current self.config to rogg.conf.
-// AddPeer/RemovePeer/... mutate self.config without writing the file;
-// this writes whatever's in self.config to disk on demand.
-//
-// Same session_uuid verification as CommitConfig.
-message SaveConfigRequest {
-    string session_uuid = 1;
-}
-
-message SaveConfigResponse {
-    bool ok = 1;
-    string error = 2;
-}
-
-// RollbackConfig loads rogg.<index>.conf, parses, and runs CommitConfig
-// against it. Indices are 1-based; 1 is the most recent previous version.
-//
-// Same session_uuid verification as CommitConfig.
-message RollbackConfigRequest {
-    uint32 index = 1;
-    string session_uuid = 2;
-}
-
-message RollbackConfigResponse {
-    bool ok = 1;
-    string error = 2;
-}
-
-message ListConfigSnapshotsRequest {}
-
-message ConfigSnapshot {
-    uint32 index = 1;
-    uint64 mtime_unix = 2;
-    uint64 size_bytes = 3;
-}
-
-message ListConfigSnapshotsResponse {
-    repeated ConfigSnapshot snapshots = 1;
+message ApplyConfigResponse {
+    string hash = 1;
 }
 
 // Action when max prefix limit is reached
@@ -319,6 +273,7 @@ message Peer {
     repeated string export_policies = 6;  // Names of export policies assigned to this peer
     optional SessionConfig session_config = 7;
     string name = 8;
+    optional uint64 established_at_ms = 9;  // Unix time in ms the session reached Established
 }
 
 // Add route request/response
@@ -807,7 +762,8 @@ message SetPolicyAssignmentRequest {
     uint32 safi = 6;
     string direction = 2;  // "import" or "export"
     repeated string policy_names = 3;
-    optional string default_action = 4;  // "accept" or "reject"
+    reserved 4;
+    reserved "default_action";
 }
 
 message SetPolicyAssignmentResponse {
