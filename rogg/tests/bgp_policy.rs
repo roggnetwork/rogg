@@ -459,6 +459,14 @@ async fn test_import_policy_rpki_validation() {
 
     // VRP 1: 10.0.0.0/8 max /24 AS 65002 -> 10.0.0.0/24 from AS 65002 is Valid
     // VRP 2: 172.16.0.0/12 max /24 AS 65099 -> 172.16.0.0/24 from AS 65002 is Invalid
+    let invalidating_vrp = Vrp {
+        prefix: IpNetwork::V4(Ipv4Net {
+            addr: Ipv4Addr::new(172, 16, 0, 0),
+            prefix_length: 12,
+        }),
+        max_length: 24,
+        origin_as: 65099,
+    };
     cache
         .send_vrps(&[
             Vrp {
@@ -469,14 +477,7 @@ async fn test_import_policy_rpki_validation() {
                 max_length: 24,
                 origin_as: 65002,
             },
-            Vrp {
-                prefix: IpNetwork::V4(Ipv4Net {
-                    addr: Ipv4Addr::new(172, 16, 0, 0),
-                    prefix_length: 12,
-                }),
-                max_length: 24,
-                origin_as: 65099,
-            },
+            invalidating_vrp.clone(),
         ])
         .await;
 
@@ -559,26 +560,41 @@ async fn test_import_policy_rpki_validation() {
     // - 192.168.1.0/24: NotFound -> accepted with community 65001:2, default local-pref 100
     let comm_valid = community::from_asn_value(65001, 1);
     let comm_not_found = community::from_asn_value(65001, 2);
+    let valid_route = expected_route(
+        "10.0.0.0/24",
+        PathParams {
+            rpki_validation: RpkiValidation::RpkiValid as i32,
+            communities: vec![comm_valid],
+            local_pref: Some(200),
+            ..PathParams::from_peer(&server2)
+        },
+    );
+    let not_found_route = |prefix: &str| {
+        expected_route(
+            prefix,
+            PathParams {
+                rpki_validation: RpkiValidation::RpkiNotFound as i32,
+                communities: vec![comm_not_found],
+                ..PathParams::from_peer(&server2)
+            },
+        )
+    };
+    poll_rib(&[(
+        &server1,
+        vec![valid_route.clone(), not_found_route("192.168.1.0/24")],
+    )])
+    .await;
+
+    // Withdrawing VRP 2 makes the rejected 172.16.0.0/24 NotFound: it is accepted.
+    cache.send_notify().await;
+    cache.read_serial_query().await;
+    cache.send_vrp_withdrawals(&[invalidating_vrp]).await;
     poll_rib(&[(
         &server1,
         vec![
-            expected_route(
-                "10.0.0.0/24",
-                PathParams {
-                    rpki_validation: RpkiValidation::RpkiValid as i32,
-                    communities: vec![comm_valid],
-                    local_pref: Some(200),
-                    ..PathParams::from_peer(&server2)
-                },
-            ),
-            expected_route(
-                "192.168.1.0/24",
-                PathParams {
-                    rpki_validation: RpkiValidation::RpkiNotFound as i32,
-                    communities: vec![comm_not_found],
-                    ..PathParams::from_peer(&server2)
-                },
-            ),
+            valid_route,
+            not_found_route("172.16.0.0/24"),
+            not_found_route("192.168.1.0/24"),
         ],
     )])
     .await;
