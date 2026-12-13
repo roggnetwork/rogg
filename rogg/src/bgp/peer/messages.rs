@@ -168,8 +168,14 @@ pub(super) fn extract_capabilities(open_msg: &OpenMessage) -> PeerCapabilities {
                 capabilities.graceful_restart = cap.as_graceful_restart();
             }
             BgpCapabiltyCode::AddPath => {
-                // RFC 7911: Parse ADD-PATH capability
-                capabilities.add_path = cap.as_add_path();
+                // Merge families from every ADD-PATH capability in the OPEN, even though
+                // RFC 7911 Section 4 says a peer sends them all in a single one.
+                if let Some(parsed) = cap.as_add_path() {
+                    match capabilities.add_path.as_mut() {
+                        Some(existing) => existing.entries.extend(parsed.entries),
+                        None => capabilities.add_path = Some(parsed),
+                    }
+                }
             }
             BgpCapabiltyCode::EnhancedRouteRefresh => {
                 capabilities.enhanced_route_refresh = true;
@@ -1068,6 +1074,14 @@ mod tests {
                 )]),
                 OptionalParam::from_capabilities(vec![Capability::new_route_refresh()]),
                 OptionalParam::from_capabilities(vec![Capability::new_four_octet_asn(65001)]),
+                OptionalParam::from_capabilities(vec![Capability::new_add_path(&[(
+                    AfiSafi::new(Afi::Ipv4, Safi::Unicast),
+                    AddPathMode::Both,
+                )])]),
+                OptionalParam::from_capabilities(vec![Capability::new_add_path(&[(
+                    AfiSafi::new(Afi::Ipv6, Safi::Unicast),
+                    AddPathMode::Receive,
+                )])]),
             ],
         };
 
@@ -1077,6 +1091,13 @@ mod tests {
             .contains(&AfiSafi::new(Afi::Ipv4, Safi::Unicast)));
         assert!(caps.route_refresh);
         assert_eq!(caps.four_octet_asn, Some(65001));
+        assert_eq!(
+            caps.add_path.unwrap().entries,
+            vec![
+                (AfiSafi::new(Afi::Ipv4, Safi::Unicast), AddPathMode::Both),
+                (AfiSafi::new(Afi::Ipv6, Safi::Unicast), AddPathMode::Receive),
+            ]
+        );
     }
 
     #[test]
