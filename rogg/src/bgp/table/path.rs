@@ -343,7 +343,7 @@ impl Path {
             };
         }
 
-        // Step 1: Prefer the route with the highest degree of preference (LOCAL_PREF)
+        // RFC 4271 Section 9.1.1: Prefer the highest LOCAL_PREF
         let self_local_pref = self.local_pref().unwrap_or(DEFAULT_LOCAL_PREF);
         let other_local_pref = other.local_pref().unwrap_or(DEFAULT_LOCAL_PREF);
         match self_local_pref.cmp(&other_local_pref) {
@@ -352,15 +352,14 @@ impl Path {
             Ordering::Equal => {}
         }
 
-        // Step 2: Prefer the route with the shortest AS_PATH
-        // AS_SEQUENCE counts each ASN, AS_SET counts as 1
+        // RFC 4271 Section 9.1.2.2 (a): Prefer the shortest AS_PATH. An AS_SET counts as 1
         match other.as_path_length().cmp(&self.as_path_length()) {
             Ordering::Greater => return Ordering::Greater,
             Ordering::Less => return Ordering::Less,
             Ordering::Equal => {}
         }
 
-        // Step 3: Prefer the route with the lowest ORIGIN type (IGP < EGP < INCOMPLETE)
+        // RFC 4271 Section 9.1.2.2 (b): Prefer the lowest ORIGIN (IGP < EGP < INCOMPLETE)
         let self_origin = self.origin() as u8;
         let other_origin = other.origin() as u8;
         match other_origin.cmp(&self_origin) {
@@ -369,9 +368,8 @@ impl Path {
             Ordering::Equal => {}
         }
 
-        // Step 4: Prefer the route with the lowest MULTI_EXIT_DISC (MED)
-        // RFC 4271 Section 9.1.2.2(c): MED is only comparable between routes
-        // learned from the same neighboring AS
+        // RFC 4271 Section 9.1.2.2 (c): Prefer the lowest MED, only between routes
+        // from the same neighboring AS
         let self_neighbor = self.neighboring_as();
         let other_neighbor = other.neighboring_as();
         if self_neighbor == other_neighbor {
@@ -383,9 +381,8 @@ impl Path {
                 Ordering::Equal => {}
             }
         }
-        // If from different neighboring AS, skip MED comparison
 
-        // Step 5: Prefer eBGP-learned routes over iBGP-learned routes
+        // RFC 4271 Section 9.1.2.2 (d): Prefer eBGP over iBGP routes
         match (&self.source(), &other.source()) {
             (RouteSource::Ebgp { .. }, RouteSource::Ibgp { .. }) => return Ordering::Greater,
             (RouteSource::Ibgp { .. }, RouteSource::Ebgp { .. }) => return Ordering::Less,
@@ -399,14 +396,8 @@ impl Path {
             _ => {}
         }
 
-        // RFC 4456 Section 9: Prefer shorter CLUSTER_LIST
-        match other.cluster_list().len().cmp(&self.cluster_list().len()) {
-            Ordering::Greater => return Ordering::Greater,
-            Ordering::Less => return Ordering::Less,
-            Ordering::Equal => {}
-        }
-
-        // RFC 4456 Section 9: Use ORIGINATOR_ID instead of BGP ID for iBGP tie-breaking
+        // RFC 4271 Section 9.1.2.2 (f): Prefer the lowest BGP Identifier. A route's
+        // ORIGINATOR_ID, if any, is its BGP Identifier (RFC 4456 Section 9)
         if let (
             RouteSource::Ibgp {
                 bgp_id: self_bgp_id,
@@ -427,8 +418,15 @@ impl Path {
             }
         }
 
-        // Step 7: If both paths are external, prefer the route from the BGP speaker
-        // with the lowest BGP Identifier
+        // RFC 4456 Section 9: Prefer the shorter CLUSTER_LIST, between steps (f) and (g)
+        match other.cluster_list().len().cmp(&self.cluster_list().len()) {
+            Ordering::Greater => return Ordering::Greater,
+            Ordering::Less => return Ordering::Less,
+            Ordering::Equal => {}
+        }
+
+        // RFC 4271 Section 9.1.2.2 (f) for eBGP routes. iBGP routes with the same
+        // ORIGINATOR_ID fall back to the peer's BGP Identifier
         match (&self.source(), &other.source()) {
             (RouteSource::Ebgp { bgp_id: a, .. }, RouteSource::Ebgp { bgp_id: b, .. }) => {
                 b.cmp(a) // reverse for "prefer lower"
@@ -791,57 +789,50 @@ mod tests {
     }
 
     #[test]
-    fn test_originator_id_tiebreaker() {
-        // RFC 4456: iBGP routes should use ORIGINATOR_ID for tie-breaking
-        let mut path1 = make_base_path();
-        let mut path2 = make_base_path();
-        let attrs1 = path1.attrs_mut();
-        attrs1.source = RouteSource::Ibgp {
-            peer_ip: test_ip(1),
-            bgp_id: test_bgp_id(10), // Higher peer BGP ID
-            rr_client: false,
-        };
-        attrs1.originator_id = Some(test_bgp_id(1));
-        let attrs2 = path2.attrs_mut();
-        attrs2.source = RouteSource::Ibgp {
-            peer_ip: test_ip(2),
-            bgp_id: test_bgp_id(1), // Lower peer BGP ID
-            rr_client: false,
-        };
-        // path1 has lower ORIGINATOR_ID, should win despite higher peer BGP ID
-        attrs2.originator_id = Some(test_bgp_id(2));
+    fn test_route_reflector_tiebreakers() {
+        // (name, path1, path2 as (peer_bgp_id, originator_id, cluster_list_len), expected)
+        let tests = [
+            (
+                "lower ORIGINATOR_ID wins over lower peer BGP ID",
+                (10, Some(1), 0),
+                (1, Some(2), 0),
+                Ordering::Greater,
+            ),
+            (
+                "no ORIGINATOR_ID falls back to peer BGP ID",
+                (1, None, 0),
+                (2, None, 0),
+                Ordering::Greater,
+            ),
+            (
+                "shorter CLUSTER_LIST wins over lower peer BGP ID",
+                (2, Some(5), 1),
+                (1, Some(5), 2),
+                Ordering::Greater,
+            ),
+            (
+                "ORIGINATOR_ID compared before CLUSTER_LIST length",
+                (1, Some(1), 2),
+                (2, Some(9), 1),
+                Ordering::Greater,
+            ),
+        ];
 
-        assert_eq!(path1.best_path_cmp(&path2), Ordering::Greater);
-    }
-
-    #[test]
-    fn test_originator_id_fallback_to_peer_id() {
-        // RFC 4456: If no ORIGINATOR_ID, fall back to peer's BGP ID
-        let mut path1 = make_base_path();
-        let mut path2 = make_base_path();
-        path1.attrs_mut().source = RouteSource::Ibgp {
-            peer_ip: test_ip(1),
-            bgp_id: test_bgp_id(1),
-            rr_client: false,
-        };
-        path2.attrs_mut().source = RouteSource::Ibgp {
-            peer_ip: test_ip(2),
-            bgp_id: test_bgp_id(2),
-            rr_client: false,
-        };
-        // No ORIGINATOR_ID set, should use peer BGP ID
-        assert_eq!(path1.best_path_cmp(&path2), Ordering::Greater);
-    }
-
-    #[test]
-    fn test_cluster_list_length() {
-        // RFC 4456: Prefer shorter CLUSTER_LIST
-        let mut path1 = make_base_path();
-        let mut path2 = make_base_path();
-        path1.attrs_mut().cluster_list = vec![test_bgp_id(1)];
-        path2.attrs_mut().cluster_list = vec![test_bgp_id(1), test_bgp_id(2)];
-
-        assert_eq!(path1.best_path_cmp(&path2), Ordering::Greater);
+        for (name, spec1, spec2, expected) in tests {
+            let [path1, path2] = [spec1, spec2].map(|(bgp_id, originator_id, cluster_len)| {
+                let mut path = make_base_path();
+                let attrs = path.attrs_mut();
+                attrs.source = RouteSource::Ibgp {
+                    peer_ip: test_ip(bgp_id),
+                    bgp_id: test_bgp_id(bgp_id),
+                    rr_client: false,
+                };
+                attrs.originator_id = originator_id.map(test_bgp_id);
+                attrs.cluster_list = (0..cluster_len).map(|i| test_bgp_id(100 + i)).collect();
+                path
+            });
+            assert_eq!(path1.best_path_cmp(&path2), expected, "test case: {name}");
+        }
     }
 
     #[test]
