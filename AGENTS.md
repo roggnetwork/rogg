@@ -39,7 +39,7 @@ crates:
   needs root).
 - `loadtests/` - load tests against a release `rogg-bgpd` (excluded from
   `make test`).
-- `script/` - protoc setup, cross builds, license headers, FreeBSD sync.
+- `script/` - protoc setup, cross builds, license headers, FreeBSD setup and tests.
 
 `rogg-bgpd` takes `--config rogg.conf` (brace-delimited). Routing config has
 no CLI flags. `ggsh` is the operator shell, e.g. `ggsh show bgp summary`.
@@ -87,6 +87,7 @@ make                # setup + cargo build --release
 make lint           # clippy, warnings are errors
 make test           # lint, all workspace tests with nextest, then systest and systest-ggsh
 make ci             # make test + systest-linux (needs sudo), same as CI
+make test-freebsd   # CI's FreeBSD tests in the Lima VM "freebsd"
 make fmt            # cargo fmt
 make systest        # basic system tests (also systest-ggsh, systest-linux)
 make loadtest       # load tests, release build, single-threaded
@@ -178,6 +179,7 @@ See [docs/content/testing.md](docs/content/testing.md) for the helpers.
   QEMU VM, `NEXTEST_TEST_THREADS=2`). Put OS-specific socket code behind
   `src/net/{linux,bsd}.rs` and `cfg(target_os)`. Don't assume Linux-only
   APIs. Tests with timing assumptions must be generous, or they flake on BSD.
+  When you change socket code, run `make test-freebsd` before you push.
 - **Wire encoding**: for bugs in what we send (e.g. attribute lengths,
   capabilities), the fix is on the encode/transmit path. Peers will reset the
   session with a NOTIFICATION on malformed bytes. Cover both encode and decode
