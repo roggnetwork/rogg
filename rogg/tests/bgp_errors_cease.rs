@@ -116,6 +116,7 @@ async fn test_max_prefix_limit() {
                             import_policies: vec![],
                             export_policies: vec![],
                             session_config: None,
+                            established_at_ms: None,
                         }],
                     )
                     .await

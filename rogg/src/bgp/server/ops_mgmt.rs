@@ -16,8 +16,8 @@ use super::config::{commit_config, save_config};
 use super::metrics::STATS_TIMEOUT;
 use super::Error;
 use super::{
-    bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
-    GetPeersResponse, PeerInfo, PolicyDirection, ResetType, Table,
+    bmp_route_format, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse, GetPeersResponse, PeerInfo,
+    PolicyDirection, ResetType, Table,
 };
 use crate::bgp::log::info;
 use crate::bgp::peer::{PeerOp, PeerStatistics};
@@ -606,20 +606,13 @@ impl BgpServer {
             }
         };
 
-        let Some(entry) = self.peers.get_mut(&peer_ip) else {
+        if !self.admin_stop_peer(peer_ip).await {
             let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
-        };
-
-        entry.admin_state = AdminState::Down;
-        let _ = entry.peer_tx.send(PeerOp::ManualStop);
-
+        }
         if let Some(cfg) = self.config.find_peer_mut(peer_ip) {
             cfg.admin_down = true;
         }
-
-        self.remove_peer_routes(peer_ip).await;
-
         let _ = response.send(Ok(()));
     }
 
@@ -641,18 +634,10 @@ impl BgpServer {
             .find_peer(peer_ip)
             .is_some_and(|cfg| cfg.passive_mode);
 
-        let Some(entry) = self.peers.get_mut(&peer_ip) else {
+        if !self.admin_start_peer(peer_ip, passive) {
             let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
-        };
-
-        entry.admin_state = AdminState::Up;
-        // RFC 4271: ManualStart for admin-enabled peers
-        let _ = entry.peer_tx.send(if passive {
-            PeerOp::ManualStartPassive
-        } else {
-            PeerOp::ManualStart
-        });
+        }
 
         if let Some(cfg) = self.config.find_peer_mut(peer_ip) {
             cfg.admin_down = false;
@@ -875,6 +860,7 @@ impl BgpServer {
             admin_state: entry.admin_state,
             import_policies: cfg.map(|c| c.import_policy_names()).unwrap_or_default(),
             export_policies: cfg.map(|c| c.export_policy_names()).unwrap_or_default(),
+            established_at: entry.conn.established_at,
         }
     }
 
@@ -909,6 +895,7 @@ impl BgpServer {
             admin_state: entry.admin_state,
             import_policies: cfg.import_policy_names(),
             export_policies: cfg.export_policy_names(),
+            established_at: entry.conn.established_at,
             statistics: PeerStatistics::default(),
             config: cfg.clone(),
         };

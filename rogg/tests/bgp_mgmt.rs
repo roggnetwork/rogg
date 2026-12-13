@@ -26,6 +26,7 @@ use rogg::bgp::grpc::proto::{
 };
 use rogg::bgp::metrics;
 use rogg::bgp::peer::BgpState as FsmState;
+use rogg::bgp::policy::DEFAULT_DENY_ALL;
 use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
@@ -608,6 +609,9 @@ async fn test_disable_enable_peer() {
         &[],
     )
     .await;
+    let established_at = server1.client.get_peers().await.unwrap()[0]
+        .established_at_ms
+        .expect("established_at_ms on an Established peer");
 
     // Disable peer
     server1
@@ -623,6 +627,7 @@ async fn test_disable_enable_peer() {
             peers.len() == 1
                 && peers[0].state == BgpState::Idle as i32
                 && peers[0].admin_state == AdminState::Down as i32
+                && peers[0].established_at_ms.is_none()
         },
         "Peer should be Idle with admin_state Down",
     )
@@ -693,6 +698,7 @@ async fn test_disable_enable_peer() {
             peers1.len() == 1
                 && peers1[0].state == BgpState::Established as i32
                 && peers1[0].admin_state == AdminState::Up as i32
+                && peers1[0].established_at_ms > Some(established_at)
         },
         "Peer should be Established with admin_state Up",
         Duration::from_secs(30),
@@ -1976,6 +1982,97 @@ async fn test_commit_policy_change_takes_effect() {
         poll_until(
             || async { received().await.is_empty() },
             &format!("{}: committed policy blocks both routes", direction),
+        )
+        .await;
+    }
+}
+
+/// Graceful shutdown and policy assignment change by commit without a
+/// session reset.
+#[tokio::test]
+async fn test_commit_live_peer_changes_keep_session() {
+    struct TestCase {
+        desc: &'static str,
+        change: fn(&mut ConfPeerConfig),
+    }
+    let cases = [
+        TestCase {
+            desc: "graceful shutdown",
+            change: |peer| peer.graceful_shutdown = true,
+        },
+        TestCase {
+            desc: "export policy",
+            change: |peer| {
+                for family in &mut peer.afi_safis {
+                    family.export_policy = vec![DEFAULT_DENY_ALL.to_string()];
+                }
+            },
+        },
+    ];
+
+    for TestCase { desc, change } in cases {
+        let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+        let established_at = |server: &TestServer| {
+            let client = server.client.clone();
+            async move { client.get_peers().await.unwrap()[0].established_at_ms }
+        };
+        let before = (
+            established_at(&server1).await,
+            established_at(&server2).await,
+        );
+        assert!(
+            before.0.is_some() && before.1.is_some(),
+            "{desc}: not established"
+        );
+
+        let text = server2.client.get_running_config().await.unwrap();
+        let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
+        change(candidate.find_peer_mut(server1.addr).unwrap());
+        server2
+            .commit_config(candidate.to_conf_str())
+            .await
+            .expect("commit");
+
+        poll_while(
+            || async {
+                (
+                    established_at(&server1).await,
+                    established_at(&server2).await,
+                ) == before
+            },
+            Duration::from_secs(2),
+            &format!("{desc}: session was reset"),
+        )
+        .await;
+    }
+}
+
+/// Committing admin-down stops the session, committing it back starts it.
+#[tokio::test]
+async fn test_commit_admin_down() {
+    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+
+    for (admin_down, state, admin_state) in [
+        (true, BgpState::Idle, AdminState::Down),
+        (false, BgpState::Established, AdminState::Up),
+    ] {
+        let text = server1.client.get_running_config().await.unwrap();
+        let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
+        candidate.find_peer_mut(server2.addr).unwrap().admin_down = admin_down;
+        server1
+            .commit_config(candidate.to_conf_str())
+            .await
+            .expect("commit");
+
+        poll_until_with_timeout(
+            || async {
+                let peers = server1.client.get_peers().await.unwrap();
+                peers.len() == 1
+                    && peers[0].state == state as i32
+                    && peers[0].admin_state == admin_state as i32
+            },
+            &format!("admin_down {}: peer reaches {:?}", admin_down, state),
+            Duration::from_secs(30),
         )
         .await;
     }

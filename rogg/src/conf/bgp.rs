@@ -544,6 +544,28 @@ fn default_port() -> u16 {
 }
 
 impl PeerConfig {
+    /// Whether changing to `new` needs a session reset. The name, admin-down,
+    /// graceful shutdown and per-family policies apply to a running session.
+    pub fn needs_session_reset(&self, new: &PeerConfig) -> bool {
+        let strip = |peer: &PeerConfig| {
+            let mut peer = peer.clone();
+            peer.name.clear();
+            peer.admin_down = false;
+            peer.graceful_shutdown = false;
+            // No families means IPv4 unicast (RFC 4760).
+            if peer.afi_safis.is_empty() {
+                peer.afi_safis
+                    .push(AfiSafiConfig::new(Afi::Ipv4, Safi::Unicast));
+            }
+            for family in &mut peer.afi_safis {
+                family.import_policy.clear();
+                family.export_policy.clear();
+            }
+            peer
+        };
+        strip(self) != strip(new)
+    }
+
     /// A peer at `address` in `asn`, named after its address, with defaults
     /// for everything else.
     pub fn new(addr: IpAddr, asn: u32) -> Self {
@@ -2453,6 +2475,58 @@ mod tests {
     use std::env;
     use std::fs::{self, File};
     use std::io::Write;
+
+    #[test]
+    fn test_needs_session_reset() {
+        fn ipv4_export(policy: &str) -> AfiSafiConfig {
+            let mut family = AfiSafiConfig::new(Afi::Ipv4, Safi::Unicast);
+            family.export_policy = vec![policy.to_string()];
+            family
+        }
+        struct TestCase {
+            desc: &'static str,
+            change: fn(&mut PeerConfig),
+            reset: bool,
+        }
+        let cases = [
+            TestCase {
+                desc: "name",
+                change: |peer| peer.name = "edge1".to_string(),
+                reset: false,
+            },
+            TestCase {
+                desc: "admin-down",
+                change: |peer| peer.admin_down = true,
+                reset: false,
+            },
+            TestCase {
+                desc: "graceful shutdown",
+                change: |peer| peer.graceful_shutdown = true,
+                reset: false,
+            },
+            TestCase {
+                desc: "policy on implicit ipv4 unicast",
+                change: |peer| peer.afi_safis = vec![ipv4_export("deny")],
+                reset: false,
+            },
+            TestCase {
+                desc: "remote asn",
+                change: |peer| peer.asn = Some(65002),
+                reset: true,
+            },
+            TestCase {
+                desc: "new family",
+                change: |peer| peer.afi_safis = vec![AfiSafiConfig::new(Afi::Ipv6, Safi::Unicast)],
+                reset: true,
+            },
+        ];
+        let old = PeerConfig::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 65001);
+        for tc in cases {
+            let mut new = old.clone();
+            (tc.change)(&mut new);
+            assert_eq!(old.needs_session_reset(&new), tc.reset, "{}", tc.desc);
+        }
+    }
 
     #[test]
     fn test_to_conf_str_round_trip() {

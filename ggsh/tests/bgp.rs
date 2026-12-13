@@ -140,7 +140,7 @@ async fn show_bgp_peer() {
     assert_all_modes(
         &rogg,
         "show bgp peers edge1",
-        &["Address:        192.0.2.1", "65043"],
+        &["Address:        192.0.2.1", "65043", "Uptime:         -"],
     );
     assert_all_modes(&rogg, "show bgp peers 192.0.2.1", &["Peer: edge1", "65043"]);
 }

@@ -319,6 +319,7 @@ message Peer {
     repeated string export_policies = 6;  // Names of export policies assigned to this peer
     optional SessionConfig session_config = 7;
     string name = 8;
+    optional uint64 established_at_ms = 9;  // Unix time in ms the session reached Established
 }
 
 // Add route request/response

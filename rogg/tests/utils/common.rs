@@ -242,6 +242,7 @@ impl TestServer {
             import_policies: vec![],
             export_policies: vec![],
             session_config: None,
+            established_at_ms: None,
         }
     }
 
@@ -2339,6 +2340,7 @@ impl FakePeer {
             import_policies: vec![],
             export_policies: vec![],
             session_config: None,
+            established_at_ms: None,
         }
     }
 
