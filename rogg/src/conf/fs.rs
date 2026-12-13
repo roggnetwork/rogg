@@ -21,16 +21,32 @@
 
 use crate::conf::language::blocks;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How long a write waits for another daemon to release `rogg.conf.lock`.
+pub const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a write retries a held `rogg.conf.lock`.
+const WRITE_LOCK_RETRY: Duration = Duration::from_millis(10);
 
 /// Replace the `service <kind>` block of the file at `path` with `block`,
 /// or append it if the file has none. Keeps the previous file as
 /// `<path>.prev`. Each file is written to a temp file, synced and renamed.
-pub fn write_service_block(path: &Path, kind: &str, block: &str) -> io::Result<()> {
+/// Holds an exclusive lock on `<path>.lock` throughout, waiting up to
+/// `timeout` for it.
+pub fn write_service_block(
+    path: &Path,
+    kind: &str,
+    block: &str,
+    timeout: Duration,
+) -> io::Result<()> {
+    let _lock = lock_for_write(path, timeout)?;
     let existing = match fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -116,6 +132,38 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&tmp, path)
+}
+
+/// Take an exclusive lock on `<path>.lock`, waiting up to `timeout`. Held
+/// until the returned file is dropped.
+fn lock_for_write(path: &Path, timeout: Duration) -> io::Result<File> {
+    let lock_path = lock_path_for(path);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{} is held by another writer", lock_path.display()),
+                ));
+            }
+            Err(TryLockError::WouldBlock) => thread::sleep(WRITE_LOCK_RETRY),
+        }
+    }
+}
+
+/// The write lock of `path`: `<path>.lock`.
+fn lock_path_for(path: &Path) -> PathBuf {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    PathBuf::from(lock)
 }
 
 /// The previous version of `path`: `<path>.prev`.
@@ -312,7 +360,7 @@ mod tests {
             if let Some(text) = existing {
                 dir.touch("rogg.conf", text);
             }
-            write_service_block(&dir.conf_path(), "bgp", block).unwrap();
+            write_service_block(&dir.conf_path(), "bgp", block, WRITE_LOCK_TIMEOUT).unwrap();
             assert_eq!(dir.read("rogg.conf"), expected, "{}", name);
             match existing {
                 Some(text) => assert_eq!(dir.read("rogg.conf.prev"), text, "{}", name),
@@ -325,8 +373,38 @@ mod tests {
     fn test_write_service_block_unbalanced() {
         let dir = TestDir::new();
         dir.touch("rogg.conf", "service bgp {\n");
-        assert!(write_service_block(&dir.conf_path(), "bgp", "service bgp {\n}\n").is_err());
+        assert!(write_service_block(
+            &dir.conf_path(),
+            "bgp",
+            "service bgp {\n}\n",
+            WRITE_LOCK_TIMEOUT
+        )
+        .is_err());
         assert_eq!(dir.read("rogg.conf"), "service bgp {\n", "file unchanged");
+    }
+
+    #[test]
+    fn test_write_service_block_lock() {
+        let dir = TestDir::new();
+        dir.touch("rogg.conf", "service bgp {\n}\n");
+        let block = "service bgp {\n  asn 65002\n}\n";
+        let held = File::create(dir.0.path().join("rogg.conf.lock")).unwrap();
+        held.lock().unwrap();
+
+        // Held by another writer: time out and leave the file alone.
+        let err = write_service_block(&dir.conf_path(), "bgp", block, Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(dir.read("rogg.conf"), "service bgp {\n}\n");
+        assert!(!dir.exists("rogg.conf.prev"));
+
+        // Released: the write goes through.
+        held.unlock().unwrap();
+        write_service_block(&dir.conf_path(), "bgp", block, WRITE_LOCK_TIMEOUT).unwrap();
+        assert_eq!(dir.read("rogg.conf"), block);
+
+        // The lock is released after the write.
+        held.try_lock().unwrap();
     }
 
     #[test]

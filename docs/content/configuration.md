@@ -23,6 +23,7 @@ The daemon writes its block in a canonical form. `#` comments inside the block a
 |---|---|
 | `/etc/rogg/rogg.conf` | Daemon configuration. Override with `rogg-bgpd --config <path>`. |
 | `/etc/rogg/rogg.conf.prev` | The file as it was before the last write. |
+| `/etc/rogg/rogg.conf.lock` | Empty. A daemon locks it while it writes `rogg.conf`, so daemons sharing the file don't overwrite each other's changes. A write waits up to 5 seconds for the lock, then fails. |
 | `/run/rogg/rogg-bgpd.sock` | gRPC socket. `ggsh` connects here by default. Its file permissions decide who can use it. Override with `rogg-bgpd --socket <path>`. |
 | `${XDG_STATE_HOME:-$HOME/.local/state}/rogg/ggsh_history` | Per-user `ggsh` command history. |
 

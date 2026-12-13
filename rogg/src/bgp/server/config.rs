@@ -38,7 +38,7 @@ use crate::bgp::wire::msg_update::{NextHopAddr, Origin};
 use crate::bgp::wire::msg_update_types::{Aggregator, AsPathSegment, AsPathSegmentType};
 use crate::bgp::wire::multiprotocol::Safi;
 use crate::conf::bgp::{BgpConfig, TelemetrySink};
-use crate::conf::fs::write_service_block;
+use crate::conf::fs::{write_service_block, WRITE_LOCK_TIMEOUT};
 use crate::conf::language_bgp::{
     is_printable_name, AsSegment, AsSegmentType, LsAttrItem, LsLinkBlock, LsNlriKind, LsNodeBlock,
     LsPrefixBlock, LsTlvEntry, OriginateLsRoute, OriginateRoute, RouteOrigin,
@@ -124,7 +124,7 @@ fn write_config(server: &BgpServer, text: &str) -> Result<(), Error> {
     let Some(path) = &server.config_path else {
         return Ok(());
     };
-    write_service_block(path, SERVICE_KIND, text).map_err(|e| {
+    write_service_block(path, SERVICE_KIND, text, WRITE_LOCK_TIMEOUT).map_err(|e| {
         error!(error = %e, "failed to write rogg.conf");
         Error::Internal(format!("failed to write rogg.conf: {}", e))
     })
