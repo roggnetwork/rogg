@@ -1,4 +1,4 @@
-.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux ci docs docs-build docs-deploy
+.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux test-freebsd ci docs docs-build docs-deploy
 
 all: setup
 	cargo build --release
@@ -40,6 +40,10 @@ test: lint
 
 # Everything CI runs: make test plus the Linux system tests (needs sudo).
 ci: test systest-linux
+
+# FreeBSD CI tests in the Lima VM "freebsd" (see docs/content/contributing.md).
+test-freebsd:
+	./script/test-freebsd-lima.sh
 
 fmt:
 	cargo fmt
