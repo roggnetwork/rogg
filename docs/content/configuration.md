@@ -38,7 +38,8 @@ service <kind> {
 ```
 
 - Whitespace and blank lines are insignificant; one statement per line.
-- Strings containing spaces or special characters must be double-quoted: `sys-descr "rogg edge router"`. A string can't contain `"` or a line break.
+- Strings containing spaces or special characters must be double-quoted: `sys-descr "rogg edge router"`.
+- A quoted string ends on the same line. There is no escape for `"`, so a value can't contain one. Control characters other than whitespace are rejected.
 - Boolean settings take the literal `true` or `false`.
 - A value of `service bgp { ... }` is the only currently supported service.
 
