@@ -16,6 +16,7 @@ pub(crate) mod config;
 mod handle;
 pub(crate) mod metrics;
 pub use config::build_telemetry_sink;
+use config::validate_values;
 pub use handle::{Error, Server, ServerInfo};
 pub(crate) mod ops;
 pub(crate) mod ops_mgmt;
@@ -579,7 +580,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl BgpServer {
     /// Read and parse `rogg.conf` from `config_path`, then construct the server.
-    /// Commits, saves and rollbacks persist to `config_path`.
+    /// Every config change is saved to `config_path`.
     pub fn new(config_path: PathBuf) -> Result<Self, Error> {
         let config = BgpConfig::from_conf_file(&config_path)
             .map_err(|e| Error::InvalidConfig(format!("{}: {}", config_path.display(), e)))?;
@@ -589,13 +590,12 @@ impl BgpServer {
     }
 
     /// Construct the server from a config value. Nothing is read from or
-    /// written to disk: commit applies in memory, save and rollback fail.
+    /// written to disk: config changes apply in memory, rollback fails.
     pub fn from_config(mut config: BgpConfig) -> Result<Self, Error> {
         for peer in &mut config.peers {
             peer.fill_name();
-            peer.validate()
-                .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.addr, e)))?;
         }
+        let policy_ctx = validate_values(&config).map_err(Error::InvalidConfig)?;
         let local_bgp_id = u32::from(config.router_id);
         let sock_addr: SocketAddr = config.listen_addr.parse().map_err(|_| {
             Error::InvalidConfig(format!("invalid listen address {}", config.listen_addr))
@@ -604,8 +604,6 @@ impl BgpServer {
 
         let (mgmt_tx, mgmt_rx) = mpsc::channel(100);
         let (op_tx, op_rx) = mpsc::unbounded_channel();
-
-        let policy_ctx = PolicyContext::from_config(&config).map_err(Error::InvalidConfig)?;
 
         let telemetry = Telemetry::new(config.router_id.to_string());
         telemetry.set_sink(build_telemetry_sink(&config));

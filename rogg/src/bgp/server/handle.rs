@@ -17,7 +17,7 @@
 
 use super::ops_mgmt::{MgmtOp, PolicyInfoResponse};
 use super::{BgpServer, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Table};
-use crate::bgp::policy::{DefinedSetType, PolicyResult};
+use crate::bgp::policy::DefinedSetType;
 use crate::bgp::rpki::manager::RpkiCacheState;
 use crate::bgp::rpki::vrp::{RpkiValidation, Vrp};
 use crate::bgp::table::{PathAttrs, Route, RouteKey};
@@ -49,7 +49,7 @@ pub enum Error {
     InvalidConfig(String),
     /// The BGP listener could not bind to the listen address.
     Bind(String, io::ErrorKind),
-    /// Save, rollback or a session op on a server built without rogg.conf.
+    /// Rollback or a session op on a server built without rogg.conf.
     NoConfigFile,
     Internal(String),
     /// The server is not running.
@@ -349,14 +349,12 @@ impl Server {
         family: AfiSafi,
         direction: PolicyDirection,
         policy_names: Vec<String>,
-        default_action: Option<PolicyResult>,
     ) -> Result<(), Error> {
         self.call(|response| MgmtOp::SetPolicyAssignment {
             peer_addr,
             family,
             direction,
             policy_names,
-            default_action,
             response,
         })
         .await
@@ -403,14 +401,6 @@ impl Server {
     pub async fn commit_config(&self, text: String, session_uuid: String) -> Result<(), Error> {
         self.call(|response| MgmtOp::CommitConfig {
             text,
-            session_uuid,
-            response,
-        })
-        .await
-    }
-
-    pub async fn save_config(&self, session_uuid: String) -> Result<(), Error> {
-        self.call(|response| MgmtOp::SaveConfig {
             session_uuid,
             response,
         })

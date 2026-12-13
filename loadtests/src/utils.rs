@@ -149,7 +149,6 @@ pub(crate) async fn establish_upstream_peers(
                         safi: 1,
                         direction: "import".to_string(),
                         policy_names: vec!["accept-all".to_string()],
-                        default_action: None,
                     })
                     .await
                     .expect("Failed to set import policy");
@@ -160,7 +159,6 @@ pub(crate) async fn establish_upstream_peers(
                         safi: 1,
                         direction: "export".to_string(),
                         policy_names: vec!["reject-all".to_string()],
-                        default_action: None,
                     })
                     .await
                     .expect("Failed to set export policy");

@@ -46,7 +46,7 @@ pub struct Rogg {
     pub client: BgpClient,
 }
 
-/// EX-lock guard for imperative gRPC writes (commit/save/rollback).
+/// EX-lock guard for imperative gRPC writes (commit/rollback).
 /// The daemon verifies caller-supplied `uuid` against the lock file's
 /// content; the guard's `Drop` releases the flock and removes the file
 /// so the next test or session starts clean.

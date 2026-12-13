@@ -52,7 +52,6 @@ use super::proto::{
     ResetPeerRequest,
     RollbackConfigRequest,
     Route,
-    SaveConfigRequest,
     SessionConfig,
     SetPeerGracefulShutdownRequest,
     SetPolicyAssignmentRequest,
@@ -350,23 +349,6 @@ impl BgpClient {
         Ok(resp.snapshots)
     }
 
-    /// Persist the daemon's current `self.config` to `rogg.conf`.
-    pub async fn save_config(&self, session_uuid: uuid::Uuid) -> Result<(), tonic::Status> {
-        let resp = self
-            .inner
-            .clone()
-            .save_config(SaveConfigRequest {
-                session_uuid: session_uuid.to_string(),
-            })
-            .await?
-            .into_inner();
-        if resp.ok {
-            Ok(())
-        } else {
-            Err(tonic::Status::unknown(resp.error))
-        }
-    }
-
     /// Roll back to the config at `index` (1-based). Loads the snapshot file,
     /// parses it, and commits it — the rollback itself becomes a new commit.
     pub async fn rollback_config(
@@ -557,7 +539,6 @@ impl BgpClient {
         safi: u32,
         direction: String,
         policy_names: Vec<String>,
-        default_action: Option<String>,
     ) -> Result<String, tonic::Status> {
         let resp = self
             .inner
@@ -568,7 +549,6 @@ impl BgpClient {
                 safi,
                 direction,
                 policy_names,
-                default_action,
             })
             .await?
             .into_inner();

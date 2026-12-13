@@ -172,7 +172,7 @@ impl TestServer {
     }
 
     /// Take EX flock, write UUID, run closure, release. Mimics
-    /// `ggsh configure` for tests calling `save_config` / `commit_config`.
+    /// `ggsh configure` for tests calling `commit_config`.
     pub async fn with_session_lock<F, Fut, T>(&self, f: F) -> T
     where
         F: FnOnce(uuid::Uuid) -> Fut,
@@ -195,12 +195,6 @@ impl TestServer {
         drop(file);
         let _ = std::fs::remove_file(&lock_path);
         result
-    }
-
-    #[allow(clippy::result_large_err)]
-    pub async fn save_config(&self) -> Result<(), tonic::Status> {
-        self.with_session_lock(|uuid| async move { self.client.save_config(uuid).await })
-            .await
     }
 
     #[allow(clippy::result_large_err)]
@@ -3347,9 +3341,9 @@ pub async fn apply_permit_all_routes(server1: &TestServer, server2: &TestServer)
     apply_permit_all(server2, &server1.addr.to_string()).await;
 }
 
-/// Attach `policy_name` to the peer's IPv4-unicast, IPv6-unicast, and BGP-LS
-/// families in `direction`. Tests that need single-family attachment should
-/// call `set_policy_assignment` directly with explicit afi/safi.
+/// Attach `policy_name` to whichever of the peer's IPv4-unicast,
+/// IPv6-unicast and BGP-LS families it has, in `direction`. Tests that need
+/// single-family attachment should call `set_policy_assignment` directly.
 pub async fn apply_policy_to_common_families(
     server: &TestServer,
     peer_addr: &str,
@@ -3362,7 +3356,7 @@ pub async fn apply_policy_to_common_families(
         (Afi::Ipv6 as u32, Safi::Unicast as u32),
         (Afi::LinkState as u32, Safi::LinkState as u32),
     ] {
-        server
+        let result = server
             .client
             .set_policy_assignment(
                 peer_addr.to_string(),
@@ -3370,9 +3364,15 @@ pub async fn apply_policy_to_common_families(
                 safi,
                 direction.to_string(),
                 vec![policy_name.to_string()],
-                None,
             )
-            .await
-            .unwrap();
+            .await;
+        // Skip families the peer doesn't have.
+        if let Err(status) = result {
+            assert!(
+                status.message().contains("not configured for peer"),
+                "set_policy_assignment: {}",
+                status.message()
+            );
+        }
     }
 }
