@@ -535,7 +535,6 @@ impl BgpClient {
         safi: u32,
         direction: String,
         policy_names: Vec<String>,
-        default_action: Option<String>,
     ) -> Result<String, tonic::Status> {
         let resp = self
             .inner
@@ -546,7 +545,6 @@ impl BgpClient {
                 safi,
                 direction,
                 policy_names,
-                default_action,
             })
             .await?
             .into_inner();

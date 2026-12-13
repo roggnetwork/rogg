@@ -89,44 +89,14 @@ pub(crate) fn validate_config(old: &BgpConfig, new: BgpConfig) -> Result<Validat
 
 /// Validate every value in `config` and build its policy context.
 pub(crate) fn validate_values(config: &BgpConfig) -> Result<PolicyContext, String> {
-    for peer in &config.peers {
-        peer.validate()
-            .map_err(|e| format!("peer {}: {}", peer.address, e))?;
+    config.validate()?;
+    for cache in &config.rpki_caches {
+        rpki_cache_to_transport(cache)?;
     }
     for entry in &config.originate {
         parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop)?;
     }
-    validate_addresses(config)?;
     PolicyContext::from_config(config)
-}
-
-/// Validate the BMP, RPKI and Prometheus addresses.
-fn validate_addresses(config: &BgpConfig) -> Result<(), String> {
-    for bmp in &config.bmp_servers {
-        bmp.address
-            .parse::<SocketAddr>()
-            .map_err(|e| format!("invalid BMP server address '{}': {}", bmp.address, e))?;
-    }
-    for cache in &config.rpki_caches {
-        cache
-            .address
-            .parse::<SocketAddr>()
-            .map_err(|e| format!("invalid RPKI cache address '{}': {}", cache.address, e))?;
-        rpki_cache_to_transport(cache)?;
-    }
-    if let Some(prometheus) = config
-        .telemetry
-        .as_ref()
-        .and_then(|telemetry| telemetry.prometheus.as_ref())
-    {
-        prometheus.listen.parse::<SocketAddr>().map_err(|e| {
-            format!(
-                "invalid prometheus listen address '{}': {}",
-                prometheus.listen, e
-            )
-        })?;
-    }
-    Ok(())
 }
 
 /// Write `config` to `rogg.conf`. No-op without a config file.

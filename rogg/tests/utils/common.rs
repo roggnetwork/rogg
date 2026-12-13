@@ -3395,7 +3395,6 @@ pub async fn apply_policy_to_common_families(
                 safi,
                 direction.to_string(),
                 vec![policy_name.to_string()],
-                None,
             )
             .await;
         // Skip families the peer doesn't have.

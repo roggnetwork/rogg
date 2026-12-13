@@ -81,7 +81,6 @@ async fn test_peer_and_announce() {
             ipv4_unicast,
             direction,
             vec!["permit-all".into()],
-            None,
         )
         .await
         .unwrap();

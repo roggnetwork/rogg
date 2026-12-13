@@ -1286,6 +1286,38 @@ impl BgpConfig {
         Some(self.peers.remove(pos))
     }
 
+    /// Validate peers and the BMP, RPKI and Prometheus addresses.
+    pub fn validate(&self) -> Result<(), String> {
+        for peer in &self.peers {
+            peer.validate()
+                .map_err(|e| format!("peer {}: {}", peer.address, e))?;
+        }
+        for bmp in &self.bmp_servers {
+            bmp.address
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("invalid BMP server address '{}': {}", bmp.address, e))?;
+        }
+        for cache in &self.rpki_caches {
+            cache
+                .address
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cache.address, e))?;
+        }
+        if let Some(prometheus) = self
+            .telemetry
+            .as_ref()
+            .and_then(|telemetry| telemetry.prometheus.as_ref())
+        {
+            prometheus.listen.parse::<SocketAddr>().map_err(|e| {
+                format!(
+                    "invalid prometheus listen address '{}': {}",
+                    prometheus.listen, e
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// Parse a rogg.conf string into a BgpConfig.
     pub fn from_conf_str(input: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let root = language::parse(input)?;
@@ -3292,6 +3324,68 @@ service bgp {
                 ..Default::default()
             };
             assert_eq!(peer.validate().is_ok(), supported, "{afi} {safi}");
+        }
+    }
+
+    #[test]
+    fn test_bgp_config_validate() {
+        let base = || BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1));
+        let cases: Vec<(&str, BgpConfig, Option<&str>)> = vec![
+            ("default", base(), None),
+            (
+                "bad peer",
+                BgpConfig {
+                    peers: vec![PeerConfig {
+                        address: "192.0.2.1".to_string(),
+                        afi_safis: vec![AfiSafiConfig::new(Afi::Ipv4, Safi::Multicast)],
+                        ..Default::default()
+                    }],
+                    ..base()
+                },
+                Some("peer 192.0.2.1: unsupported family"),
+            ),
+            (
+                "bad BMP address",
+                BgpConfig {
+                    bmp_servers: vec![BmpConfig {
+                        address: "nope".to_string(),
+                        statistics_timeout: None,
+                    }],
+                    ..base()
+                },
+                Some("invalid BMP server address 'nope'"),
+            ),
+            (
+                "bad RPKI address",
+                BgpConfig {
+                    rpki_caches: vec![RpkiCacheConfig {
+                        address: "nope".to_string(),
+                        ..Default::default()
+                    }],
+                    ..base()
+                },
+                Some("invalid RPKI cache address 'nope'"),
+            ),
+            (
+                "bad prometheus address",
+                BgpConfig {
+                    telemetry: Some(TelemetryConfig {
+                        sink: None,
+                        prometheus: Some(PrometheusConfig {
+                            listen: "nope".to_string(),
+                        }),
+                    }),
+                    ..base()
+                },
+                Some("invalid prometheus listen address 'nope'"),
+            ),
+        ];
+        for (name, config, want_err) in cases {
+            match (config.validate(), want_err) {
+                (Ok(()), None) => {}
+                (Err(err), Some(want)) => assert!(err.contains(want), "{name}: {err}"),
+                (got, want) => panic!("{name}: got {got:?}, want {want:?}"),
+            }
         }
     }
 

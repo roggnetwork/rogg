@@ -790,7 +790,8 @@ message SetPolicyAssignmentRequest {
     uint32 safi = 6;
     string direction = 2;  // "import" or "export"
     repeated string policy_names = 3;
-    optional string default_action = 4;  // "accept" or "reject"
+    reserved 4;
+    reserved "default_action";
 }
 
 message SetPolicyAssignmentResponse {

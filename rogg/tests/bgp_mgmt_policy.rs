@@ -647,7 +647,6 @@ async fn test_set_policy_assignment() {
                 safi as u32,
                 "import".to_string(),
                 vec!["import-policy".to_string()],
-                None,
             )
             .await
             .unwrap();
@@ -673,7 +672,6 @@ async fn test_set_policy_assignment() {
                 safi as u32,
                 "export".to_string(),
                 vec!["export-policy".to_string()],
-                None,
             )
             .await
             .unwrap();
@@ -712,7 +710,6 @@ async fn test_set_policy_assignment() {
                 safi as u32,
                 "import".to_string(),
                 vec!["new-import-policy".to_string()],
-                None,
             )
             .await
             .unwrap();
@@ -787,7 +784,6 @@ async fn test_set_policy_assignment_unconfigured_family() {
             safi as u32,
             "import".to_string(),
             vec!["import-policy".to_string()],
-            None,
         )
     };
     let err = assign(Afi::Ipv6, Safi::Unicast).await.unwrap_err();

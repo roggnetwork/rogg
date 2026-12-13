@@ -17,7 +17,7 @@
 
 use super::ops_mgmt::{MgmtOp, PolicyInfoResponse};
 use super::{BgpServer, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Table};
-use crate::bgp::policy::{DefinedSetType, PolicyResult};
+use crate::bgp::policy::DefinedSetType;
 use crate::bgp::rpki::manager::RpkiCacheState;
 use crate::bgp::rpki::vrp::{RpkiValidation, Vrp};
 use crate::bgp::table::{PathAttrs, Route, RouteKey};
@@ -347,7 +347,6 @@ impl Server {
         family: AfiSafi,
         direction: PolicyDirection,
         policy_names: Vec<String>,
-        _default_action: Option<PolicyResult>,
     ) -> Result<(), Error> {
         self.call(|response| MgmtOp::SetPolicyAssignment {
             peer_addr,
