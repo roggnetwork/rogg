@@ -171,37 +171,36 @@ after removal. The AS check of Section 3.1.1 is a MAY: not done.
 ## gRPC and ggsh
 
 ```proto
-message TunnelEncapAttribute {
-    repeated Tunnel tunnels = 1;
-    bool partial = 3;
-}
-
-message Tunnel {
+message TunnelEncapTlv {                // RFC 9012 Section 2
     uint32 tunnel_type = 1;
-    repeated TunnelSubTlv sub_tlvs = 2;
+    repeated TunnelEncapSubTlv sub_tlvs = 2;
 }
 
-message TunnelSubTlv {
-    uint32 code = 1;
-    bytes value = 2;                    // raw, always set on output
-    bool ignored = 3;                   // kept but not used
-    oneof decoded {                     // IP-in-IP only
-        TunnelEndpoint endpoint = 10;   // address string, empty = next hop
-        uint32 protocol_type = 11;
-        uint32 color = 12;
-        uint32 ds = 13;
+message TunnelEncapSubTlv {             // RFC 9012 Section 3
+    oneof sub_tlv {
+        Unknown unknown = 1;            // sub_tlv_type, sub_tlv_value
+        TunnelEgressEndpointSubTlv tunnel_egress_endpoint = 2;  // address_family, address
+        ProtocolTypeSubTlv protocol_type = 3;                   // ethertype
+        ColorSubTlv color = 4;                                  // color_value
+        DsFieldSubTlv ds_field = 5;                             // ds_value
     }
 }
 ```
 
 - `Path.tunnel_encap = 20`, `AddIpRouteRequest.tunnel_encap = 13`.
+- Output: sub-TLVs as received, in order, repeats included. IP-in-IP
+  sub-TLVs we decode are typed; other codes, malformed ones, endpoints of
+  an unknown address family and sub-TLVs of other tunnel types are
+  `unknown`. The endpoint has the RFC fields `address_family` (0 = next
+  hop) and `address`; Reserved and Color Flags are left out. Messages and fields
+  use the RFC 9012 names. Clients apply RFC 9012 Section 13 (first DS counts, etc.).
+  New sub-TLVs (Encapsulation, UDP port, ...) are new oneof variants.
 - Input: IP-in-IP tunnels only (other types are refused, as in config).
-  If `decoded` is set it is encoded, else `code` and `value` are sent as
-  given. A tunnel without an endpoint is refused.
+  Exactly one `tunnel_egress_endpoint` is required.
 - ggsh: one `tunnel:` line per tunnel under the path, as in
-  `docs/content/cli-reference.md`: `ip-in-ip`, endpoint, colors, DS,
-  protocols, `(ignored)` after ignored ones; other types as
-  `type <N> (passed on)`. The Encapsulation extended community prints
+  `docs/content/cli-reference.md`: `ip-in-ip` or `type <N>`, then the
+  sub-TLVs as received, `sub-tlv <code>` for unknown ones. The
+  Encapsulation extended community prints
   as `encap:ip-in-ip(7)` for IP-in-IP, `encap:<N>` for other types.
 - Peer detail prints `Tunnel Encap: accept in, send out` from the
   settings.

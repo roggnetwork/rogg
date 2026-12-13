@@ -37,6 +37,7 @@ pub use utils::*;
 use rogg::bgp::grpc::proto::{
     self, add_route_request,
     extended_community::{Community, TwoOctetAsSpecific},
+    tunnel_encap_sub_tlv::SubTlv,
     AddIpRouteRequest, AddRouteRequest, AsPathSegment, BgpState, ExtendedCommunity,
     ListRoutesRequest, Origin, SessionConfig, UnknownAttribute,
 };
@@ -1660,6 +1661,44 @@ async fn test_tunnel_encap_propagation() {
         [kept_ip_in_ip, kept_other].concat()
     );
     assert!(update.unknown_attrs().is_empty());
+
+    // gRPC shows the kept tunnels
+    let routes = server
+        .client
+        .list_routes(ListRoutesRequest::default())
+        .await
+        .unwrap();
+    let sub_tlv = |decoded| proto::TunnelEncapSubTlv {
+        sub_tlv: Some(decoded),
+    };
+    let unknown = |code, value: &[u8]| {
+        sub_tlv(SubTlv::Unknown(proto::tunnel_encap_sub_tlv::Unknown {
+            sub_tlv_type: code,
+            sub_tlv_value: value.to_vec(),
+        }))
+    };
+    assert_eq!(
+        routes[0].paths[0].tunnel_encap,
+        vec![
+            proto::TunnelEncapTlv {
+                tunnel_type: 7,
+                sub_tlvs: vec![
+                    sub_tlv(SubTlv::TunnelEgressEndpoint(
+                        proto::TunnelEgressEndpointSubTlv {
+                            address_family: 1,
+                            address: "10.0.0.1".to_string(),
+                        }
+                    )),
+                    sub_tlv(SubTlv::Color(proto::ColorSubTlv { color_value: 10 })),
+                    unknown(99, &[0xab, 0xcd]),
+                ],
+            },
+            proto::TunnelEncapTlv {
+                tunnel_type: 8,
+                sub_tlvs: vec![unknown(50, &[0xff])],
+            },
+        ]
+    );
 }
 
 /// RFC 4271 Section 5: Partial set by a previous AS on a recognized optional

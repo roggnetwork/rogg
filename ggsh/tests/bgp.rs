@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use common::{poll_until_ok, Rogg};
 use rogg::bgp::grpc::proto::{
-    add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
+    add_route_request, extended_community, AddIpRouteRequest, AddRouteRequest, ExtendedCommunity,
+    LargeCommunity, Origin, SessionConfig,
 };
 use tonic::Code;
 
@@ -156,6 +157,44 @@ async fn show_bgp_routes() {
     // No assertion on content -- empty RIB, just verify the command runs
     // cleanly in every mode (the harness asserts exit 0).
     assert_all_modes(&rogg, "show bgp routes", &[]);
+}
+
+/// The Encapsulation extended community shows its tunnel type by name for
+/// IP-in-IP (RFC 9012 Section 4.1).
+#[tokio::test]
+async fn show_bgp_routes_encapsulation() {
+    let rogg = Rogg::new(SEED_EMPTY).await;
+    let encap = |tunnel_type| ExtendedCommunity {
+        community: Some(extended_community::Community::Encapsulation(
+            extended_community::Encapsulation {
+                is_transitive: true,
+                tunnel_type,
+            },
+        )),
+    };
+    let routes: Vec<AddRouteRequest> = [("10.1.0.0/16", 7), ("10.2.0.0/16", 8)]
+        .into_iter()
+        .map(|(prefix, tunnel_type)| AddRouteRequest {
+            route: Some(add_route_request::Route::Ip(Box::new(AddIpRouteRequest {
+                prefix: prefix.to_string(),
+                next_hop: "192.0.2.1".to_string(),
+                origin: Origin::Igp as i32,
+                extended_communities: vec![encap(tunnel_type)],
+                ..Default::default()
+            }))),
+        })
+        .collect();
+    rogg.client.add_route_stream(routes).await.unwrap();
+    assert_all_modes(
+        &rogg,
+        "show bgp routes",
+        &[
+            "10.1.0.0/16",
+            "communities: encap:ip-in-ip(7)",
+            "10.2.0.0/16",
+            "communities: encap:8",
+        ],
+    );
 }
 
 #[tokio::test]
