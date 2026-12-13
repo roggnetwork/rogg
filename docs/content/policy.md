@@ -127,7 +127,8 @@ Each statement ends with `accept` or `reject`. The policy's `default <accept|rej
 Policies bind to a peer's address family:
 
 ```
-peer 192.168.1.1 {
+peer customer1 {
+  address 192.168.1.1
   remote-as 65001
 
   family ipv4 unicast {

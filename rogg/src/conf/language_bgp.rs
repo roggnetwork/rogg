@@ -37,7 +37,7 @@
 use std::fmt;
 use std::net::Ipv4Addr;
 
-use crate::conf::bgp::{Afi, Safi, TransportType};
+use crate::conf::bgp::{parse_peer_address, Afi, Safi, TransportType};
 use crate::conf::language::{
     expect_close_brace, expect_open_brace, expect_word, finish_statement, parse_err, peek_kind,
     skip_newlines, take_word, ParseError, Token, TokenKind,
@@ -76,9 +76,9 @@ pub enum Setting {
     SysName(String),
     SysDescr(String),
     EnhancedRrStaleTtl(u64),
+    Address(String),
     RemoteAs(u32),
     Port(u16),
-    Interface(String),
     Md5KeyFile(String),
     TtlMin(u8),
     NextHopSelf(bool),
@@ -108,11 +108,10 @@ pub struct OriginateRoute {
     pub nexthop: String,
 }
 
-/// `peer <ADDRESS> { ... }` block. The block header is the peer's IP address;
-/// there is no separate symbolic name. Matches Cisco/FRR/Junos/GoBGP convention.
+/// `peer <NAME> { address <ADDRESS> ... }` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerBlock {
-    pub address: String,
+    pub name: String,
     pub settings: Vec<Setting>,
     pub families: Vec<FamilyBlock>,
 }
@@ -397,9 +396,9 @@ impl fmt::Display for Setting {
             Setting::SysName(v) => write!(f, "sys-name {}", quote_if_needed(v)),
             Setting::SysDescr(v) => write!(f, "sys-descr {}", quote_if_needed(v)),
             Setting::EnhancedRrStaleTtl(v) => write!(f, "enhanced-rr-stale-ttl {}", v),
+            Setting::Address(v) => write!(f, "address {}", v),
             Setting::RemoteAs(v) => write!(f, "remote-as {}", v),
             Setting::Port(v) => write!(f, "port {}", v),
-            Setting::Interface(v) => write!(f, "interface {}", v),
             Setting::Md5KeyFile(v) => write!(f, "md5-key-file {}", v),
             Setting::TtlMin(v) => write!(f, "ttl-min {}", v),
             Setting::NextHopSelf(v) => write!(f, "next-hop-self {}", v),
@@ -742,7 +741,7 @@ impl fmt::Display for RpkiCacheBlock {
 
 impl fmt::Display for PeerBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "peer {} {{", self.address)?;
+        writeln!(f, "peer {} {{", self.name)?;
         for setting in &self.settings {
             writeln!(f, "  {}", setting)?;
         }
@@ -891,9 +890,9 @@ impl Setting {
             "sys-name" => Setting::SysName(parse_value(key, value)?),
             "sys-descr" => Setting::SysDescr(parse_value(key, value)?),
             "enhanced-rr-stale-ttl" => Setting::EnhancedRrStaleTtl(parse_value(key, value)?),
+            "address" => Setting::Address(parse_value(key, value)?),
             "remote-as" => Setting::RemoteAs(parse_value(key, value)?),
             "port" => Setting::Port(parse_value(key, value)?),
-            "interface" => Setting::Interface(parse_value(key, value)?),
             "md5-key-file" => Setting::Md5KeyFile(parse_value(key, value)?),
             "ttl-min" => Setting::TtlMin(parse_value(key, value)?),
             "next-hop-self" => Setting::NextHopSelf(parse_value(key, value)?),
@@ -964,12 +963,12 @@ pub(crate) fn parse_bgp_body(
         let (key, line) = expect_word(tokens, pos)?;
         match key.as_str() {
             "peer" => {
-                let address = expect_word(tokens, pos)
-                    .map_err(|_| parse_err(line, "peer requires an address"))?
+                let name = expect_word(tokens, pos)
+                    .map_err(|_| parse_err(line, "peer requires a name"))?
                     .0;
                 skip_newlines(tokens, pos);
                 expect_open_brace(tokens, pos)?;
-                body.peers.push(parse_peer_block(address, tokens, pos)?);
+                body.peers.push(parse_peer_block(name, tokens, pos)?);
             }
             "policy" => {
                 let name = expect_word(tokens, pos)
@@ -1115,7 +1114,7 @@ fn unexpected_eof(tokens: &[Token], pos: usize) -> ParseError {
 }
 
 fn parse_peer_block(
-    address: String,
+    name: String,
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<PeerBlock, ParseError> {
@@ -1161,7 +1160,7 @@ fn parse_peer_block(
     }
     expect_close_brace(tokens, pos)?;
     Ok(PeerBlock {
-        address,
+        name,
         settings,
         families,
     })
@@ -2044,6 +2043,7 @@ pub enum ValueKind {
     Asn,
     Ipv4,
     IpAddr,
+    PeerAddr,
     AddrPort,
     Prefix,
     Afi,
@@ -2066,6 +2066,7 @@ impl ValueKind {
             ValueKind::Asn => token.parse::<u32>().is_ok(),
             ValueKind::Ipv4 => token.parse::<std::net::Ipv4Addr>().is_ok(),
             ValueKind::IpAddr => token.parse::<std::net::IpAddr>().is_ok(),
+            ValueKind::PeerAddr => parse_peer_address(token).is_ok(),
             ValueKind::AddrPort => token.parse::<std::net::SocketAddr>().is_ok(),
             ValueKind::Prefix => token.contains('/'),
             ValueKind::Afi => matches!(token, "ipv4" | "ipv6" | "ls"),
@@ -2167,12 +2168,12 @@ impl TopKey {
     }
 }
 
-/// Per-peer settings inside `peer <addr> { ... }`.
+/// Per-peer settings inside `peer <name> { ... }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PeerKey {
+    Address,
     RemoteAs,
     Port,
-    Interface,
     Md5KeyFile,
     TtlMin,
     NextHopSelf,
@@ -2195,9 +2196,9 @@ pub enum PeerKey {
 impl PeerKey {
     pub fn all() -> &'static [PeerKey] {
         &[
+            PeerKey::Address,
             PeerKey::RemoteAs,
             PeerKey::Port,
-            PeerKey::Interface,
             PeerKey::Md5KeyFile,
             PeerKey::TtlMin,
             PeerKey::NextHopSelf,
@@ -2222,7 +2223,7 @@ impl PeerKey {
         match self {
             PeerKey::RemoteAs => "remote-as",
             PeerKey::Port => "port",
-            PeerKey::Interface => "interface",
+            PeerKey::Address => "address",
             PeerKey::Md5KeyFile => "md5-key-file",
             PeerKey::TtlMin => "ttl-min",
             PeerKey::NextHopSelf => "next-hop-self",
@@ -2247,7 +2248,7 @@ impl PeerKey {
         match self {
             PeerKey::RemoteAs => ValueKind::Asn,
             PeerKey::Port => ValueKind::U16,
-            PeerKey::Interface => ValueKind::String,
+            PeerKey::Address => ValueKind::PeerAddr,
             PeerKey::Md5KeyFile => ValueKind::String,
             PeerKey::TtlMin => ValueKind::U8,
             PeerKey::NextHopSelf => ValueKind::Bool,
@@ -2272,7 +2273,7 @@ impl PeerKey {
         match self {
             PeerKey::RemoteAs => "Peer ASN",
             PeerKey::Port => "Peer TCP port",
-            PeerKey::Interface => "Outgoing interface (link-local peers)",
+            PeerKey::Address => "Peer IP address, with %<interface> for link-local",
             PeerKey::Md5KeyFile => "Path to TCP MD5 key file",
             PeerKey::TtlMin => "Minimum incoming TTL (RFC 5082)",
             PeerKey::NextHopSelf => "Set self as next-hop on advertisements",
@@ -2526,16 +2527,17 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
 
-  peer fe80::ade0 {
+  peer peer1 {
+    address fe80::ade0%peer1-us3
     remote-as 4242423914
-    interface peer1-us3
     md5-key-file /etc/bgp/peer1.key
     next-hop-self true
     port 1179
     ttl-min 254
   }
 
-  peer 10.0.0.1 {
+  peer upstream {
+    address 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
@@ -2546,13 +2548,19 @@ service bgp {
         assert_eq!(body.peers.len(), 2);
 
         let peer1 = &body.peers[0];
-        assert_eq!(peer1.address, "fe80::ade0");
+        assert_eq!(peer1.name, "peer1");
+        assert!(peer1
+            .settings
+            .contains(&Setting::Address("fe80::ade0%peer1-us3".into())));
         assert!(peer1.settings.contains(&Setting::RemoteAs(4242423914)));
         assert!(peer1.settings.contains(&Setting::NextHopSelf(true)));
         assert!(peer1.settings.contains(&Setting::Port(1179)));
 
         let upstream = &body.peers[1];
-        assert_eq!(upstream.address, "10.0.0.1");
+        assert_eq!(upstream.name, "upstream");
+        assert!(upstream
+            .settings
+            .contains(&Setting::Address("10.0.0.1".into())));
         assert!(upstream.settings.contains(&Setting::Passive(true)));
         assert!(upstream.settings.contains(&Setting::RrClient(true)));
     }
@@ -2688,8 +2696,8 @@ service bgp {
   log-level debug
   hold-time 90
 
-  peer fe80::ade0 {
-    interface peer1-us3
+  peer peer1 {
+    address fe80::ade0%peer1-us3
     remote-as 4242423914
     next-hop-self true
     md5-key-file /etc/bgp/peer1.key
@@ -2764,9 +2772,9 @@ service bgp {
                 Setting::GracefulShutdown(true),
             ),
             (
-                "interface",
-                Some("eth0"),
-                Setting::Interface("eth0".to_string()),
+                "address",
+                Some("fe80::1%eth0"),
+                Setting::Address("fe80::1%eth0".to_string()),
             ),
             (
                 "md5-key-file",
@@ -2846,16 +2854,17 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
 
-  peer fe80::ade0 {
+  peer peer1 {
+    address fe80::ade0%peer1-us3
     remote-as 4242423914
-    interface peer1-us3
     md5-key-file /etc/bgp/peer1.key
     next-hop-self true
     port 1179
     ttl-min 254
   }
 
-  peer 10.0.0.1 {
+  peer upstream {
+    address 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
@@ -3392,6 +3401,7 @@ service bgp {
             ValueKind::Asn => "65001",
             ValueKind::Ipv4 => "1.2.3.4",
             ValueKind::IpAddr => "1.2.3.4",
+            ValueKind::PeerAddr => "fe80::1%eth0",
             ValueKind::AddrPort => "127.0.0.1:179",
             ValueKind::LogLevel => "debug",
             ValueKind::String => "value",

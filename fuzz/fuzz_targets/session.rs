@@ -52,7 +52,8 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:0
-  peer 127.0.0.1 {
+  peer peer1 {
+    address 127.0.0.1
     remote-as 65002
     passive true
     idle-hold-time-secs 0
@@ -67,7 +68,8 @@ service bgp {
       export policy all
     }
   }
-  peer 127.0.0.2 {
+  peer peer2 {
+    address 127.0.0.2
     remote-as 65003
     passive true
     min-route-advertisement-interval-secs 0

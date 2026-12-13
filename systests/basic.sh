@@ -94,11 +94,13 @@ test_basic_peering() {
 
     echo "Adding peers..."
     ggsh_configure "$p1_grpc" "$TMPDIR/peer1.conf" \
-        "peer 127.0.0.2 remote-as 65001" \
-        "peer 127.0.0.2 port 11179"
+        "peer peer2 address 127.0.0.2" \
+        "peer peer2 remote-as 65001" \
+        "peer peer2 port 11179"
     ggsh_configure "$p2_grpc" "$TMPDIR/peer2.conf" \
-        "peer 127.0.0.1 remote-as 65001" \
-        "peer 127.0.0.1 port 11179"
+        "peer peer1 address 127.0.0.1" \
+        "peer peer1 remote-as 65001" \
+        "peer peer1 port 11179"
 
     echo "Waiting for BGP session to establish..."
     poll_until "Peering failed to establish" 30 \
@@ -139,13 +141,15 @@ test_tcp_md5() {
 
     echo "Adding peers with MD5 key..."
     ggsh_configure "$p1_grpc" "$TMPDIR/peer1.conf" \
-        "peer 127.0.0.2 remote-as 65001" \
-        "peer 127.0.0.2 port 12179" \
-        "peer 127.0.0.2 md5-key-file $key_file"
+        "peer peer2 address 127.0.0.2" \
+        "peer peer2 remote-as 65001" \
+        "peer peer2 port 12179" \
+        "peer peer2 md5-key-file $key_file"
     ggsh_configure "$p2_grpc" "$TMPDIR/peer2.conf" \
-        "peer 127.0.0.1 remote-as 65001" \
-        "peer 127.0.0.1 port 12179" \
-        "peer 127.0.0.1 md5-key-file $key_file"
+        "peer peer1 address 127.0.0.1" \
+        "peer peer1 remote-as 65001" \
+        "peer peer1 port 12179" \
+        "peer peer1 md5-key-file $key_file"
 
     echo "Waiting for BGP session to establish..."
     poll_until "MD5 peering failed to establish" 30 \

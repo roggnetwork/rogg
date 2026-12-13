@@ -419,9 +419,10 @@ impl AfiSafiConfig {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub struct PeerConfig {
-    /// Peer IP address (IPv4 or IPv6). This IS the peer's identity — the
-    /// config language keys peers by address (`peer <ADDR> { ... }`), matching
-    /// Cisco/FRR/Junos/GoBGP convention. No separate symbolic name.
+    /// Peer name, unique among peers.
+    #[serde(default)]
+    pub name: String,
+    /// Peer IP address (IPv4 or IPv6), without a zone.
     #[serde(default)]
     pub address: String,
     /// Remote BGP port (default: 179).
@@ -487,8 +488,7 @@ pub struct PeerConfig {
     /// 255 = directly connected peer, 254 = 1 hop away, etc.
     #[serde(default)]
     pub ttl_min: Option<u8>,
-    /// Network interface for link-local IPv6 peers (e.g., "eth0").
-    /// Required when address is a link-local IPv6 address (fe80::/10).
+    /// Interface of a link-local IPv6 peer, the zone of its address.
     #[serde(default)]
     pub interface: Option<String>,
     /// RFC 9494: Long-Lived Graceful Restart configuration
@@ -541,13 +541,31 @@ fn default_port() -> u16 {
 }
 
 impl PeerConfig {
-    /// A peer at `address` in `asn`, with defaults for everything else.
+    /// A peer at `address` in `asn`, named after its address, with defaults
+    /// for everything else.
     pub fn new(address: IpAddr, asn: u32) -> Self {
         PeerConfig {
+            name: address.to_string(),
             address: address.to_string(),
             asn: Some(asn),
             ..Default::default()
         }
+    }
+
+    /// Name an unnamed peer after its address.
+    pub fn fill_name(&mut self) {
+        if self.name.is_empty() {
+            self.name = self.address.clone();
+        }
+    }
+
+    /// True if `other` differs at most in its name.
+    pub fn same_session(&self, other: &PeerConfig) -> bool {
+        let renamed = PeerConfig {
+            name: other.name.clone(),
+            ..self.clone()
+        };
+        renamed == *other
     }
 
     /// Returns the parsed peer IP, or None if `address` is not a valid IP.
@@ -697,6 +715,7 @@ impl PeerConfig {
 impl Default for PeerConfig {
     fn default() -> Self {
         Self {
+            name: String::new(),
             address: String::new(),
             port: default_port(),
             idle_hold_time_secs: default_idle_hold_time(),
@@ -1223,15 +1242,20 @@ impl BgpConfig {
         Self::from_conf_str(&contents)
     }
 
-    /// Append a peer. Errors if the address is not a valid IP or if a
-    /// peer with that IP is already present.
-    pub fn insert_peer(&mut self, cfg: PeerConfig) -> Result<(), String> {
+    /// Append a peer, named after its address if unnamed. Errors if the
+    /// address is not a valid IP or if a peer with that name or IP is
+    /// already present.
+    pub fn insert_peer(&mut self, mut cfg: PeerConfig) -> Result<(), String> {
+        cfg.fill_name();
         let peer_ip: IpAddr = cfg
             .address
             .parse()
             .map_err(|e| format!("peer address '{}' is not a valid IP: {}", cfg.address, e))?;
         if self.find_peer(peer_ip).is_some() {
             return Err(format!("duplicate peer address '{}'", peer_ip));
+        }
+        if self.peers.iter().any(|peer| peer.name == cfg.name) {
+            return Err(format!("duplicate peer name '{}'", cfg.name));
         }
         self.peers.push(cfg);
         Ok(())
@@ -1314,7 +1338,7 @@ impl BgpConfig {
         }
 
         for peer_block in &bgp.peers {
-            config.insert_peer(peer_config_from_block(peer_block))?;
+            config.insert_peer(peer_config_from_block(peer_block)?)?;
         }
 
         for prefix_list_block in &bgp.prefix_lists {
@@ -1456,7 +1480,7 @@ impl BgpConfig {
             .peers
             .iter()
             .map(|p| PeerBlock {
-                address: p.address.clone(),
+                name: p.name.clone(),
                 settings: peer_settings_from_config(p),
                 families: families_from_peer_config(p),
             })
@@ -1546,18 +1570,17 @@ impl BgpConfig {
 }
 
 /// Emit the subset of PeerConfig fields that the language currently represents.
-/// `address` is the block header (`peer <ADDR> { ... }`) and is NOT emitted as
-/// an inner setting.
+/// The name is the block header, not a setting.
 fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
-    let mut out = Vec::new();
+    let mut out = vec![Setting::Address(match &peer.interface {
+        Some(interface) => format!("{}%{}", peer.address, interface),
+        None => peer.address.clone(),
+    })];
     if let Some(asn) = peer.asn {
         out.push(Setting::RemoteAs(asn));
     }
     if peer.port != default_port() {
         out.push(Setting::Port(peer.port));
-    }
-    if let Some(iface) = &peer.interface {
-        out.push(Setting::Interface(iface.clone()));
     }
     if let Some(md5) = &peer.md5_key_file {
         out.push(Setting::Md5KeyFile(md5.clone()));
@@ -1713,20 +1736,51 @@ fn rpki_config_from_block(block: &RpkiCacheBlock) -> RpkiCacheConfig {
     }
 }
 
+/// Parse a peer address, `<ip>` or `<ipv6>%<interface>` (RFC 4007 Section
+/// 11). Link-local IPv6 addresses need the interface, other addresses can't
+/// have one.
+pub fn parse_peer_address(value: &str) -> Result<(IpAddr, Option<String>), String> {
+    let (addr, zone) = match value.split_once('%') {
+        Some((addr, zone)) => (addr, Some(zone)),
+        None => (value, None),
+    };
+    let ip: IpAddr = addr
+        .parse()
+        .map_err(|_| format!("invalid peer address '{}'", value))?;
+    let link_local = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
+    match zone {
+        Some("") => Err(format!("empty interface in peer address '{}'", value)),
+        Some(_) if !link_local => Err(format!(
+            "peer address '{}': only link-local IPv6 addresses take an interface",
+            value
+        )),
+        None if link_local => Err(format!(
+            "link-local peer address '{}' needs an interface, e.g. {}%eth0",
+            value, value
+        )),
+        _ => Ok((ip, zone.map(String::from))),
+    }
+}
+
 /// Build a PeerConfig from a typed PeerBlock. Family blocks become per-(afi,
 /// safi) entries in `afi_safis`, with `import policy NAME` / `export policy
 /// NAME` directives flattened into the matching entry's `import_policy` /
 /// `export_policy` lists.
-fn peer_config_from_block(peer: &PeerBlock) -> PeerConfig {
+fn peer_config_from_block(peer: &PeerBlock) -> Result<PeerConfig, String> {
     let mut config = PeerConfig {
-        address: peer.address.clone(),
+        name: peer.name.clone(),
         ..PeerConfig::default()
     };
     for setting in &peer.settings {
         match setting {
+            Setting::Address(val) => {
+                let (ip, interface) =
+                    parse_peer_address(val).map_err(|e| format!("peer '{}': {}", peer.name, e))?;
+                config.address = ip.to_string();
+                config.interface = interface;
+            }
             Setting::RemoteAs(val) => config.asn = Some(*val),
             Setting::Port(val) => config.port = *val,
-            Setting::Interface(val) => config.interface = Some(val.clone()),
             Setting::Md5KeyFile(val) => config.md5_key_file = Some(val.clone()),
             Setting::TtlMin(val) => config.ttl_min = Some(*val),
             Setting::NextHopSelf(val) => config.next_hop_self = *val,
@@ -1777,7 +1831,10 @@ fn peer_config_from_block(peer: &PeerBlock) -> PeerConfig {
         }
     }
 
-    config
+    if config.address.is_empty() {
+        return Err(format!("peer '{}' requires an address", peer.name));
+    }
+    Ok(config)
 }
 
 /// Mutable reference to the `AfiSafiConfig` matching `(afi, safi)`. Inserts
@@ -2393,10 +2450,16 @@ service bgp {
   log-level debug
   hold-time 90
 
-  peer 10.0.0.1 {
+  peer upstream {
+    address 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
+  }
+
+  peer peer1 {
+    address fe80::ade0%peer1-us3
+    remote-as 65001
   }
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
@@ -2408,13 +2471,8 @@ service bgp {
         assert_eq!(reparsed.grpc_listen_addr, config.grpc_listen_addr);
         assert_eq!(reparsed.log_level, config.log_level);
         assert_eq!(reparsed.hold_time_secs, config.hold_time_secs);
-        assert_eq!(reparsed.peers.len(), config.peers.len());
-        let original = config.peers.first().unwrap();
-        let parsed = reparsed.peers.first().unwrap();
-        assert_eq!(parsed.address, original.address);
-        assert_eq!(parsed.asn, original.asn);
-        assert_eq!(parsed.passive_mode, original.passive_mode);
-        assert_eq!(parsed.rr_client, original.rr_client);
+        assert_eq!(reparsed.peers, config.peers);
+        assert!(rendered.contains("peer peer1 {\n    address fe80::ade0%peer1-us3\n"));
     }
 
     #[test]
@@ -2660,6 +2718,7 @@ service bgp {
   router-id 1.1.1.1
 
   peer 10.0.0.1 {
+    address 10.0.0.1
     remote-as 65002
 
     family ipv4 unicast {
@@ -3514,16 +3573,17 @@ service bgp {
   asn 4242423930
   router-id 172.23.211.1
 
-  peer fe80::ade0 {
+  peer peer1 {
+    address fe80::ade0%peer1-us3
     remote-as 4242423914
-    interface peer1-us3
     md5-key-file /etc/bgp/peer1.key
     next-hop-self true
     port 1179
     ttl-min 254
   }
 
-  peer 10.0.0.1 {
+  peer upstream {
+    address 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
@@ -3534,6 +3594,7 @@ service bgp {
         assert_eq!(config.peers.len(), 2);
 
         let peer1 = config.find_peer("fe80::ade0".parse().unwrap()).unwrap();
+        assert_eq!(peer1.name, "peer1");
         assert_eq!(peer1.address, "fe80::ade0");
         assert_eq!(peer1.asn, Some(4242423914));
         assert_eq!(peer1.interface.as_deref(), Some("peer1-us3"));
@@ -3543,10 +3604,63 @@ service bgp {
         assert_eq!(peer1.ttl_min, Some(254));
 
         let upstream = config.find_peer("10.0.0.1".parse().unwrap()).unwrap();
-        assert_eq!(upstream.address, "10.0.0.1");
+        assert_eq!(upstream.name, "upstream");
+        assert_eq!(upstream.interface, None);
         assert_eq!(upstream.asn, Some(65000));
         assert!(upstream.passive_mode);
         assert!(upstream.rr_client);
+    }
+
+    #[test]
+    fn test_from_conf_peer_errors() {
+        let cases = [
+            (
+                "peer p1 { remote-as 65001 }",
+                "peer 'p1' requires an address",
+            ),
+            ("peer p1 { address bogus }", "invalid peer address 'bogus'"),
+            ("peer p1 { address fe80::1 }", "needs an interface"),
+            ("peer p1 { address fe80::1% }", "empty interface"),
+            (
+                "peer p1 { address 10.0.0.1%eth0 }",
+                "only link-local IPv6 addresses take an interface",
+            ),
+            (
+                "peer p1 { address 2001:db8::1%eth0 }",
+                "only link-local IPv6 addresses take an interface",
+            ),
+            (
+                "peer p1 { address 10.0.0.1 }\n  peer p1 { address 10.0.0.2 }",
+                "duplicate peer name 'p1'",
+            ),
+            (
+                "peer p1 { address 10.0.0.1 }\n  peer p2 { address 10.0.0.1 }",
+                "duplicate peer address '10.0.0.1'",
+            ),
+        ];
+        for (peers, expected) in cases {
+            let input = format!(
+                "service bgp {{\n  asn 65001\n  router-id 1.1.1.1\n  {}\n}}",
+                peers
+            );
+            let err = BgpConfig::from_conf_str(&input).unwrap_err().to_string();
+            assert!(err.contains(expected), "{peers}: got {err:?}");
+        }
+    }
+
+    #[test]
+    fn test_peer_same_session() {
+        let peer = PeerConfig::new("10.0.0.1".parse().unwrap(), 65001);
+        let renamed = PeerConfig {
+            name: "spine1".into(),
+            ..peer.clone()
+        };
+        let other_asn = PeerConfig {
+            asn: Some(65002),
+            ..peer.clone()
+        };
+        assert!(peer.same_session(&renamed));
+        assert!(!peer.same_session(&other_asn));
     }
 
     #[test]
@@ -3559,9 +3673,9 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
 
-  peer 10.0.0.5 { remote-as 65005 }
-  peer 10.0.0.1 { remote-as 65001 }
-  peer 10.0.0.3 { remote-as 65003 }
+  peer p5 { address 10.0.0.5 }
+  peer p1 { address 10.0.0.1 }
+  peer p3 { address 10.0.0.3 }
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
         let order: Vec<&str> = config.peers.iter().map(|p| p.address.as_str()).collect();
