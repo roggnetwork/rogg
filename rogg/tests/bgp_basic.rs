@@ -388,8 +388,9 @@ async fn test_as_loop_prevention() {
     )
     .await;
 
-    // Wait for server1_b to receive UPDATE from server2
-    // This proves server2 sent it, and we can then verify server1_b rejected it
+    // Wait for server1_b to receive the route UPDATE and the End-of-RIB from
+    // server2. This proves server2 sent it, and we can then verify server1_b
+    // rejected it
     poll_until(
         || async {
             let (_, stats) = server1_b
@@ -397,7 +398,7 @@ async fn test_as_loop_prevention() {
                 .get_peer(server2.addr.to_string())
                 .await
                 .expect("Failed to get peer");
-            stats.is_some_and(|s| s.update_received == 1)
+            stats.is_some_and(|s| s.update_received == 2)
         },
         "Timeout waiting for server1_b to receive UPDATE from server2",
     )

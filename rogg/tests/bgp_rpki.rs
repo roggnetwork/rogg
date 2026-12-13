@@ -875,61 +875,134 @@ async fn test_rpki_no_data_available() {
     .await;
 }
 
-/// RFC 8210 Section 5.1: Session ID mismatch in Cache Response.
-/// Router must flush all data and reset.
+/// RFC 8210 Section 8.1: after a fatal error the router must start over with
+/// Reset Query, not repeat its Serial Query. A restarted cache answers with a
+/// new Session ID or an Error Report (RFC 8210 Section 5.1).
 #[tokio::test]
-async fn test_rpki_session_id_mismatch() {
-    let mut cache = FakeTcpCache::listen().await;
-    let (server1, server2) = setup_rpki_peer(
-        vec![RpkiCacheConfig {
-            addr: cache.addr(),
-            ..Default::default()
-        }],
-        65002,
-    )
-    .await;
+async fn test_rpki_fatal_error_resets_session() {
+    enum Reply {
+        WrongSessionId,
+        ErrorReport,
+        Malformed,
+    }
 
-    // Initial sync with valid VRPs
-    cache.accept().await;
-    cache.read_reset_query().await;
-    cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65002)]).await;
-
-    announce_and_verify_rpki(&server2, &server1, "10.0.0.0/24", RpkiValidation::RpkiValid).await;
-
-    // Trigger incremental sync but respond with wrong session ID.
-    // Router should detect mismatch, flush data, and reconnect.
-    cache.send_notify().await;
-    cache.read_serial_query().await;
-    cache.send_cache_response(999).await;
-
-    // Session will reconnect with Reset Query after detecting mismatch
-    cache.accept().await;
-    cache.read_reset_query().await;
-
-    // Re-sync with different VRPs to confirm old data was flushed
-    cache
-        .send_vrps(&[vrp4(192, 168, 0, 0, 16, 24, 65002)])
+    for reply in [Reply::WrongSessionId, Reply::ErrorReport, Reply::Malformed] {
+        let mut cache = FakeTcpCache::listen().await;
+        let (server1, server2) = setup_rpki_peer(
+            vec![RpkiCacheConfig {
+                addr: cache.addr(),
+                ..Default::default()
+            }],
+            65002,
+        )
         .await;
 
-    // Old VRP gone (10.0.0.0/8), new VRP active (192.168.0.0/16)
-    announce_route(
-        &server2,
-        RouteParams::Ip(Box::new(IpRouteParams {
-            prefix: "192.168.1.0/24".to_string(),
-            next_hop: server2.addr.to_string(),
-            ..Default::default()
-        })),
-    )
-    .await;
+        cache.accept().await;
+        cache.read_reset_query().await;
+        cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65002)]).await;
 
-    poll_rib(&[(
-        &server1,
-        vec![
-            rpki_v4_route("10.0.0.0/24", RpkiValidation::RpkiNotFound, &server2),
-            rpki_v4_route("192.168.1.0/24", RpkiValidation::RpkiValid, &server2),
-        ],
-    )])
-    .await;
+        announce_and_verify_rpki(&server2, &server1, "10.0.0.0/24", RpkiValidation::RpkiValid)
+            .await;
+
+        cache.send_notify().await;
+        cache.read_serial_query().await;
+        match reply {
+            Reply::WrongSessionId => cache.send_cache_response(999).await,
+            Reply::ErrorReport => cache.send_error(ErrorCode::CorruptData).await,
+            // Cache Response with length 12 instead of 8
+            Reply::Malformed => cache.send_raw(&[1, 3, 0, 1, 0, 0, 0, 12, 0, 0, 0, 0]).await,
+        }
+
+        cache.accept().await;
+        cache.read_reset_query().await;
+        cache
+            .send_vrps(&[vrp4(192, 168, 0, 0, 16, 24, 65002)])
+            .await;
+
+        // Old VRP gone (10.0.0.0/8), new VRP active (192.168.0.0/16)
+        announce_route(
+            &server2,
+            RouteParams::Ip(Box::new(IpRouteParams {
+                prefix: "192.168.1.0/24".to_string(),
+                next_hop: server2.addr.to_string(),
+                ..Default::default()
+            })),
+        )
+        .await;
+
+        poll_rib(&[(
+            &server1,
+            vec![
+                rpki_v4_route("10.0.0.0/24", RpkiValidation::RpkiNotFound, &server2),
+                rpki_v4_route("192.168.1.0/24", RpkiValidation::RpkiValid, &server2),
+            ],
+        )])
+        .await;
+    }
+}
+
+/// RFC 8210 Section 6: VRPs expire when the cache stays unreachable, and
+/// after an expiry the router re-syncs with a Reset Query.
+#[tokio::test]
+async fn test_rpki_expire_enforced() {
+    for cache_gone in [true, false] {
+        let mut cache = FakeTcpCache::listen().await;
+        let (server1, server2) = setup_rpki_peer(
+            vec![RpkiCacheConfig {
+                addr: cache.addr(),
+                expire_interval: Some(2),
+                ..Default::default()
+            }],
+            65002,
+        )
+        .await;
+
+        cache.accept().await;
+        cache.read_reset_query().await;
+        cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65002)]).await;
+        announce_and_verify_rpki(&server2, &server1, "10.0.0.0/24", RpkiValidation::RpkiValid)
+            .await;
+
+        if cache_gone {
+            // Reconnects fail, so only the expire timer can drop the VRPs.
+            drop(cache);
+            poll_rib_with_timeout(
+                &[(
+                    &server1,
+                    vec![rpki_v4_route(
+                        "10.0.0.0/24",
+                        RpkiValidation::RpkiNotFound,
+                        &server2,
+                    )],
+                )],
+                Duration::from_secs(15),
+            )
+            .await;
+        } else {
+            // Silent but connected: expiry restarts with a Reset Query.
+            cache.read_reset_query().await;
+            cache
+                .send_vrps(&[vrp4(192, 168, 0, 0, 16, 24, 65002)])
+                .await;
+            announce_route(
+                &server2,
+                RouteParams::Ip(Box::new(IpRouteParams {
+                    prefix: "192.168.1.0/24".to_string(),
+                    next_hop: server2.addr.to_string(),
+                    ..Default::default()
+                })),
+            )
+            .await;
+            poll_rib(&[(
+                &server1,
+                vec![
+                    rpki_v4_route("10.0.0.0/24", RpkiValidation::RpkiNotFound, &server2),
+                    rpki_v4_route("192.168.1.0/24", RpkiValidation::RpkiValid, &server2),
+                ],
+            )])
+            .await;
+        }
+    }
 }
 
 /// IPv6 VRP validation: Valid, Invalid, NotFound with IPv6 prefixes and max_length.

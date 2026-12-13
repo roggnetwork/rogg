@@ -254,16 +254,13 @@ impl Peer {
                                 continue;
                             }
 
-                            // RFC 7313 Section 4: MUST NOT send BoRR before EoR
-                            // when Graceful Restart is negotiated.
-                            if matches!(subtype, RouteRefreshSubtype::BoRR | RouteRefreshSubtype::EoRR) {
-                                let eor_sent = self.gr_state.as_ref()
-                                    .is_none_or(|gs| gs.eor_sent.contains(&afi_safi));
-                                if !eor_sent {
-                                    warn!(peer_ip = %peer_ip, ?afi, ?safi, ?subtype,
-                                          "suppressing BoRR/EoRR: EoR not yet sent (RFC 7313)");
-                                    continue;
-                                }
+                            // RFC 7313 Section 4: no BoRR before our End-of-RIB.
+                            if matches!(subtype, RouteRefreshSubtype::BoRR | RouteRefreshSubtype::EoRR)
+                                && !self.eor_sent.contains(&afi_safi)
+                            {
+                                warn!(peer_ip = %peer_ip, ?afi, ?safi, ?subtype,
+                                      "suppressing BoRR/EoRR: EoR not yet sent (RFC 7313)");
+                                continue;
                             }
 
                             let refresh_msg = RouteRefreshMessage {
@@ -345,23 +342,7 @@ impl Peer {
                             }
                             debug!(peer_ip = %peer_ip, %afi_safi, "loc-rib sent");
 
-                            if let Some(gr_state) = &mut self.gr_state {
-                                gr_state.loc_rib_received.insert(afi_safi, true);
-
-                                // Check if all negotiated AFI/SAFIs have received loc-rib
-                                let all_complete = gr_state
-                                    .afi_safis
-                                    .iter()
-                                    .all(|afi_safi| gr_state.loc_rib_received.get(afi_safi).copied().unwrap_or(false));
-
-                                if all_complete {
-                                    // Send EOR markers for all negotiated AFI/SAFIs
-                                    let afi_safis: Vec<_> = gr_state.afi_safis.iter().copied().collect();
-                                    if let Err(e) = self.queue_eor_markers(&afi_safis) {
-                                        error!(peer_ip = %peer_ip, error = %e, "failed to queue EOR markers");
-                                    }
-                                }
-                            }
+                            self.queue_eor(afi_safi);
                             if !self.send_queue_if_mrai_open().await {
                                 return false;
                             }
@@ -433,7 +414,7 @@ mod tests {
     use super::*;
     use crate::bgp::peer::states::tests::create_test_peer_with_state;
     use crate::bgp::peer::BgpOpenParams;
-    use crate::bgp::peer::{GracefulRestartState, PeerCapabilities, PendingRoute, TcpConnection};
+    use crate::bgp::peer::{PeerCapabilities, PendingRoute, TcpConnection};
     use crate::bgp::server::ops::ServerOp;
     use crate::bgp::wire::msg_notification::{
         CeaseSubcode, MessageHeaderError, OpenMessageError, UpdateMessageError,
@@ -443,7 +424,6 @@ mod tests {
     use crate::bgp::wire::multiprotocol::{Afi, Safi};
     use crate::bgp::wire::DEFAULT_FORMAT;
     use crate::net::{IpNetwork, Ipv4Net};
-    use std::collections::{HashMap, HashSet};
     use std::future;
     use std::net::Ipv4Addr;
     use std::sync::Arc;
@@ -1108,14 +1088,6 @@ mod tests {
         let afi_safi = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
         let mut peer = create_test_peer_with_state(BgpState::Established).await;
         peer.session = 2;
-        peer.gr_state = Some(GracefulRestartState {
-            in_restart: HashMap::new(),
-            restart_timer: None,
-            eor_received: HashSet::new(),
-            afi_safis: HashSet::from([afi_safi]),
-            eor_sent: HashSet::new(),
-            loc_rib_received: HashMap::new(),
-        });
         let (peer_tx, peer_rx) = mpsc::unbounded_channel();
         peer.peer_rx = peer_rx;
         peer_tx
@@ -1127,8 +1099,7 @@ mod tests {
 
         let _ = timeout(Duration::from_millis(200), peer.handle_established()).await;
 
-        let gr_state = peer.gr_state.as_ref().unwrap();
-        assert!(gr_state.loc_rib_received.is_empty());
+        assert!(peer.eor_sent.is_empty());
         assert_eq!(peer.statistics.update_sent, 0);
     }
 }

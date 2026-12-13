@@ -1240,7 +1240,8 @@ async fn test_well_known_communities() {
                 .await
                 .ok()
                 .and_then(|(_, stats)| stats)
-                .is_some_and(|s| s.update_sent == 1)
+                // The normal route's UPDATE plus End-of-RIB
+                .is_some_and(|s| s.update_sent == 2)
         },
         std::time::Duration::from_secs(3),
         "Only normal route should propagate with 1 UPDATE",
