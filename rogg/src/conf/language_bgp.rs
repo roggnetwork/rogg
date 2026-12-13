@@ -634,7 +634,7 @@ impl fmt::Display for LsAttrItem {
         match self {
             LsAttrItem::NodeFlags(val) => write!(f, "node-flags {}", val),
             LsAttrItem::NodeOpaque(val) => write!(f, "node-opaque {}", format_hex(val)),
-            LsAttrItem::NodeName(val) => write!(f, "node-name {}", quote_name(val)),
+            LsAttrItem::NodeName(val) => write!(f, "node-name {}", quote_word(val)),
             LsAttrItem::IsisAreaId(val) => write!(f, "isis-area-id {}", format_hex(val)),
             LsAttrItem::LocalIpv4RouterId(val) => write!(f, "local-ipv4-router-id {}", val),
             LsAttrItem::LocalIpv6RouterId(val) => write!(f, "local-ipv6-router-id {}", val),
@@ -656,7 +656,7 @@ impl fmt::Display for LsAttrItem {
             LsAttrItem::IgpMetric(val) => write!(f, "igp-metric {}", val),
             LsAttrItem::Srlg(vals) => write!(f, "srlg {}", join(to_strings(vals))),
             LsAttrItem::LinkOpaque(val) => write!(f, "link-opaque {}", format_hex(val)),
-            LsAttrItem::LinkName(val) => write!(f, "link-name {}", quote_name(val)),
+            LsAttrItem::LinkName(val) => write!(f, "link-name {}", quote_word(val)),
             LsAttrItem::IgpFlags(val) => write!(f, "igp-flags {}", val),
             LsAttrItem::RouteTag(vals) => write!(f, "route-tag {}", join(to_strings(vals))),
             LsAttrItem::ExtendedRouteTag(vals) => {
@@ -1018,17 +1018,17 @@ fn parse_float(text: &str) -> Option<u32> {
     }
 }
 
-/// Whether a name prints and parses back unchanged.
-pub(crate) fn is_printable_name(name: &str) -> bool {
-    !name.contains(|ch: char| ch == '"' || ch.is_control())
+/// Whether a word prints and parses back unchanged.
+pub(crate) fn is_printable_word(word: &str) -> bool {
+    !word.contains(|ch: char| ch == '"' || ch.is_control())
 }
 
-/// A name, quoted when it has spaces or config syntax characters.
-fn quote_name(name: &str) -> String {
-    if name.is_empty() || name.contains(|ch: char| ch.is_whitespace() || "#{}".contains(ch)) {
-        format!("\"{}\"", name)
+/// A word, quoted when it has spaces or config syntax characters.
+fn quote_word(word: &str) -> String {
+    if word.is_empty() || word.contains(|ch: char| ch.is_whitespace() || "#{}".contains(ch)) {
+        format!("\"{}\"", word)
     } else {
-        name.to_string()
+        word.to_string()
     }
 }
 
@@ -1818,8 +1818,8 @@ impl fmt::Display for Setting {
             Setting::HoldTime(v) => write!(f, "hold-time {}", v),
             Setting::ConnectRetry(v) => write!(f, "connect-retry {}", v),
             Setting::ClusterId(v) => write!(f, "cluster-id {}", v),
-            Setting::SysName(v) => write!(f, "sys-name {}", quote_if_needed(v)),
-            Setting::SysDescr(v) => write!(f, "sys-descr {}", quote_if_needed(v)),
+            Setting::SysName(v) => write!(f, "sys-name {}", quote_word(v)),
+            Setting::SysDescr(v) => write!(f, "sys-descr {}", quote_word(v)),
             Setting::EnhancedRrStaleTtl(v) => write!(f, "enhanced-rr-stale-ttl {}", v),
             Setting::Address(v) => write!(f, "addr {}", v),
             Setting::RemoteAs(v) => write!(f, "remote-as {}", v),
@@ -1855,8 +1855,8 @@ impl fmt::Display for Setting {
 impl fmt::Display for FamilyDirective {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FamilyDirective::ExportPolicy(name) => write!(f, "export policy {}", name),
-            FamilyDirective::ImportPolicy(name) => write!(f, "import policy {}", name),
+            FamilyDirective::ExportPolicy(name) => write!(f, "export policy {}", quote_word(name)),
+            FamilyDirective::ImportPolicy(name) => write!(f, "import policy {}", quote_word(name)),
             FamilyDirective::MaxPrefix { limit, action } => write_max_prefix(f, *limit, *action),
             FamilyDirective::AddPathSend(mode) => write!(f, "add-path-send {}", mode),
         }
@@ -1919,7 +1919,9 @@ impl fmt::Display for LlgrStmt {
 impl fmt::Display for PolicyRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PolicyRule::Match { set_name, action } => write!(f, "match {} {}", set_name, action),
+            PolicyRule::Match { set_name, action } => {
+                write!(f, "match {} {}", quote_word(set_name), action)
+            }
             PolicyRule::Default { action } => write!(f, "default {}", action),
             PolicyRule::Statement(block) => write!(f, "{}", block),
         }
@@ -1939,14 +1941,18 @@ impl fmt::Display for FamilyBlock {
 
 impl fmt::Display for PolicyBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("policy {}", self.name), &self.items)
+        write_block(
+            f,
+            &format!("policy {}", quote_word(&self.name)),
+            &self.items,
+        )
     }
 }
 
 impl fmt::Display for StatementBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.name {
-            Some(name) => write_block(f, &format!("statement {}", name), &self.items),
+            Some(name) => write_block(f, &format!("statement {}", quote_word(name)), &self.items),
             None => write_block(f, "statement", &self.items),
         }
     }
@@ -1965,9 +1971,9 @@ impl fmt::Display for StatementStmt {
 impl fmt::Display for MatchSetRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.option {
-            MatchOptionKind::Any => write!(f, "{}", self.set_name),
-            MatchOptionKind::All => write!(f, "{} all", self.set_name),
-            MatchOptionKind::Invert => write!(f, "{} invert", self.set_name),
+            MatchOptionKind::Any => write!(f, "{}", quote_word(&self.set_name)),
+            MatchOptionKind::All => write!(f, "{} all", quote_word(&self.set_name)),
+            MatchOptionKind::Invert => write!(f, "{} invert", quote_word(&self.set_name)),
         }
     }
 }
@@ -2036,7 +2042,11 @@ fn rpki_validation_to_str(v: RpkiValidationKind) -> &'static str {
 
 impl fmt::Display for PrefixListBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("prefix-list {}", self.name), &self.items)
+        write_block(
+            f,
+            &format!("prefix-list {}", quote_word(&self.name)),
+            &self.items,
+        )
     }
 }
 impl fmt::Display for PrefixListEntry {
@@ -2060,7 +2070,11 @@ impl fmt::Display for PrefixListEntry {
 
 impl fmt::Display for NeighborSetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("neighbor-set {}", self.name), &self.items)
+        write_block(
+            f,
+            &format!("neighbor-set {}", quote_word(&self.name)),
+            &self.items,
+        )
     }
 }
 
@@ -2077,19 +2091,31 @@ impl fmt::Display for AsPathSetBlock {
                 Item::Newline => Item::Newline,
             })
             .collect();
-        write_block(f, &format!("as-path-set {}", self.name), &items)
+        write_block(
+            f,
+            &format!("as-path-set {}", quote_word(&self.name)),
+            &items,
+        )
     }
 }
 
 impl fmt::Display for CommunitySetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("community-set {}", self.name), &self.items)
+        write_block(
+            f,
+            &format!("community-set {}", quote_word(&self.name)),
+            &self.items,
+        )
     }
 }
 
 impl fmt::Display for ExtCommunitySetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("ext-community-set {}", self.name), &self.items)
+        write_block(
+            f,
+            &format!("ext-community-set {}", quote_word(&self.name)),
+            &self.items,
+        )
     }
 }
 
@@ -2097,7 +2123,7 @@ impl fmt::Display for LargeCommunitySetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_block(
             f,
-            &format!("large-community-set {}", self.name),
+            &format!("large-community-set {}", quote_word(&self.name)),
             &self.items,
         )
     }
@@ -2194,7 +2220,7 @@ impl fmt::Display for RpkiCacheStmt {
 
 impl fmt::Display for PeerBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("peer {}", self.name), &self.items)
+        write_block(f, &format!("peer {}", quote_word(&self.name)), &self.items)
     }
 }
 
@@ -2286,15 +2312,6 @@ impl Setting {
             "add-path-receive" => Setting::AddPathReceive(parse_value(key, value)?),
             other => return Err(format!("unknown setting '{}'", other)),
         })
-    }
-}
-
-fn quote_if_needed(s: &str) -> String {
-    if s.contains(|c: char| c.is_whitespace() || c == '"' || c == '#' || c == '{' || c == '}') {
-        let cleaned: String = s.chars().filter(|c| *c != '"').collect();
-        format!("\"{}\"", cleaned)
-    } else {
-        s.to_string()
     }
 }
 

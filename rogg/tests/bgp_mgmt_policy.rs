@@ -22,7 +22,8 @@ use rogg::bgp::grpc::proto::{
     ConditionsConfig, DefinedSetConfig, DefinedSetInfo, MatchSetRef, NeighborSetData, PolicyInfo,
     PrefixMatch, PrefixSetData, StatementConfig, StatementInfo,
 };
-use rogg::conf::bgp::{Afi, Safi};
+use rogg::conf::bgp::{Afi, PeerConfig as ConfPeerConfig, Safi};
+use std::fs;
 use std::net::Ipv4Addr;
 
 // Test fixtures
@@ -761,6 +762,70 @@ async fn test_reject_policy_name_starting_with_underscore() {
         .unwrap_err()
         .to_string()
         .contains("cannot start with underscore"));
+}
+
+/// Names with spaces are saved quoted and load back. A name with a `"` or
+/// a line break is refused and the file is left alone.
+#[tokio::test]
+async fn test_saved_names_load_back() {
+    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+    let client = &server1.client;
+    let peer = ConfPeerConfig {
+        name: "my peer".to_string(),
+        ..ConfPeerConfig::new(Ipv4Addr::new(10, 0, 0, 9).into(), 65009)
+    };
+    server1.bgp.add_peer(peer).await.unwrap();
+    client
+        .add_defined_set(prefix_set_config("my set", vec![]), false)
+        .await
+        .unwrap();
+    client
+        .add_policy(
+            "my policy".to_string(),
+            vec![statement_with_prefix_set("my set", "any", false, None)],
+        )
+        .await
+        .unwrap();
+    client
+        .set_policy_assignment(
+            server2.addr.to_string(),
+            Afi::Ipv4 as u32,
+            Safi::Unicast as u32,
+            "import".to_string(),
+            vec!["my policy".to_string()],
+        )
+        .await
+        .unwrap();
+
+    let conf = server1.read_conf();
+    assert!(conf.peers.iter().any(|peer| peer.name == "my peer"));
+    assert_eq!(conf.defined_sets.prefix_sets[0].name, "my set");
+    let policy = conf
+        .policy_definitions
+        .iter()
+        .find(|policy| policy.name == "my policy")
+        .unwrap();
+    let match_set = policy.statements[0].conditions.match_prefix_set.as_ref();
+    assert_eq!(match_set.unwrap().set_name, "my set");
+    let peer = conf
+        .peers
+        .iter()
+        .find(|peer| peer.addr == server2.addr.to_string())
+        .unwrap();
+    assert_eq!(peer.afi_safis[0].import_policy, vec!["my policy"]);
+
+    let before = fs::read_to_string(server1.config_path()).unwrap();
+    for name in ["say \"hi\"", "two\nlines"] {
+        let err = client
+            .add_policy(
+                name.to_string(),
+                vec![simple_statement_config(Some("10.0.0.0/8"), true, None)],
+            )
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("can't contain"), "{}: {}", name, err);
+    }
+    assert_eq!(fs::read_to_string(server1.config_path()).unwrap(), before);
 }
 
 /// A policy call doesn't add a family, since a family is a capability in
