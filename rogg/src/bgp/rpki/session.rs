@@ -144,6 +144,8 @@ impl CacheSession {
             }
             SessionResult::FatalError(msg) => {
                 error!(%addr, error = %msg, "fatal RTR error, reconnecting");
+                // Only a broken connection may resume with Serial Query (RFC 8210 Section 8.1).
+                self.reset_session();
             }
         }
 
@@ -697,16 +699,15 @@ impl CacheSession {
         self.serial_number = None;
     }
 
-    /// Send error report, reset session, and return Disconnected.
+    /// Send error report and return FatalError.
     async fn protocol_error<W: AsyncWriteExt + Unpin>(
-        &mut self,
+        &self,
         writer: &mut W,
         code: ErrorCode,
         text: &str,
     ) -> Option<SessionResult> {
         self.send_error_report(writer, code, None, text).await;
-        self.reset_session();
-        Some(SessionResult::Disconnected)
+        Some(SessionResult::FatalError(text.to_string()))
     }
 }
 
