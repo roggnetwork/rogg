@@ -20,6 +20,20 @@ use rogg::bgp::grpc::proto::{
 };
 use rogg::bgp::grpc::BgpClient;
 
+/// The address of the peer named `peer`, or `peer` itself if no peer has
+/// that name.
+async fn resolve_peer(
+    client: &BgpClient,
+    peer: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let peers = client.get_peers().await?;
+    Ok(peers
+        .into_iter()
+        .find(|p| p.name == peer)
+        .map(|p| p.address)
+        .unwrap_or_else(|| peer.to_string()))
+}
+
 pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
     let info = client.get_server_info().await?;
     let peers = client.get_peers().await?;
@@ -70,7 +84,7 @@ pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::
 
             println!(
                 "{:<20} {:<12} {:>8} {:>8}  {}",
-                peer.address, asn_str, msg_rcvd, msg_sent, state_pfx,
+                peer.name, asn_str, msg_rcvd, msg_sent, state_pfx,
             );
         }
     }
@@ -104,10 +118,10 @@ pub async fn show_peers(client: &BgpClient) -> Result<(), Box<dyn std::error::Er
         println!("No peers configured");
     } else {
         println!(
-            "{:<30} {:<10} {:<15} {:<8}",
-            "Address", "ASN", "State", "Admin"
+            "{:<20} {:<30} {:<10} {:<15} {:<8}",
+            "Name", "Address", "ASN", "State", "Admin"
         );
-        println!("{}", "-".repeat(65));
+        println!("{}", "-".repeat(86));
         for peer in &peers {
             let asn_str = if peer.asn == 0 {
                 "-".to_string()
@@ -115,7 +129,8 @@ pub async fn show_peers(client: &BgpClient) -> Result<(), Box<dyn std::error::Er
                 peer.asn.to_string()
             };
             println!(
-                "{:<30} {:<10} {:<15} {:<8}",
+                "{:<20} {:<30} {:<10} {:<15} {:<8}",
+                peer.name,
                 peer.address,
                 asn_str,
                 format_state(peer.state()),
@@ -127,15 +142,21 @@ pub async fn show_peers(client: &BgpClient) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-pub async fn show_peer(
-    client: &BgpClient,
-    address: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (peer_opt, stats_opt) = client.get_peer(address.to_string()).await?;
+pub async fn show_peer(client: &BgpClient, peer: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let address = resolve_peer(client, peer).await?;
+    let (peer_opt, stats_opt) = client.get_peer(address.clone()).await?;
 
     match (peer_opt, stats_opt) {
         (Some(peer), Some(stats)) => {
-            println!("Peer: {}", address);
+            let interface = peer
+                .session_config
+                .as_ref()
+                .and_then(|config| config.interface.as_ref());
+            println!("Peer: {}", peer.name);
+            match interface {
+                Some(interface) => println!("  Address:        {}%{}", address, interface),
+                None => println!("  Address:        {}", address),
+            }
             println!("  ASN:            {}", peer.asn);
             println!("  State:          {}", format_state(peer.state()));
             println!(
@@ -158,9 +179,6 @@ pub async fn show_peer(
                 }
                 if let Some(port) = config.port {
                     println!("  Remote Port:    {}", port);
-                }
-                if let Some(iface) = &config.interface {
-                    println!("  Interface:      {}", iface);
                 }
                 if let Some(rr) = config.rr_client {
                     if rr {
@@ -226,7 +244,7 @@ pub async fn show_peer(
             );
         }
         _ => {
-            eprintln!("Peer not found: {}", address);
+            eprintln!("Peer not found: {}", peer);
         }
     }
 
@@ -235,7 +253,7 @@ pub async fn show_peer(
 
 pub async fn show_peer_rib(
     client: &BgpClient,
-    address: &str,
+    peer: &str,
     direction: &str,
     afi: Option<u32>,
     safi: Option<u32>,
@@ -248,7 +266,7 @@ pub async fn show_peer_rib(
 
     let req = ListRoutesRequest {
         rib_type: Some(rib_type.into()),
-        peer_address: Some(address.to_string()),
+        peer_address: Some(resolve_peer(client, peer).await?),
         afi,
         safi,
     };

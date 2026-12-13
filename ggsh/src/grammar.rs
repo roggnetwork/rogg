@@ -275,9 +275,9 @@ fn tree_show_bgp() -> Vec<Node> {
         Node::keyword("peers", "Peer information")
             .cmd(bgpgg(BgpggCommand::BgpPeers))
             .children(vec![Node::arg(
-                "<address>",
-                "Peer address",
-                ValueKind::IpAddr,
+                "<peer>",
+                "Peer name or address",
+                ValueKind::String,
             )
             .cmd(bgpgg(BgpggCommand::BgpPeer))
             .children(vec![
@@ -320,7 +320,7 @@ fn tree_show_rpki() -> Vec<Node> {
     ]
 }
 
-/// `peer <addr> ...` subtree: per-peer settings + family directives.
+/// `peer <name> ...` subtree: per-peer settings + family directives.
 fn peer_subtree() -> Node {
     let mut peer_children = setting_leaves::<PeerKey>(Command::SetPeer);
     peer_children.push(
@@ -337,9 +337,9 @@ fn peer_subtree() -> Node {
         .children(family_directive_subtree(false))])]),
     );
     Node::keyword("peer", "Per-peer block").children(vec![Node::arg(
-        "<addr>",
-        "Peer address",
-        ValueKind::IpAddr,
+        "<name>",
+        "Peer name",
+        ValueKind::String,
     )
     .children(peer_children)])
 }
@@ -499,9 +499,9 @@ fn unset_subtree() -> Vec<Node> {
     );
     nodes.push(
         Node::keyword("peer", "Remove a peer or peer setting").children(vec![Node::arg(
-            "<addr>",
-            "Peer address",
-            ValueKind::IpAddr,
+            "<name>",
+            "Peer name",
+            ValueKind::String,
         )
         .cmd(Command::UnsetPeer)
         .children(peer_children)]),

@@ -41,9 +41,9 @@ Tab completion and inline help are available at every level. Hitting Tab on a pa
 show bgp summary                        # Peer table overview
 show bgp info                           # Server info (ASN, router-id, uptime)
 show bgp peers                          # List peers
-show bgp peers <addr>                   # Peer detail
-show bgp peers <addr> in [afi safi]     # Adj-RIB-In for a peer
-show bgp peers <addr> out [afi safi]    # Adj-RIB-Out for a peer
+show bgp peers <peer>                   # Peer detail, by name or address
+show bgp peers <peer> in [afi safi]     # Adj-RIB-In for a peer
+show bgp peers <peer> out [afi safi]    # Adj-RIB-Out for a peer
 show bgp routes [afi safi]              # Loc-RIB
 show bgp routes <prefix>                # Routes for a specific prefix
 
@@ -68,8 +68,9 @@ ggsh> configure
 ggsh(config)> service bgp
 ggsh(config-bgp)> asn 65000
 ggsh(config-bgp)> router-id 1.1.1.1
-ggsh(config-bgp)> peer 192.168.1.1 remote-as 65001
-ggsh(config-bgp)> peer 192.168.1.1 family ipv4 unicast import policy customers
+ggsh(config-bgp)> peer upstream1 address 192.168.1.1
+ggsh(config-bgp)> peer upstream1 remote-as 65001
+ggsh(config-bgp)> peer upstream1 family ipv4 unicast import policy customers
 ggsh(config-bgp)> commit
 ggsh>
 ```
@@ -99,22 +100,22 @@ originate <prefix> nexthop <addr>
 ### Peer
 
 ```
-peer <addr> remote-as <ASN>
-peer <addr> port <u16>
-peer <addr> interface <name>
-peer <addr> md5-key-file <path>
-peer <addr> ttl-min <u8>
-peer <addr> next-hop-self <bool>
-peer <addr> passive <bool>
-peer <addr> rr-client <bool>
-peer <addr> rs-client <bool>
-peer <addr> graceful-shutdown <bool>
-peer <addr> enforce-first-as <bool>
-peer <addr> send-rpki-community <bool>
-peer <addr> extended-next-hop <bool>
-peer <addr> admin-down <bool>
-peer <addr> family <afi> <safi> import policy <name>
-peer <addr> family <afi> <safi> export policy <name>
+peer <name> address <ip>[%<interface>]
+peer <name> remote-as <ASN>
+peer <name> port <u16>
+peer <name> md5-key-file <path>
+peer <name> ttl-min <u8>
+peer <name> next-hop-self <bool>
+peer <name> passive <bool>
+peer <name> rr-client <bool>
+peer <name> rs-client <bool>
+peer <name> graceful-shutdown <bool>
+peer <name> enforce-first-as <bool>
+peer <name> send-rpki-community <bool>
+peer <name> extended-next-hop <bool>
+peer <name> admin-down <bool>
+peer <name> family <afi> <safi> import policy <policy>
+peer <name> family <afi> <safi> export policy <policy>
 ```
 
 ### Policy and Sets
@@ -156,9 +157,9 @@ See [Metrics](metrics.md) for the sink formats and metric reference.
 ```
 unset asn                             # Remove a top-level setting
 unset originate <prefix>              # Stop originating
-unset peer <addr>                     # Remove an entire peer
-unset peer <addr> remote-as           # Clear one peer setting
-unset peer <addr> family <afi> <safi> # Remove a family block
+unset peer <name>                     # Remove an entire peer
+unset peer <name> remote-as           # Clear one peer setting
+unset peer <name> family <afi> <safi> # Remove a family block
 unset policy <name>                   # Remove a policy
 unset prefix-list <name>              # Remove a prefix-list
 unset prefix-list <name> <prefix>     # Remove one entry
@@ -190,8 +191,9 @@ echo show bgp routes | ggsh
 ggsh <<EOF
 configure
 service bgp
-peer 10.0.0.2 remote-as 65001
-peer 10.0.0.2 port 179
+peer peer2 address 10.0.0.2
+peer peer2 remote-as 65001
+peer peer2 port 179
 commit
 exit
 exit

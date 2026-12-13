@@ -27,7 +27,8 @@ configs:
         router-id 1.1.1.1
         listen-addr 0.0.0.0:179
 
-        peer 172.20.0.20 {
+        peer speaker2 {
+          address 172.20.0.20
           remote-as 65002
         }
       }
@@ -39,7 +40,8 @@ configs:
         router-id 2.2.2.2
         listen-addr 0.0.0.0:179
 
-        peer 172.20.0.10 {
+        peer speaker1 {
+          address 172.20.0.10
           remote-as 65001
         }
       }

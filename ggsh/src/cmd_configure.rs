@@ -176,11 +176,11 @@ pub fn apply_set_top_originate(
 pub fn apply_set_peer(
     shell: &mut Shell,
     key: PeerKey,
-    addr: &str,
+    peer_name: &str,
     value: &str,
 ) -> Result<(), String> {
     let body = bgp_body_mut(shell)?;
-    let peer = peer_mut(body, addr);
+    let peer = peer_mut(body, peer_name);
     let setting = Setting::parse(key.as_str(), Some(value))?;
     peer.settings.retain(|s| !setting_matches_peer_key(s, key));
     peer.settings.push(setting);
@@ -190,7 +190,7 @@ pub fn apply_set_peer(
 pub fn apply_set_peer_family(
     shell: &mut Shell,
     directive: FamilyDirectiveKey,
-    addr: &str,
+    peer_name: &str,
     afi_str: &str,
     safi_str: &str,
     name: &str,
@@ -198,7 +198,7 @@ pub fn apply_set_peer_family(
     let afi = parse_afi(afi_str)?;
     let safi = parse_safi(safi_str)?;
     let body = bgp_body_mut(shell)?;
-    let peer = peer_mut(body, addr);
+    let peer = peer_mut(body, peer_name);
     let family = family_mut(peer, afi, safi);
     let new = match directive {
         FamilyDirectiveKey::ExportPolicy => FamilyDirective::ExportPolicy(name.to_string()),
@@ -390,34 +390,38 @@ pub fn apply_unset_top_originate(shell: &mut Shell, prefix: &str) -> Result<(), 
     Ok(())
 }
 
-pub fn apply_unset_peer(shell: &mut Shell, addr: &str) -> Result<(), String> {
+pub fn apply_unset_peer(shell: &mut Shell, peer_name: &str) -> Result<(), String> {
     let body = bgp_body_mut(shell)?;
     let before = body.peers.len();
-    body.peers.retain(|p| p.address != addr);
+    body.peers.retain(|p| p.name != peer_name);
     if body.peers.len() == before {
-        return Err(format!("peer {} not found", addr));
+        return Err(format!("peer {} not found", peer_name));
     }
     Ok(())
 }
 
-pub fn apply_unset_peer_setting(shell: &mut Shell, key: PeerKey, addr: &str) -> Result<(), String> {
+pub fn apply_unset_peer_setting(
+    shell: &mut Shell,
+    key: PeerKey,
+    peer_name: &str,
+) -> Result<(), String> {
     let body = bgp_body_mut(shell)?;
     let peer = body
         .peers
         .iter_mut()
-        .find(|p| p.address == addr)
-        .ok_or_else(|| format!("peer {} not found", addr))?;
+        .find(|p| p.name == peer_name)
+        .ok_or_else(|| format!("peer {} not found", peer_name))?;
     let before = peer.settings.len();
     peer.settings.retain(|s| !setting_matches_peer_key(s, key));
     if peer.settings.len() == before {
-        return Err(format!("{} not set on peer {}", key.as_str(), addr));
+        return Err(format!("{} not set on peer {}", key.as_str(), peer_name));
     }
     Ok(())
 }
 
 pub fn apply_unset_peer_family(
     shell: &mut Shell,
-    addr: &str,
+    peer_name: &str,
     afi_str: &str,
     safi_str: &str,
 ) -> Result<(), String> {
@@ -427,14 +431,14 @@ pub fn apply_unset_peer_family(
     let peer = body
         .peers
         .iter_mut()
-        .find(|p| p.address == addr)
-        .ok_or_else(|| format!("peer {} not found", addr))?;
+        .find(|p| p.name == peer_name)
+        .ok_or_else(|| format!("peer {} not found", peer_name))?;
     let before = peer.families.len();
     peer.families.retain(|f| !(f.afi == afi && f.safi == safi));
     if peer.families.len() == before {
         return Err(format!(
             "family {} {} not set on peer {}",
-            afi_str, safi_str, addr
+            afi_str, safi_str, peer_name
         ));
     }
     Ok(())
@@ -443,7 +447,7 @@ pub fn apply_unset_peer_family(
 pub fn apply_unset_peer_family_directive(
     shell: &mut Shell,
     directive: FamilyDirectiveKey,
-    addr: &str,
+    peer_name: &str,
     afi_str: &str,
     safi_str: &str,
 ) -> Result<(), String> {
@@ -453,13 +457,18 @@ pub fn apply_unset_peer_family_directive(
     let peer = body
         .peers
         .iter_mut()
-        .find(|p| p.address == addr)
-        .ok_or_else(|| format!("peer {} not found", addr))?;
+        .find(|p| p.name == peer_name)
+        .ok_or_else(|| format!("peer {} not found", peer_name))?;
     let family = peer
         .families
         .iter_mut()
         .find(|f| f.afi == afi && f.safi == safi)
-        .ok_or_else(|| format!("family {} {} not set on peer {}", afi_str, safi_str, addr))?;
+        .ok_or_else(|| {
+            format!(
+                "family {} {} not set on peer {}",
+                afi_str, safi_str, peer_name
+            )
+        })?;
     let before = family.directives.len();
     family
         .directives
@@ -468,7 +477,7 @@ pub fn apply_unset_peer_family_directive(
         return Err(format!(
             "{} policy not set on peer {} family {} {}",
             directive.as_str(),
-            addr,
+            peer_name,
             afi_str,
             safi_str
         ));
@@ -682,18 +691,18 @@ fn bgp_body_mut(shell: &mut Shell) -> Result<&mut BgpServiceBody, String> {
     Ok(body)
 }
 
-fn peer_mut<'a>(body: &'a mut BgpServiceBody, addr: &str) -> &'a mut PeerBlock {
-    let exists = body.peers.iter().any(|p| p.address == addr);
+fn peer_mut<'a>(body: &'a mut BgpServiceBody, peer_name: &str) -> &'a mut PeerBlock {
+    let exists = body.peers.iter().any(|p| p.name == peer_name);
     if !exists {
         body.peers.push(PeerBlock {
-            address: addr.to_string(),
+            name: peer_name.to_string(),
             settings: Vec::new(),
             families: Vec::new(),
         });
     }
     body.peers
         .iter_mut()
-        .find(|p| p.address == addr)
+        .find(|p| p.name == peer_name)
         .expect("just inserted")
 }
 
@@ -806,9 +815,9 @@ fn setting_matches_top_key(setting: &Setting, key: TopKey) -> bool {
 fn setting_matches_peer_key(setting: &Setting, key: PeerKey) -> bool {
     matches!(
         (key, setting),
-        (PeerKey::RemoteAs, Setting::RemoteAs(_))
+        (PeerKey::Address, Setting::Address(_))
+            | (PeerKey::RemoteAs, Setting::RemoteAs(_))
             | (PeerKey::Port, Setting::Port(_))
-            | (PeerKey::Interface, Setting::Interface(_))
             | (PeerKey::Md5KeyFile, Setting::Md5KeyFile(_))
             | (PeerKey::TtlMin, Setting::TtlMin(_))
             | (PeerKey::NextHopSelf, Setting::NextHopSelf(_))
@@ -862,13 +871,13 @@ fn flatten(root: &Root) -> Vec<String> {
         }
         for peer in &body.peers {
             for setting in &peer.settings {
-                lines.push(format!("peer {} {}", peer.address, setting));
+                lines.push(format!("peer {} {}", peer.name, setting));
             }
             for family in &peer.families {
                 for directive in &family.directives {
                     lines.push(format!(
                         "peer {} family {} {} {}",
-                        peer.address,
+                        peer.name,
                         family.afi.as_config_str(),
                         family.safi.as_config_str(),
                         directive
@@ -1146,15 +1155,17 @@ mod tests {
     fn test_apply_set_peer_creates_block() {
         let (_dir, mut shell) = setup_bgp();
 
-        apply_set_peer(&mut shell, PeerKey::RemoteAs, "10.0.0.1", "65001").unwrap();
-        apply_set_peer(&mut shell, PeerKey::Interface, "10.0.0.1", "eth0").unwrap();
+        apply_set_peer(&mut shell, PeerKey::RemoteAs, "spine1", "65001").unwrap();
+        apply_set_peer(&mut shell, PeerKey::Address, "spine1", "fe80::2%eth0").unwrap();
 
         let body = bgp_body_mut(&mut shell).unwrap();
         assert_eq!(body.peers.len(), 1);
         let peer = &body.peers[0];
-        assert_eq!(peer.address, "10.0.0.1");
+        assert_eq!(peer.name, "spine1");
         assert!(peer.settings.contains(&Setting::RemoteAs(65001)));
-        assert!(peer.settings.contains(&Setting::Interface("eth0".into())));
+        assert!(peer
+            .settings
+            .contains(&Setting::Address("fe80::2%eth0".into())));
     }
 
     #[test]
@@ -1424,16 +1435,16 @@ mod tests {
     fn test_apply_unset_peer_setting() {
         let (_dir, mut shell) = setup_bgp();
         apply_set_peer(&mut shell, PeerKey::RemoteAs, "10.0.0.1", "65001").unwrap();
-        apply_set_peer(&mut shell, PeerKey::Interface, "10.0.0.1", "eth0").unwrap();
+        apply_set_peer(&mut shell, PeerKey::Address, "10.0.0.1", "10.0.0.1").unwrap();
 
-        apply_unset_peer_setting(&mut shell, PeerKey::Interface, "10.0.0.1").unwrap();
+        apply_unset_peer_setting(&mut shell, PeerKey::Address, "10.0.0.1").unwrap();
         let body = bgp_body_mut(&mut shell).unwrap();
         let peer = &body.peers[0];
         assert!(peer.settings.contains(&Setting::RemoteAs(65001)));
         assert!(!peer
             .settings
             .iter()
-            .any(|s| matches!(s, Setting::Interface(_))));
+            .any(|s| matches!(s, Setting::Address(_))));
     }
 
     #[test]
@@ -1507,16 +1518,16 @@ mod tests {
         let (_dir, mut shell) = setup_bgp();
 
         apply_set_top(&mut shell, TopKey::Asn, "65001").unwrap();
-        apply_set_peer(&mut shell, PeerKey::RemoteAs, "10.0.0.1", "65002").unwrap();
-        apply_set_peer(&mut shell, PeerKey::Interface, "10.0.0.1", "eth0").unwrap();
+        apply_set_peer(&mut shell, PeerKey::RemoteAs, "spine1", "65002").unwrap();
+        apply_set_peer(&mut shell, PeerKey::Address, "spine1", "fe80::2%eth0").unwrap();
         apply_set_top(&mut shell, TopKey::RouterId, "1.2.3.4").unwrap();
 
         let mut lines = flatten(shell.candidate.as_ref().unwrap());
         lines.sort();
         let expected = vec![
             "asn 65001".to_string(),
-            "peer 10.0.0.1 interface eth0".to_string(),
-            "peer 10.0.0.1 remote-as 65002".to_string(),
+            "peer spine1 address fe80::2%eth0".to_string(),
+            "peer spine1 remote-as 65002".to_string(),
             "router-id 1.2.3.4".to_string(),
         ];
         assert_eq!(lines, expected);

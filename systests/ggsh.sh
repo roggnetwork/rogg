@@ -89,11 +89,13 @@ poll_until "peer2 gRPC not ready" 10 "$GGSH --bgp-addr $P2_GRPC show bgp summary
 
 echo "Adding peers..."
 ggsh_configure "$P1_GRPC" "$TMPDIR/peer1.conf" \
-    "peer 127.0.0.2 remote-as 65001" \
-    "peer 127.0.0.2 port 14179"
+    "peer peer2 address 127.0.0.2" \
+    "peer peer2 remote-as 65001" \
+    "peer peer2 port 14179"
 ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
-    "peer 127.0.0.1 remote-as 65001" \
-    "peer 127.0.0.1 port 14179"
+    "peer peer1 address 127.0.0.1" \
+    "peer peer1 remote-as 65001" \
+    "peer peer1 port 14179"
 
 echo "Waiting for session to establish..."
 poll_until "Peering failed to establish" 30 \
@@ -114,7 +116,7 @@ echo "=== ggsh one-shot: show bgp summary ==="
 OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp summary)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "Established" || { echo "FAIL: expected Established in summary"; exit 1; }
-echo "$OUTPUT" | grep -q "127.0.0.2" || { echo "FAIL: expected peer address in summary"; exit 1; }
+echo "$OUTPUT" | grep -q "peer2" || { echo "FAIL: expected peer name in summary"; exit 1; }
 echo "  ok"
 
 echo "=== ggsh one-shot: show bgp routes ==="
@@ -130,8 +132,8 @@ echo "$OUTPUT" | grep -q "127.0.0.2" || { echo "FAIL: expected peer in peers lis
 echo "$OUTPUT" | grep -q "Established" || { echo "FAIL: expected Established in peers list"; exit 1; }
 echo "  ok"
 
-echo "=== ggsh one-shot: show bgp peers <addr> ==="
-OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp peers 127.0.0.2)
+echo "=== ggsh one-shot: show bgp peers <name> ==="
+OUTPUT=$("$GGSH" --bgp-addr "$P1_GRPC" show bgp peers peer2)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "127.0.0.2" || { echo "FAIL: expected peer address in detail"; exit 1; }
 echo "$OUTPUT" | grep -q "65001" || { echo "FAIL: expected ASN in peer detail"; exit 1; }

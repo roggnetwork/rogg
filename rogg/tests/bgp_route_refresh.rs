@@ -66,6 +66,38 @@ async fn setup_enhanced_rr_peers() -> (TestServer, FakePeer) {
     (server, fake)
 }
 
+/// Create server with a passive peer that accepts a reconnect right away.
+async fn start_gr_server() -> TestServer {
+    let mut config = test_config(65001, 1);
+    config
+        .insert_peer(ConfPeerConfig {
+            address: "127.0.0.2".to_string(),
+            passive_mode: true,
+            idle_hold_time_secs: Some(0),
+            ..Default::default()
+        })
+        .unwrap();
+    start_test_server(config).await
+}
+
+/// Handshake a FakePeer with Enhanced Route Refresh and GR for IPv4 Unicast.
+async fn connect_enhanced_rr_gr(server: &TestServer, restarting: bool) -> FakePeer {
+    FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            vec![2, 0],
+            build_enhanced_route_refresh_capability(),
+            build_capability_4byte_asn(65002),
+            build_gr_capability(120, restarting),
+        ]),
+    )
+    .await
+}
+
 /// RFC 2918: Basic route refresh without enhanced RR.
 /// Server should resend routes without BoRR/EoRR wrapping, and ResetPeer
 /// should work, with or without the Multiprotocol capability.
@@ -366,30 +398,8 @@ async fn test_enhanced_rr_stale_ttl_expiry() {
 /// staleness is not a previous restart (RFC 4724 Section 4.2).
 #[tokio::test]
 async fn test_gr_drop_after_borr_keeps_routes() {
-    let mut config = test_config(65001, 1);
-    config
-        .insert_peer(ConfPeerConfig {
-            address: "127.0.0.2".to_string(),
-            passive_mode: true,
-            idle_hold_time_secs: Some(0),
-            ..Default::default()
-        })
-        .unwrap();
-    let server = start_test_server(config).await;
-    let mut fake = FakePeer::connect_and_handshake(
-        Some("127.0.0.2"),
-        &server,
-        65002,
-        Ipv4Addr::new(2, 2, 2, 2),
-        Some(vec![
-            build_multiprotocol_capability_ipv4_unicast(),
-            vec![2, 0],
-            build_enhanced_route_refresh_capability(),
-            build_capability_4byte_asn(65002),
-            build_gr_capability(120, false),
-        ]),
-    )
-    .await;
+    let server = start_gr_server().await;
+    let mut fake = connect_enhanced_rr_gr(&server, false).await;
     poll_peer_established(&server, "127.0.0.2").await;
     apply_permit_all(&server, "127.0.0.2").await;
 
@@ -530,4 +540,52 @@ async fn test_eorr_keeps_other_peer_routes() {
     .await;
     assert_eq!(path_count("10.0.1.0/24").await, 1);
     assert!(has_route(&server, "20.0.0.0/24").await);
+}
+
+/// A GR peer restarts and sends EoRR before End-of-RIB:
+///
+///   session 1:  10.0.1.0/24, 10.0.2.0/24
+///   TCP drop:   both kept as GR-stale
+///   session 2:  [BoRR] -> 10.0.1.0/24 -> EoRR -> End-of-RIB
+///
+/// RFC 7313 Section 4 makes us ignore a BoRR before End-of-RIB. We ignore the
+/// EoRR too, so it can't delete 10.0.2.0/24 early. End-of-RIB deletes it.
+#[tokio::test]
+async fn test_eorr_before_eor_keeps_gr_stale_routes() {
+    for send_borr in [false, true] {
+        let server = start_gr_server().await;
+        let mut fake = connect_enhanced_rr_gr(&server, false).await;
+        poll_peer_established(&server, "127.0.0.2").await;
+        apply_permit_all(&server, "127.0.0.2").await;
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 2], "10.0.2.0/24").await;
+
+        // Drop TCP without NOTIFICATION: both routes stay as GR-stale.
+        drop(fake.stream.take());
+        poll_peer_not_established(&server, "127.0.0.2").await;
+
+        let mut fake = connect_enhanced_rr_gr(&server, true).await;
+        poll_peer_established(&server, "127.0.0.2").await;
+        if send_borr {
+            fake.send_raw(&build_raw_route_refresh(1, 1, 1)).await; // BoRR
+        }
+        fake_announce_prefix(&server, &mut fake, &[24, 10, 0, 1], "10.0.1.0/24").await;
+        fake.send_raw(&build_raw_route_refresh(1, 2, 1)).await; // EoRR
+
+        poll_while(
+            || has_route(&server, "10.0.2.0/24"),
+            Duration::from_secs(2),
+            &format!("EoRR deleted 10.0.2.0/24 before End-of-RIB (BoRR sent: {send_borr})"),
+        )
+        .await;
+
+        // End-of-RIB deletes only the route that was not re-sent.
+        fake.send_raw(&build_raw_update(&[], &[], &[], None)).await;
+        poll_until(
+            || async { !has_route(&server, "10.0.2.0/24").await },
+            "Timeout waiting for End-of-RIB to delete 10.0.2.0/24",
+        )
+        .await;
+        assert!(has_route(&server, "10.0.1.0/24").await);
+    }
 }
