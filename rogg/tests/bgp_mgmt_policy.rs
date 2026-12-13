@@ -22,7 +22,7 @@ use rogg::bgp::grpc::proto::{
     ConditionsConfig, DefinedSetConfig, DefinedSetInfo, MatchSetRef, NeighborSetData, PolicyInfo,
     PrefixMatch, PrefixSetData, StatementConfig, StatementInfo,
 };
-use rogg::conf::bgp::{Afi, PeerConfig as ConfPeerConfig, Safi};
+use rogg::conf::bgp::{Afi, MatchSetRefConfig, PeerConfig as ConfPeerConfig, Safi};
 use std::fs;
 use std::net::Ipv4Addr;
 
@@ -764,8 +764,8 @@ async fn test_reject_policy_name_starting_with_underscore() {
         .contains("cannot start with underscore"));
 }
 
-/// Names with spaces are saved quoted and load back. A name with a `"` or
-/// a line break is refused and the file is left alone.
+/// Names with spaces, and empty ones, are saved quoted and load back. A name
+/// with a `"` or a line break is refused and the file is left alone.
 #[tokio::test]
 async fn test_saved_names_load_back() {
     let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
@@ -780,10 +780,22 @@ async fn test_saved_names_load_back() {
         .await
         .unwrap();
     client
-        .add_policy(
-            "my policy".to_string(),
-            vec![statement_with_prefix_set("my set", "any", false, None)],
-        )
+        .add_defined_set(neighbor_set_config("my peers", vec!["10.0.0.1"]), false)
+        .await
+        .unwrap();
+    client
+        .add_defined_set(community_set_config("", vec!["65000:1"]), false)
+        .await
+        .unwrap();
+    let mut statement = statement_with_prefix_set("my set", "any", false, None);
+    if let Some(conditions) = statement.conditions.as_mut() {
+        conditions.match_neighbor_set = Some(MatchSetRef {
+            set_name: "my peers".to_string(),
+            match_option: "invert".to_string(),
+        });
+    }
+    client
+        .add_policy("my policy".to_string(), vec![statement])
         .await
         .unwrap();
     client
@@ -805,8 +817,18 @@ async fn test_saved_names_load_back() {
         .iter()
         .find(|policy| policy.name == "my policy")
         .unwrap();
-    let match_set = policy.statements[0].conditions.match_prefix_set.as_ref();
-    assert_eq!(match_set.unwrap().set_name, "my set");
+    let conditions = &policy.statements[0].conditions;
+    let set_name = |set: &Option<MatchSetRefConfig>| set.as_ref().map(|set| set.set_name.clone());
+    assert_eq!(
+        set_name(&conditions.match_prefix_set).as_deref(),
+        Some("my set")
+    );
+    assert_eq!(
+        set_name(&conditions.match_neighbor_set).as_deref(),
+        Some("my peers")
+    );
+    assert_eq!(conf.defined_sets.neighbor_sets[0].name, "my peers");
+    assert_eq!(conf.defined_sets.community_sets[0].name, "");
     let peer = conf
         .peers
         .iter()
@@ -825,6 +847,11 @@ async fn test_saved_names_load_back() {
             .unwrap_err();
         assert!(err.message().contains("can't contain"), "{}: {}", name, err);
     }
+    let err = client
+        .add_defined_set(as_path_set_config("quoted", vec!["_\"1\"_"]), false)
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("can't contain"), "{}", err);
     assert_eq!(fs::read_to_string(server1.config_path()).unwrap(), before);
 }
 

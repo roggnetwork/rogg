@@ -1374,10 +1374,10 @@ impl BgpConfig {
         if let Some(llgr) = &self.llgr {
             validate_llgr_stale_time(llgr)?;
         }
-        if let Some(name) = self.names().find(|name| !is_printable_word(name)) {
+        if let Some(word) = self.words().find(|word| !is_printable_word(word)) {
             return Err(format!(
-                "name {:?} can't contain '\"' or control characters",
-                name
+                "{:?} can't contain '\"' or control characters",
+                word
             ));
         }
         for peer in &self.peers {
@@ -1410,8 +1410,9 @@ impl BgpConfig {
         Ok(())
     }
 
-    /// Names of peers, policies, statements and defined sets.
-    fn names(&self) -> impl Iterator<Item = &String> {
+    /// Names of peers, policies, statements and defined sets, and AS path
+    /// patterns.
+    fn words(&self) -> impl Iterator<Item = &String> {
         let sets = &self.defined_sets;
         let policies = &self.policy_definitions;
         self.peers
@@ -1430,6 +1431,7 @@ impl BgpConfig {
             .chain(sets.community_sets.iter().map(|set| &set.name))
             .chain(sets.ext_community_sets.iter().map(|set| &set.name))
             .chain(sets.large_community_sets.iter().map(|set| &set.name))
+            .chain(sets.as_path_sets.iter().flat_map(|set| &set.patterns))
     }
 
     /// Parse a rogg.conf string into a BgpConfig.

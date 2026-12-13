@@ -340,7 +340,12 @@ impl AsSegmentType {
 
 impl fmt::Display for OriginateRoute {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "originate {} nexthop {}", self.prefix, self.nexthop)?;
+        write!(
+            f,
+            "originate {} nexthop {}",
+            quote_word(&self.prefix),
+            quote_word(&self.nexthop)
+        )?;
         if let Some(addr) = &self.link_local {
             write!(f, " link-local {}", addr)?;
         }
@@ -394,7 +399,7 @@ fn write_list<T>(
         return Ok(());
     }
     let values: Vec<String> = values.iter().map(format).collect();
-    write!(f, " {} {}", keyword, values.join(","))
+    write!(f, " {} {}", keyword, quote_word(&values.join(",")))
 }
 
 /// Plain ASNs print as a sequence; `{}` a set, `()` a confed sequence, `[]`
@@ -1023,7 +1028,19 @@ pub(crate) fn is_printable_word(word: &str) -> bool {
     !word.contains(|ch: char| ch == '"' || ch.is_control())
 }
 
-/// A word, quoted when it has spaces or config syntax characters.
+/// Each statement of `items` quoted where needed.
+fn quoted(items: &[Item<String>]) -> Vec<Item<String>> {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Stmt(word) => Item::Stmt(quote_word(word)),
+            Item::Comment(text) => Item::Comment(text.clone()),
+            Item::Newline => Item::Newline,
+        })
+        .collect()
+}
+
+/// A word, quoted when it is empty or has spaces or config syntax characters.
 fn quote_word(word: &str) -> String {
     if word.is_empty() || word.contains(|ch: char| ch.is_whitespace() || "#{}".contains(ch)) {
         format!("\"{}\"", word)
@@ -1813,18 +1830,18 @@ impl fmt::Display for Setting {
         match self {
             Setting::Asn(v) => write!(f, "asn {}", v),
             Setting::RouterId(v) => write!(f, "router-id {}", v),
-            Setting::ListenAddr(v) => write!(f, "listen-addr {}", v),
-            Setting::LogLevel(v) => write!(f, "log-level {}", v),
+            Setting::ListenAddr(v) => write!(f, "listen-addr {}", quote_word(v)),
+            Setting::LogLevel(v) => write!(f, "log-level {}", quote_word(v)),
             Setting::HoldTime(v) => write!(f, "hold-time {}", v),
             Setting::ConnectRetry(v) => write!(f, "connect-retry {}", v),
             Setting::ClusterId(v) => write!(f, "cluster-id {}", v),
             Setting::SysName(v) => write!(f, "sys-name {}", quote_word(v)),
             Setting::SysDescr(v) => write!(f, "sys-descr {}", quote_word(v)),
             Setting::EnhancedRrStaleTtl(v) => write!(f, "enhanced-rr-stale-ttl {}", v),
-            Setting::Address(v) => write!(f, "addr {}", v),
+            Setting::Address(v) => write!(f, "addr {}", quote_word(v)),
             Setting::RemoteAs(v) => write!(f, "remote-as {}", v),
             Setting::Port(v) => write!(f, "port {}", v),
-            Setting::Md5KeyFile(v) => write!(f, "md5-key-file {}", v),
+            Setting::Md5KeyFile(v) => write!(f, "md5-key-file {}", quote_word(v)),
             Setting::TtlMin(v) => write!(f, "ttl-min {}", v),
             Setting::LocalAddr(v) => write!(f, "local-addr {}", v),
             Setting::NextHopSelf(v) => write!(f, "next-hop-self {}", v),
@@ -1920,9 +1937,9 @@ impl fmt::Display for PolicyRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PolicyRule::Match { set_name, action } => {
-                write!(f, "match {} {}", quote_word(set_name), action)
+                write!(f, "match {} {}", quote_word(set_name), quote_word(action))
             }
-            PolicyRule::Default { action } => write!(f, "default {}", action),
+            PolicyRule::Default { action } => write!(f, "default {}", quote_word(action)),
             PolicyRule::Statement(block) => write!(f, "{}", block),
         }
     }
@@ -1987,18 +2004,20 @@ impl fmt::Display for MatchClause {
             MatchClause::CommunitySet(r) => write!(f, "match community-set {}", r),
             MatchClause::ExtCommunitySet(r) => write!(f, "match ext-community-set {}", r),
             MatchClause::LargeCommunitySet(r) => write!(f, "match large-community-set {}", r),
-            MatchClause::Prefix(s) => write!(f, "match prefix {}", s),
-            MatchClause::Neighbor(s) => write!(f, "match neighbor {}", s),
+            MatchClause::Prefix(s) => write!(f, "match prefix {}", quote_word(s)),
+            MatchClause::Neighbor(s) => write!(f, "match neighbor {}", quote_word(s)),
             MatchClause::HasAsn(v) => write!(f, "match has-asn {}", v),
-            MatchClause::RouteType(s) => write!(f, "match route-type {}", s),
-            MatchClause::Community(s) => write!(f, "match community {}", s),
+            MatchClause::RouteType(s) => write!(f, "match route-type {}", quote_word(s)),
+            MatchClause::Community(s) => write!(f, "match community {}", quote_word(s)),
             MatchClause::Rpki(v) => write!(f, "match rpki {}", rpki_validation_to_str(*v)),
-            MatchClause::AfiSafi(s) => write!(f, "match afi-safi {}", s),
-            MatchClause::LsNlriType(s) => write!(f, "match ls-nlri-type {}", s),
-            MatchClause::LsProtocolId(s) => write!(f, "match ls-protocol-id {}", s),
+            MatchClause::AfiSafi(s) => write!(f, "match afi-safi {}", quote_word(s)),
+            MatchClause::LsNlriType(s) => write!(f, "match ls-nlri-type {}", quote_word(s)),
+            MatchClause::LsProtocolId(s) => write!(f, "match ls-protocol-id {}", quote_word(s)),
             MatchClause::LsInstanceId(v) => write!(f, "match ls-instance-id {}", v),
             MatchClause::LsNodeAs(v) => write!(f, "match ls-node-as {}", v),
-            MatchClause::LsNodeRouterId(s) => write!(f, "match ls-node-router-id {}", s),
+            MatchClause::LsNodeRouterId(s) => {
+                write!(f, "match ls-node-router-id {}", quote_word(s))
+            }
         }
     }
 }
@@ -2027,7 +2046,7 @@ fn write_community_set(f: &mut fmt::Formatter<'_>, keyword: &str, op: &Community
     };
     write!(f, "set {} {}", keyword, op_str)?;
     for v in &op.values {
-        write!(f, " {}", v)?;
+        write!(f, " {}", quote_word(v))?;
     }
     Ok(())
 }
@@ -2052,10 +2071,10 @@ impl fmt::Display for PrefixListBlock {
 impl fmt::Display for PrefixListEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.range {
-            None => write!(f, "{}", self.prefix),
-            Some(MasklengthRange::Exact) => write!(f, "{} exact", self.prefix),
+            None => write!(f, "{}", quote_word(&self.prefix)),
+            Some(MasklengthRange::Exact) => write!(f, "{} exact", quote_word(&self.prefix)),
             Some(MasklengthRange::Range { ge, le }) => {
-                write!(f, "{}", self.prefix)?;
+                write!(f, "{}", quote_word(&self.prefix))?;
                 if let Some(g) = ge {
                     write!(f, " ge {}", g)?;
                 }
@@ -2073,7 +2092,7 @@ impl fmt::Display for NeighborSetBlock {
         write_block(
             f,
             &format!("neighbor-set {}", quote_word(&self.name)),
-            &self.items,
+            &quoted(&self.items),
         )
     }
 }
@@ -2104,7 +2123,7 @@ impl fmt::Display for CommunitySetBlock {
         write_block(
             f,
             &format!("community-set {}", quote_word(&self.name)),
-            &self.items,
+            &quoted(&self.items),
         )
     }
 }
@@ -2114,7 +2133,7 @@ impl fmt::Display for ExtCommunitySetBlock {
         write_block(
             f,
             &format!("ext-community-set {}", quote_word(&self.name)),
-            &self.items,
+            &quoted(&self.items),
         )
     }
 }
@@ -2124,7 +2143,7 @@ impl fmt::Display for LargeCommunitySetBlock {
         write_block(
             f,
             &format!("large-community-set {}", quote_word(&self.name)),
-            &self.items,
+            &quoted(&self.items),
         )
     }
 }
@@ -2169,7 +2188,7 @@ impl fmt::Display for NoStmt {
 impl fmt::Display for CloudwatchEmfStmt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CloudwatchEmfStmt::Namespace(value) => write!(f, "namespace {}", value),
+            CloudwatchEmfStmt::Namespace(value) => write!(f, "namespace {}", quote_word(value)),
         }
     }
 }
@@ -2177,14 +2196,18 @@ impl fmt::Display for CloudwatchEmfStmt {
 impl fmt::Display for PrometheusStmt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PrometheusStmt::Listen(value) => write!(f, "listen {}", value),
+            PrometheusStmt::Listen(value) => write!(f, "listen {}", quote_word(value)),
         }
     }
 }
 
 impl fmt::Display for BmpServerBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("bmp-server {}", self.addr), &self.items)
+        write_block(
+            f,
+            &format!("bmp-server {}", quote_word(&self.addr)),
+            &self.items,
+        )
     }
 }
 
@@ -2198,7 +2221,11 @@ impl fmt::Display for BmpServerStmt {
 
 impl fmt::Display for RpkiCacheBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_block(f, &format!("rpki-cache {}", self.addr), &self.items)
+        write_block(
+            f,
+            &format!("rpki-cache {}", quote_word(&self.addr)),
+            &self.items,
+        )
     }
 }
 
@@ -2210,7 +2237,7 @@ impl fmt::Display for RpkiCacheStmt {
             RpkiCacheStmt::Transport(value) => write!(f, "{} {}", key, value.as_config_str()),
             RpkiCacheStmt::SshUsername(value)
             | RpkiCacheStmt::SshPrivateKeyFile(value)
-            | RpkiCacheStmt::SshKnownHostsFile(value) => write!(f, "{} {}", key, value),
+            | RpkiCacheStmt::SshKnownHostsFile(value) => write!(f, "{} {}", key, quote_word(value)),
             RpkiCacheStmt::RetryInterval(value)
             | RpkiCacheStmt::RefreshInterval(value)
             | RpkiCacheStmt::ExpireInterval(value) => write!(f, "{} {}", key, value),
@@ -5645,6 +5672,59 @@ service bgp {
                 .unwrap_or_else(|err| panic!("BgpLsKey::{:?} parse failed: {:?}", key, err));
             let body = root.bgp().unwrap();
             assert!(body.bgp_ls().is_some());
+        }
+    }
+
+    #[test]
+    fn test_print_round_trips_or_parse_rejects() {
+        // (input, parses). Accepted configs must print to text that parses
+        // back to the same config.
+        let cases = [
+            ("service bgp { community-set \"\" {} }", true),
+            ("service bgp { peer \"\" {} }", true),
+            ("service bgp { sys-descr \"\" }", true),
+            ("service bgp { peer p { addr \"\" } }", true),
+            ("service bgp { policy \"\" { match \"\" \"\" } }", true),
+            ("service bgp { policy p { default \"a{b}\" } }", true),
+            ("service bgp { prefix-list m {\n\"\"\n} }", true),
+            ("service bgp { neighbor-set \"a b\" {\n\"\"\n} }", true),
+            ("service bgp { community-set \"x y\" {\n\"1 2\"\n} }", true),
+            ("service bgp { ext-community-set e {\n\"#\"\n} }", true),
+            ("service bgp { large-community-set l {\n\"}\"\n} }", true),
+            ("service bgp { as-path-set m {\n\"\"\n} }", true),
+            (
+                "service bgp { peer \"a b\" { addr \"c d\"\nmd5-key-file \"e f\" } }",
+                true,
+            ),
+            (
+                "service bgp { policy p { statement { match prefix \"\"\nmatch community \"a b\" } } }",
+                true,
+            ),
+            ("service bgp {\nlisten-addr \"ttt}\n}", false),
+            ("service bgp {\npolicy p {\nmatch p \"\n}\n}", false),
+            ("service bgp {\ncommunity-set e {\"\n}\n}", false),
+            ("service bgp { as-path-set m {C\"} }", false),
+            ("service bgp { community-set e\"{#} }", false),
+            ("service bgp { policy \x00 {} }", false),
+            ("service bgp { neighbor-set \u{2000}\x01 {} }", false),
+        ];
+        for (input, parses) in cases {
+            let root = match parse(input) {
+                Ok(root) => root,
+                Err(err) => {
+                    assert!(!parses, "for {:?}: {}", input, err);
+                    continue;
+                }
+            };
+            assert!(parses, "for {:?}: parsed", input);
+            let printed = root.to_string();
+            assert_eq!(
+                parse(&printed),
+                Ok(root),
+                "for {:?}, printed:\n{}",
+                input,
+                printed
+            );
         }
     }
 }
