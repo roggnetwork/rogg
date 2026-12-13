@@ -437,37 +437,62 @@ async fn test_update_invalid_origin_attribute() {
     assert!(routes.is_empty(), "Route should be withdrawn");
 }
 
-/// RFC 7606: invalid NEXT_HOP -> treat-as-withdraw (session stays up)
+/// RFC 7606: invalid NEXT_HOP -> treat-as-withdraw (session stays up). Same
+/// for an MP_REACH_NLRI next hop (RFC 4760 Section 3).
 #[tokio::test]
 async fn test_update_invalid_next_hop_attribute() {
-    let test_cases = vec![
-        ("0.0.0.0", [0x00, 0x00, 0x00, 0x00]),
-        ("255.255.255.255", [0xff, 0xff, 0xff, 0xff]),
-        ("224.0.0.1", [0xe0, 0x00, 0x00, 0x01]),
-    ];
-
-    for (name, ip_bytes) in test_cases {
-        let (server, mut peer) = setup_server_and_fake_peer().await;
-
-        let invalid_next_hop_attr = build_attr_bytes(
+    let next_hop = |ip_bytes: &[u8]| {
+        build_attr_bytes(
             attr_flags::TRANSITIVE,
             attr_type_code::NEXT_HOP,
             4,
-            &ip_bytes,
-        );
+            ip_bytes,
+        )
+    };
+    let mp_reach_v6 = |addrs: &[&str]| {
+        let next_hop: Vec<u8> = addrs
+            .iter()
+            .flat_map(|addr| addr.parse::<Ipv6Addr>().unwrap().octets())
+            .collect();
+        attr_mp_reach(2, &next_hop, &[48, 0x20, 0x01, 0x0d, 0xb8, 0, 0x71])
+    };
+    let classic_nlri: &[u8] = &[24, 10, 11, 12];
+    // (name, next hop attribute, classic NLRI)
+    let test_cases = vec![
+        ("0.0.0.0", next_hop(&[0, 0, 0, 0]), classic_nlri),
+        (
+            "255.255.255.255",
+            next_hop(&[0xff, 0xff, 0xff, 0xff]),
+            classic_nlri,
+        ),
+        ("224.0.0.1", next_hop(&[0xe0, 0, 0, 1]), classic_nlri),
+        (
+            "mp 0.0.0.0",
+            attr_mp_reach(1, &[0, 0, 0, 0], &[24, 10, 60, 3]),
+            &[],
+        ),
+        ("mp ::", mp_reach_v6(&["::"]), &[]),
+        ("mp ff02::5", mp_reach_v6(&["ff02::5"]), &[]),
+        (
+            "mp ff02::5 + fe80::1",
+            mp_reach_v6(&["ff02::5", "fe80::1"]),
+            &[],
+        ),
+        (
+            "mp :: + 2001:db8::2",
+            mp_reach_v6(&["::", "2001:db8::2"]),
+            &[],
+        ),
+    ];
 
-        let nlri = &[24, 10, 11, 12];
+    for (name, next_hop_attr, nlri) in test_cases {
+        let (server, mut peer) = setup_dual_stack_fake_peer().await;
         let msg = build_raw_update(
             &[],
-            &[
-                &attr_origin_igp(),
-                &attr_as_path_empty(),
-                &invalid_next_hop_attr,
-            ],
+            &[&attr_origin_igp(), &attr_as_path_empty(), &next_hop_attr],
             nlri,
             None,
         );
-
         peer.send_raw(&msg).await;
 
         poll_peer_stats(
@@ -482,20 +507,14 @@ async fn test_update_invalid_next_hop_attribute() {
 
         assert!(
             verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await,
-            "Test case: {} - peer should stay established (treat-as-withdraw)",
-            name
+            "{name}: peer should stay established (treat-as-withdraw)"
         );
-
         let routes = server
             .client
             .list_routes(ListRoutesRequest::default())
             .await
             .expect("get routes");
-        assert!(
-            routes.is_empty(),
-            "Test case: {} - route should be withdrawn",
-            name
-        );
+        assert!(routes.is_empty(), "{name}: route should be withdrawn");
     }
 }
 
@@ -2059,58 +2078,39 @@ async fn test_update_classic_nlri_keeps_next_hop_attr() {
     let classic_next_hop = Ipv4Addr::new(172, 31, 160, 52);
     let v4_mp_next_hop = Ipv4Addr::new(172, 31, 160, 51);
     let v6_mp_next_hop: Ipv6Addr = "fd00:162::51".parse().unwrap();
-    // (name, MP_REACH_NLRI, its prefix, its next hop)
+    let v6_nlri: &[u8] = &[48, 0x20, 0x01, 0x0d, 0xb8, 0, 0x71];
+    let unspecified_with_link_local: Vec<u8> = [Ipv6Addr::UNSPECIFIED, "fe80::1".parse().unwrap()]
+        .iter()
+        .flat_map(Ipv6Addr::octets)
+        .collect();
+    // (name, MP_REACH_NLRI, its prefix, its next hop, its link-local next hop)
     let cases = [
         (
             "ipv4 mp_reach",
             attr_mp_reach(1, &v4_mp_next_hop.octets(), &[24, 10, 60, 3]),
             "10.60.3.0/24",
             v4_mp_next_hop.to_string(),
+            None,
         ),
         (
             "ipv6 mp_reach",
-            attr_mp_reach(
-                2,
-                &v6_mp_next_hop.octets(),
-                &[48, 0x20, 0x01, 0x0d, 0xb8, 0, 0x71],
-            ),
+            attr_mp_reach(2, &v6_mp_next_hop.octets(), v6_nlri),
             "2001:db8:71::/48",
             v6_mp_next_hop.to_string(),
+            None,
+        ),
+        // RFC 2545 wants a global address, but peers send :: with a link-local.
+        (
+            "ipv6 mp_reach, :: + link-local",
+            attr_mp_reach(2, &unspecified_with_link_local, v6_nlri),
+            "2001:db8:71::/48",
+            "::".to_string(),
+            Some("fe80::1"),
         ),
     ];
 
-    for (name, mp_reach, mp_prefix, mp_next_hop) in cases {
-        let server = start_test_server(bgp_config(
-            65001,
-            "127.0.0.1:0",
-            Ipv4Addr::new(1, 1, 1, 1),
-            90,
-        ))
-        .await;
-        server
-            .client
-            .add_peer(
-                "127.0.0.2".to_string(),
-                Some(SessionConfig {
-                    afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
-                    ..Default::default()
-                }),
-            )
-            .await
-            .unwrap();
-        apply_permit_all(&server, "127.0.0.2").await;
-        let mut peer = FakePeer::connect_and_handshake(
-            Some("127.0.0.2"),
-            &server,
-            65002,
-            Ipv4Addr::new(2, 2, 2, 2),
-            Some(vec![
-                build_multiprotocol_capability_ipv4_unicast(),
-                build_multiprotocol_capability_ipv6_unicast(),
-                build_capability_4byte_asn(65002),
-            ]),
-        )
-        .await;
+    for (name, mp_reach, mp_prefix, mp_next_hop, mp_link_local) in cases {
+        let (server, mut peer) = setup_dual_stack_fake_peer().await;
 
         let msg = build_raw_update(
             &[],
@@ -2125,11 +2125,12 @@ async fn test_update_classic_nlri_keeps_next_hop_attr() {
         );
         peer.send_raw(&msg).await;
 
-        let route = |prefix: &str, next_hop: String| {
+        let route = |prefix: &str, next_hop: String, link_local: Option<&str>| {
             expected_route(
                 prefix,
                 PathParams {
                     next_hop,
+                    link_local_next_hop: link_local.map(str::to_string),
                     peer_addr: peer.addr.clone(),
                     as_path: vec![as_sequence(vec![65002])],
                     origin: Some(ProtoOrigin::Igp),
@@ -2141,8 +2142,8 @@ async fn test_update_classic_nlri_keeps_next_hop_attr() {
         poll_rib(&[(
             &server,
             vec![
-                route("10.60.103.0/24", classic_next_hop.to_string()),
-                route(mp_prefix, mp_next_hop),
+                route("10.60.103.0/24", classic_next_hop.to_string(), None),
+                route(mp_prefix, mp_next_hop, mp_link_local),
             ],
         )])
         .await;
@@ -2151,6 +2152,43 @@ async fn test_update_classic_nlri_keeps_next_hop_attr() {
             "{name}: peer should stay established"
         );
     }
+}
+
+/// Server with an eBGP FakePeer at 127.0.0.2 that negotiated IPv4 and IPv6
+/// unicast.
+async fn setup_dual_stack_fake_peer() -> (TestServer, FakePeer) {
+    let server = start_test_server(bgp_config(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        90,
+    ))
+    .await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.2".to_string(),
+            Some(SessionConfig {
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    apply_permit_all(&server, "127.0.0.2").await;
+    let peer = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+            build_capability_4byte_asn(65002),
+        ]),
+    )
+    .await;
+    (server, peer)
 }
 
 /// RFC 7911: ADD-PATH NLRI that ends right after the path ID -> NOTIFICATION, no panic.

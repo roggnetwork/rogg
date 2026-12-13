@@ -202,13 +202,13 @@ fn invalid_next_hop() -> ParserError {
     }
 }
 
+/// Checks the MP_REACH_NLRI next hop length against the AFI/SAFI.
 fn validate_mp_next_hop_len(
     afi: &Afi,
     safi: &Safi,
     next_hop_len: usize,
     format: MessageFormat,
 ) -> Result<(), ParserError> {
-    // Validate next hop length based on AFI/SAFI.
     // IPv4=4, IPv6=16 or 32 (global or global+link-local per RFC 2545).
     // IPv4 families may also use an IPv6 next hop if negotiated (RFC 8950 Section 3).
     // BGP-LS uses IPv4 or IPv6 next hop based on session type (RFC 9552 Section 5.5).
@@ -245,18 +245,10 @@ fn parse_mp_next_hop(next_hop: &[u8], afi: Afi) -> Result<NextHopAddr, ParserErr
         // RFC 8950: IPv6 next hop for IPv4 NLRI. Length was checked against
         // the negotiated capability.
         Afi::Ipv4 if next_hop.len() != 4 => parse_ipv6_next_hop(next_hop),
-        Afi::Ipv4 => {
-            let addr = exact::<4>(next_hop)
-                .map(Ipv4Addr::from)
-                .map_err(|_| invalid_next_hop())?;
-            if !is_valid_unicast_ipv4(u32::from(addr)) {
-                return Err(invalid_next_hop());
-            }
-            Ok(NextHopAddr::Ipv4(addr))
-        }
+        Afi::Ipv4 => exact::<4>(next_hop)
+            .map(|octets| NextHopAddr::Ipv4(octets.into()))
+            .map_err(|_| invalid_next_hop()),
         Afi::Ipv6 => parse_ipv6_next_hop(next_hop),
-        // RFC 9552 Section 5.5: BGP-LS next-hop has no forwarding semantic,
-        // so skip unicast validation (e.g. 0.0.0.0 is valid).
         // VPN (SAFI 72) prepends 8-byte all-zero RD: skip it to reach the address.
         Afi::LinkState => {
             let addr = match next_hop.len() {
@@ -272,6 +264,24 @@ fn parse_mp_next_hop(next_hop: &[u8], afi: Afi) -> Result<NextHopAddr, ParserErr
                 _ => parse_ipv6_next_hop(addr),
             }
         }
+    }
+}
+
+/// Whether an MP_REACH_NLRI next hop can be a host address (RFC 4760
+/// Section 3, RFC 4271 Section 6.3). An unspecified IPv6 global address is
+/// allowed with a link-local address.
+fn valid_mp_next_hop(mp_reach: &MpReachNlri) -> bool {
+    // RFC 9552 Section 5.5: BGP-LS next hop has no forwarding semantic.
+    if mp_reach.afi == Afi::LinkState {
+        return true;
+    }
+    match mp_reach.next_hop {
+        NextHopAddr::Ipv4(addr) => is_valid_unicast_ipv4(u32::from(addr)),
+        NextHopAddr::Ipv6(global) => !global.is_unspecified() && !global.is_multicast(),
+        NextHopAddr::Ipv6WithLinkLocal(global, link_local) if global.is_unspecified() => {
+            link_local.is_unicast_link_local()
+        }
+        NextHopAddr::Ipv6WithLinkLocal(global, _) => !global.is_multicast(),
     }
 }
 
@@ -905,6 +915,9 @@ pub(super) enum PathAttrResult {
     Parsed(PathAttribute),
     /// Malformed attribute with RFC 7606 error action.
     Malformed(PathAttrError),
+    /// MP_REACH_NLRI with an invalid next hop. Kept so its NLRI can be
+    /// withdrawn.
+    InvalidNextHop(PathAttribute),
     /// MP_REACH_NLRI or MP_UNREACH_NLRI for an AFI/SAFI that wasn't
     /// negotiated, discarded. Holds the type code.
     Unnegotiated(u8),
@@ -1049,7 +1062,7 @@ pub(super) fn read_path_attribute(
             match parse_attr_value(&attr_type, attr_data, format) {
                 Some(value) => value,
                 None => {
-                    // Section 7.11: MP_REACH_NLRI -> session reset
+                    // RFC 7606 Section 7.11: MP_REACH_NLRI -> session reset
                     if attr_type_code == attr_type_code::MP_REACH_NLRI {
                         return Err(optional_attribute_error(attr_bytes));
                     }
@@ -1089,6 +1102,16 @@ pub(super) fn read_path_attribute(
         flags: final_flags,
         value: attr_val,
     };
+
+    if let PathAttrValue::MpReachNlri(mp_reach) = &attribute.value {
+        if !valid_mp_next_hop(mp_reach) {
+            warn!(next_hop = ?mp_reach.next_hop, "invalid MP_REACH_NLRI next hop, treat-as-withdraw");
+            return Ok((
+                PathAttrResult::InvalidNextHop(attribute),
+                total_offset as u16,
+            ));
+        }
+    }
 
     Ok((PathAttrResult::Parsed(attribute), total_offset as u16))
 }
@@ -1141,6 +1164,12 @@ pub(super) fn read_path_attributes(
                 }
             }
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw) => {
+                treat_as_withdraw = true;
+            }
+            PathAttrResult::InvalidNextHop(attribute) => {
+                if first_of_type(&mut seen_type_codes, attribute.type_code())? {
+                    path_attributes.push(attribute);
+                }
                 treat_as_withdraw = true;
             }
             PathAttrResult::Malformed(PathAttrError::Discard) => {}
@@ -2384,6 +2413,42 @@ mod tests {
             bytes.push(0); // Reserved
             let err = read_attr_mp_reach_nlri(&bytes, DEFAULT_FORMAT).unwrap_err();
             assert_eq!(err, attribute_length_error(), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_valid_mp_next_hop() {
+        let v4 = |addr: &str| NextHopAddr::Ipv4(addr.parse().unwrap());
+        let v6 = |addr: &str| NextHopAddr::Ipv6(addr.parse().unwrap());
+        let v6_ll = |global: &str, link_local: &str| {
+            NextHopAddr::Ipv6WithLinkLocal(global.parse().unwrap(), link_local.parse().unwrap())
+        };
+        // (AFI, next hop, valid)
+        let cases = [
+            (Afi::Ipv4, v4("10.0.0.1"), true),
+            (Afi::Ipv4, v4("0.0.0.0"), false),
+            (Afi::Ipv4, v4("224.0.0.1"), false),
+            (Afi::Ipv4, v6("2001:db8::1"), true),
+            (Afi::Ipv4, v6("::"), false),
+            (Afi::Ipv6, v6("2001:db8::1"), true),
+            (Afi::Ipv6, v6("::1"), true),
+            (Afi::Ipv6, v6("::"), false),
+            (Afi::Ipv6, v6("ff02::5"), false),
+            (Afi::Ipv6, v6_ll("2001:db8::1", "fe80::1"), true),
+            (Afi::Ipv6, v6_ll("::", "fe80::1"), true),
+            (Afi::Ipv6, v6_ll("::", "2001:db8::2"), false),
+            (Afi::Ipv6, v6_ll("ff02::5", "fe80::1"), false),
+            (Afi::LinkState, v4("0.0.0.0"), true),
+        ];
+        for (afi, next_hop, valid) in cases {
+            let mp_reach = MpReachNlri {
+                afi,
+                safi: Safi::Unicast,
+                next_hop,
+                nlri: vec![],
+                ls_nlri: vec![],
+            };
+            assert_eq!(valid_mp_next_hop(&mp_reach), valid, "{afi:?} {next_hop:?}");
         }
     }
 
