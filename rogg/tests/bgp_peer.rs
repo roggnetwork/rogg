@@ -451,6 +451,7 @@ async fn test_auto_reconnect() {
     poll_peers(
         &server,
         vec![Peer {
+            name: peer.address.to_string(),
             address: peer.address.to_string(),
             asn: 0, // Cleared on disconnect, re-learned on next OPEN
             state: BgpState::OpenSent as i32,

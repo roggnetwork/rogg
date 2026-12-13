@@ -50,7 +50,7 @@ use crate::net::apply_tcp_md5;
 use crate::net::remove_tcp_md5;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::set_ttl_max;
-use crate::net::{bind_addr_from_ip, peer_ip, IpNetwork};
+use crate::net::{bind_addr_from_ip, resolve_interface_index, IpNetwork};
 use crate::telemetry::Telemetry;
 use ops::ServerOp;
 use ops_mgmt::MgmtOp;
@@ -163,6 +163,7 @@ pub enum Table {
 
 #[derive(Debug, Clone)]
 pub struct GetPeersResponse {
+    pub name: String,
     pub address: String,
     pub asn: Option<u32>,
     pub state: BgpState,
@@ -173,6 +174,7 @@ pub struct GetPeersResponse {
 
 #[derive(Debug, Clone)]
 pub struct GetPeerResponse {
+    pub name: String,
     pub address: String,
     pub asn: Option<u32>,
     pub state: BgpState,
@@ -576,8 +578,9 @@ impl BgpServer {
 
     /// Construct the server from a config value. Nothing is read from or
     /// written to disk: commit applies in memory, save and rollback fail.
-    pub fn from_config(config: BgpConfig) -> Result<Self, Error> {
-        for peer in &config.peers {
+    pub fn from_config(mut config: BgpConfig) -> Result<Self, Error> {
+        for peer in &mut config.peers {
+            peer.fill_name();
             peer.validate()
                 .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.address, e)))?;
         }
@@ -651,9 +654,32 @@ impl BgpServer {
         policies
     }
 
-    /// Check if a peer should be accepted (must be pre-configured).
-    fn should_accept_peer(&self, peer_ip: IpAddr) -> bool {
-        self.peers.contains_key(&peer_ip)
+    /// Check if a peer should be accepted (must be pre-configured). A
+    /// link-local address names a peer only on the peer's interface.
+    fn should_accept_peer(&self, remote: SocketAddr) -> bool {
+        if !self.peers.contains_key(&remote.ip()) {
+            return false;
+        }
+        let SocketAddr::V6(remote_v6) = remote else {
+            return true;
+        };
+        if !remote_v6.ip().is_unicast_link_local() {
+            return true;
+        }
+        let Some(interface) = self
+            .config
+            .find_peer(remote.ip())
+            .and_then(|cfg| cfg.interface.as_deref())
+        else {
+            return true;
+        };
+        match resolve_interface_index(interface) {
+            Ok(if_index) => if_index == remote_v6.scope_id(),
+            Err(e) => {
+                warn!(peer = %remote, interface, error = %e, "failed to resolve peer interface");
+                false
+            }
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -851,7 +877,7 @@ impl BgpServer {
             };
             match self.config.find_peer(ip) {
                 None => self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr),
-                Some(old_cfg) if old_cfg != new_cfg => {
+                Some(old_cfg) if !old_cfg.same_session(new_cfg) => {
                     info!(%ip, "peer config changed -- restarting session");
                     self.shutdown_and_remove_peer(ip).await;
                     self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr);
@@ -1281,15 +1307,16 @@ impl BgpServer {
     }
 
     async fn accept_peer(&mut self, stream: TcpStream) {
-        let Some(peer_ip) = peer_ip(&stream) else {
+        let Ok(remote) = stream.peer_addr() else {
             error!("failed to get peer address");
             return;
         };
+        let peer_ip = remote.ip();
 
-        info!(%peer_ip, "new peer connection");
+        info!(peer = %remote, "new peer connection");
 
-        if !self.should_accept_peer(peer_ip) {
-            info!(%peer_ip, "rejecting unconfigured peer");
+        if !self.should_accept_peer(remote) {
+            info!(peer = %remote, "rejecting unconfigured peer");
             Self::send_rejection(stream);
             return;
         }
@@ -1367,7 +1394,12 @@ mod tests {
     use crate::bgp::policy::{Policy, DEFAULT_DENY_ALL, DEFAULT_PERMIT_ALL};
     use crate::bgp::wire::multiprotocol::{Afi, Safi};
     use crate::conf::testutil::TempDir;
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddrV6};
+
+    #[cfg(target_os = "linux")]
+    const LOOPBACK: &str = "lo";
+    #[cfg(not(target_os = "linux"))]
+    const LOOPBACK: &str = "lo0";
 
     async fn add_local_route(server: &mut BgpServer, prefix: &str) {
         let prefix = IpNetwork::from_str(prefix).unwrap();
@@ -1435,16 +1467,72 @@ mod tests {
 
     #[test]
     fn test_should_accept_peer() {
-        let peer_ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let lo_index = resolve_interface_index(LOOPBACK).unwrap();
+        let ll_v6: Ipv6Addr = "fe80::1".parse().unwrap();
+        let link_local = IpAddr::V6(ll_v6);
+        let v4: IpAddr = "10.0.0.1".parse().unwrap();
+        let ll_from = |scope_id| SocketAddr::V6(SocketAddrV6::new(ll_v6, 179, 0, scope_id));
 
-        // Unconfigured peer -> reject
-        let (server, _dir) = make_server();
-        assert!(!server.should_accept_peer(peer_ip));
+        struct TestCase {
+            desc: &'static str,
+            configured: Option<(IpAddr, Option<&'static str>)>,
+            remote: SocketAddr,
+            expected: bool,
+        }
+        let cases = [
+            TestCase {
+                desc: "unconfigured peer",
+                configured: None,
+                remote: SocketAddr::new(v4, 179),
+                expected: false,
+            },
+            TestCase {
+                desc: "configured peer",
+                configured: Some((v4, None)),
+                remote: SocketAddr::new(v4, 179),
+                expected: true,
+            },
+            TestCase {
+                desc: "link-local peer on its interface",
+                configured: Some((link_local, Some(LOOPBACK))),
+                remote: ll_from(lo_index),
+                expected: true,
+            },
+            TestCase {
+                desc: "link-local peer address on another interface",
+                configured: Some((link_local, Some(LOOPBACK))),
+                remote: ll_from(lo_index + 1000),
+                expected: false,
+            },
+            TestCase {
+                desc: "link-local peer whose interface is gone",
+                configured: Some((link_local, Some("nonexistent_iface_xyz"))),
+                remote: ll_from(lo_index),
+                expected: false,
+            },
+            TestCase {
+                desc: "link-local peer without an interface",
+                configured: Some((link_local, None)),
+                remote: ll_from(lo_index),
+                expected: true,
+            },
+        ];
 
-        // Configured peer -> accept
-        let (mut server, _dir) = make_server();
-        server.peers.insert(peer_ip, peer_info());
-        assert!(server.should_accept_peer(peer_ip));
+        for tc in cases {
+            let (mut server, _dir) = make_server();
+            if let Some((addr, interface)) = tc.configured {
+                let mut cfg = PeerConfig::new(addr, 65001);
+                cfg.interface = interface.map(String::from);
+                server.config.insert_peer(cfg).unwrap();
+                server.peers.insert(addr, peer_info());
+            }
+            assert_eq!(
+                server.should_accept_peer(tc.remote),
+                tc.expected,
+                "{}",
+                tc.desc
+            );
+        }
     }
 
     #[test]
