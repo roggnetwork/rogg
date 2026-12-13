@@ -39,14 +39,15 @@ use crate::bgp::wire::msg_update_types::{Aggregator, AsPathSegment, AsPathSegmen
 use crate::bgp::wire::multiprotocol::Safi;
 use crate::conf::bgp::{BgpConfig, TelemetrySink};
 use crate::conf::fs::{write_service_block, WRITE_LOCK_TIMEOUT};
+use crate::conf::language::{remove_stmts, set_stmt};
 use crate::conf::language_bgp::{
-    is_printable_name, AsSegment, AsSegmentType, LsAttrItem, LsLinkBlock, LsNlriKind, LsNodeBlock,
-    LsPrefixBlock, LsTlvEntry, OriginateLsRoute, OriginateRoute, RouteOrigin,
+    is_printable_name, AsSegment, AsSegmentType, BgpServiceBody, BodyStmt, LsAttrItem, LsLinkBlock,
+    LsNlriKind, LsNodeBlock, LsPrefixBlock, LsTlvEntry, OriginateLsBlock, OriginateLsRoute,
+    OriginateRoute, RouteOrigin, Setting,
 };
 use crate::net::IpNetwork;
 use crate::telemetry::{EmfSink, JsonSink, Sink, Unit};
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -58,14 +59,14 @@ pub(crate) struct ValidatedConfig {
     policy_ctx: PolicyContext,
 }
 
-/// Commit a whole config: `change_config` plus reload metrics.
+/// Commit a whole `service bgp` block, plus reload metrics.
 pub(crate) async fn commit_config(
     server: &mut BgpServer,
-    new_config: BgpConfig,
+    body: BgpServiceBody,
     bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let start = Instant::now();
-    let result = change_config(server, new_config, bind_addr).await;
+    let result = apply_body(server, body, bind_addr).await;
     let name = if result.is_ok() {
         metrics::CONFIG_RELOAD_SUCCESS_COUNT
     } else {
@@ -82,21 +83,38 @@ pub(crate) async fn commit_config(
     result
 }
 
-/// Validate, write, apply. A failed validation or write changes nothing.
+/// Change the `service bgp` block with `edit` and apply it, unless it
+/// stays the same.
 pub(crate) async fn change_config(
     server: &mut BgpServer,
-    new_config: BgpConfig,
+    edit: impl FnOnce(&mut BgpServiceBody),
     bind_addr: SocketAddr,
 ) -> Result<(), Error> {
-    let validated = validate_and_write(server, new_config)?;
-    apply_config(server, validated, bind_addr).await;
+    let mut body = server.config_body.clone();
+    edit(&mut body);
+    if body == server.config_body {
+        return Ok(());
+    }
+    apply_body(server, body, bind_addr).await
+}
+
+/// Validate, write and apply a `service bgp` block. A failed validation or
+/// write changes nothing.
+async fn apply_body(
+    server: &mut BgpServer,
+    body: BgpServiceBody,
+    bind_addr: SocketAddr,
+) -> Result<(), Error> {
+    let new_config = BgpConfig::from_body(&body).map_err(Error::InvalidArgument)?;
+    let validated = validate_config(&server.config, new_config)?;
+    write_config(server, &block_text(&body))?;
+    apply_config(server, validated, body, bind_addr).await;
     Ok(())
 }
 
-fn validate_and_write(server: &BgpServer, new_config: BgpConfig) -> Result<ValidatedConfig, Error> {
-    let validated = validate_config(&server.config, new_config)?;
-    write_config(server, &validated.config.to_conf_str())?;
-    Ok(validated)
+/// The text of the `service bgp` block `body`, as written to `rogg.conf`.
+pub(crate) fn block_text(body: &BgpServiceBody) -> String {
+    format!("{}\n", body)
 }
 
 /// Validate everything in a new config that can fail to apply.
@@ -132,10 +150,16 @@ fn write_config(server: &BgpServer, text: &str) -> Result<(), Error> {
     })
 }
 
-/// Apply a validated config in memory. Runtime failures, such as a
-/// listener bind, are logged.
-async fn apply_config(server: &mut BgpServer, validated: ValidatedConfig, bind_addr: SocketAddr) {
+/// Apply a validated config, written as `body`, in memory. Runtime
+/// failures, such as a listener bind, are logged.
+async fn apply_config(
+    server: &mut BgpServer,
+    validated: ValidatedConfig,
+    body: BgpServiceBody,
+    bind_addr: SocketAddr,
+) {
     let ValidatedConfig { config, policy_ctx } = validated;
+    server.config_body = body;
     let old_config = server.config.clone();
     server.policy_ctx = policy_ctx;
     let changed_policy_peers = server.reconfigure_peers(&config, bind_addr).await;
@@ -242,22 +266,26 @@ pub(crate) async fn save_originates(
     ls_entries: Vec<(LsNlri, OriginateLsRoute)>,
     bind_addr: SocketAddr,
 ) -> Result<(), Error> {
-    let mut new_config = server.config.clone();
-    let identifier = new_config.bgp_ls.instance_id;
-    replace_entries(&mut new_config.originate, ip_entries, ip_key);
-    replace_entries(&mut new_config.originate_ls, ls_entries, |entry| {
-        ls_key(entry, identifier)
-    });
-    if new_config.originate == server.config.originate
-        && new_config.originate_ls == server.config.originate_ls
-    {
-        return Ok(());
-    }
+    let identifier = server.config.bgp_ls.instance_id;
     info!(
-        count = new_config.originate.len() + new_config.originate_ls.len(),
+        count = ip_entries.len() + ls_entries.len(),
         "saving originated routes via request"
     );
-    change_config(server, new_config, bind_addr).await
+    let edit = |body: &mut BgpServiceBody| {
+        for (prefix, entry) in ip_entries {
+            let stmt = BodyStmt::Setting(Setting::Originate(Box::new(entry)));
+            set_stmt(&mut body.items, stmt, |stmt| {
+                ip_stmt_key(stmt).as_ref() == Some(&prefix)
+            });
+        }
+        for (nlri, entry) in ls_entries {
+            let stmt = BodyStmt::OriginateLs(OriginateLsBlock::from(&entry));
+            set_stmt(&mut body.items, stmt, |stmt| {
+                ls_stmt_key(stmt, identifier).as_ref() == Some(&nlri)
+            });
+        }
+    };
+    change_config(server, edit, bind_addr).await
 }
 
 /// Remove the `originate` or `originate-ls` entry for a route and save the
@@ -267,21 +295,18 @@ pub(crate) async fn remove_originate(
     key: &RouteKey,
     bind_addr: SocketAddr,
 ) -> Result<bool, Error> {
-    let mut new_config = server.config.clone();
-    let identifier = new_config.bgp_ls.instance_id;
-    let removed = match key {
-        RouteKey::Prefix(prefix) => remove_entries(&mut new_config.originate, |entry| {
-            ip_key(entry).as_ref() == Some(prefix)
-        }),
-        RouteKey::LinkState(nlri) => remove_entries(&mut new_config.originate_ls, |entry| {
-            ls_key(entry, identifier).as_ref() == Some(nlri.as_ref())
-        }),
+    let identifier = server.config.bgp_ls.instance_id;
+    let mut removed = false;
+    let edit = |body: &mut BgpServiceBody| {
+        removed = remove_stmts(&mut body.items, |stmt| match key {
+            RouteKey::Prefix(prefix) => ip_stmt_key(stmt).as_ref() == Some(prefix),
+            RouteKey::LinkState(nlri) => {
+                ls_stmt_key(stmt, identifier).as_ref() == Some(nlri.as_ref())
+            }
+        });
     };
-    if !removed {
-        return Ok(false);
-    }
-    change_config(server, new_config, bind_addr).await?;
-    Ok(true)
+    change_config(server, edit, bind_addr).await?;
+    Ok(removed)
 }
 
 fn ip_key(entry: &OriginateRoute) -> Option<IpNetwork> {
@@ -292,36 +317,20 @@ fn ls_key(entry: &OriginateLsRoute, identifier: u64) -> Option<LsNlri> {
     entry.to_route(identifier).ok().map(|(nlri, _)| nlri)
 }
 
-/// Replace the entries that have one of these keys. A key listed twice
-/// keeps its last entry.
-fn replace_entries<K: Eq + Hash, E>(
-    entries: &mut Vec<E>,
-    new: Vec<(K, E)>,
-    key_of: impl Fn(&E) -> Option<K>,
-) {
-    let last: HashMap<&K, usize> = new
-        .iter()
-        .enumerate()
-        .map(|(idx, (key, _))| (key, idx))
-        .collect();
-    let keep: Vec<bool> = new
-        .iter()
-        .enumerate()
-        .map(|(idx, (key, _))| last.get(key) == Some(&idx))
-        .collect();
-    entries.retain(|entry| key_of(entry).is_none_or(|key| !last.contains_key(&key)));
-    entries.extend(
-        new.into_iter()
-            .zip(keep)
-            .filter_map(|((_, entry), keep)| keep.then_some(entry)),
-    );
+/// The prefix of an `originate` statement.
+fn ip_stmt_key(stmt: &BodyStmt) -> Option<IpNetwork> {
+    match stmt {
+        BodyStmt::Setting(Setting::Originate(entry)) => ip_key(entry),
+        _ => None,
+    }
 }
 
-/// Remove the matching entries. Returns whether there were any.
-fn remove_entries<E>(entries: &mut Vec<E>, matches: impl Fn(&E) -> bool) -> bool {
-    let before = entries.len();
-    entries.retain(|entry| !matches(entry));
-    entries.len() != before
+/// The NLRI of an `originate-ls` block.
+fn ls_stmt_key(stmt: &BodyStmt, identifier: u64) -> Option<LsNlri> {
+    match stmt {
+        BodyStmt::OriginateLs(block) => ls_key(&block.route(), identifier),
+        _ => None,
+    }
 }
 
 /// The routes the config originates, in config order. Invalid entries are

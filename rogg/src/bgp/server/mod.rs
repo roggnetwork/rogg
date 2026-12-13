@@ -43,6 +43,8 @@ use crate::conf::bgp::{
     get_peer_llgr, BgpConfig, BmpConfig, PeerConfig, RpkiCacheConfig, TransportType,
 };
 use crate::conf::fs::read_service_block;
+use crate::conf::language::parse;
+use crate::conf::language_bgp::BgpServiceBody;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::apply_gtsm;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -544,6 +546,8 @@ pub struct BgpServer {
     /// here. `None` when started from a `BgpConfig` value: changes stay in
     /// memory.
     pub(crate) config_path: Option<PathBuf>,
+    /// The running `service bgp` block.
+    pub(crate) config_body: BgpServiceBody,
     /// This server's telemetry. Hot reload swaps the sink through it.
     pub telemetry: Telemetry,
     /// Prometheus scrape listener: bound address and its task.
@@ -568,9 +572,15 @@ impl BgpServer {
         let text = read_service_block(&config_path, SERVICE_KIND)
             .map_err(|e| invalid(e.to_string()))?
             .ok_or_else(|| invalid("missing 'service bgp' block".to_string()))?;
-        let config = BgpConfig::from_conf_str(&text).map_err(|e| invalid(e.to_string()))?;
+        let root = parse(&text).map_err(|e| invalid(e.to_string()))?;
+        let body = root
+            .bgp()
+            .cloned()
+            .ok_or_else(|| invalid("missing 'service bgp' block".to_string()))?;
+        let config = BgpConfig::from_body(&body).map_err(invalid)?;
         let mut server = Self::from_config(config)?;
         server.config_path = Some(config_path);
+        server.config_body = body;
         Ok(server)
     }
 
@@ -580,6 +590,8 @@ impl BgpServer {
         for peer in &mut config.peers {
             peer.fill_name();
         }
+        let config_body = config.to_bgp_service_body().map_err(Error::InvalidConfig)?;
+        let config = BgpConfig::from_body(&config_body).map_err(Error::InvalidConfig)?;
         let policy_ctx = validate_values(&config).map_err(Error::InvalidConfig)?;
         let local_bgp_id = u32::from(config.router_id);
         let sock_addr: SocketAddr = config.listen_addr.parse().map_err(|_| {
@@ -594,6 +606,7 @@ impl BgpServer {
         telemetry.set_sink(build_telemetry_sink(&config));
 
         Ok(BgpServer {
+            config_body,
             peers: HashMap::new(),
             rib: Rib::new(LocRibConfig {
                 max_ls_entries: config.bgp_ls.max_ls_entries,
@@ -1395,7 +1408,7 @@ mod tests {
             .with_listen_addr("127.0.0.1:0".parse().unwrap());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rogg.conf");
-        std::fs::write(&path, config.to_conf_str()).unwrap();
+        std::fs::write(&path, config.to_conf_str().unwrap()).unwrap();
         let server = BgpServer::new(path).expect("valid config");
         (server, dir)
     }

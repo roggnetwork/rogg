@@ -112,6 +112,7 @@ peer <name> enforce-first-as <bool>
 peer <name> send-rpki-community <bool>
 peer <name> extended-next-hop <bool>
 peer <name> admin-down <bool>
+peer <name> add-path-receive <bool>
 peer <name> family <afi> <safi> import policy <policy>
 peer <name> family <afi> <safi> export policy <policy>
 ```
@@ -139,6 +140,7 @@ rpki-cache <host:port> refresh-interval <seconds>
 rpki-cache <host:port> expire-interval <seconds>
 
 bgp-ls instance-id <u64>
+bgp-ls max-ls-entries <u32>
 
 telemetry json                                 # JSON sink (mutually exclusive with cloudwatch-emf)
 telemetry cloudwatch-emf namespace <namespace> # CloudWatch EMF sink

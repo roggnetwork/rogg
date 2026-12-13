@@ -28,10 +28,10 @@ anything that should last into `docs/content/architecture.md`.
 - Changes made through the API are saved to `rogg.conf`, so they survive a
   restart. Rejected: keeping them only in memory and having the caller
   replay them after a restart, like GoBGP.
-- Plain text in the `rogg.conf` language, written in canonical form.
+- Plain text in the `rogg.conf` language, kept as written.
   Rejected: SQLite. Policy as tables is too complex, and plain text is
   better for people and AI.
-- `#` comments are kept.
+- The order of lines, `#` comments and blank lines are kept.
 - One `/etc/rogg/rogg.conf` for all daemons (`--config` overrides). Each
   daemon replaces only its own `service` block, found by brace matching.
   The rest of the file stays byte for byte.
@@ -91,12 +91,10 @@ session.
 - `exit` without commit discards the copy.
 - ggsh never touches the file, so it works remotely.
 
-### Comments
+### Comments and order
 
-Comments are part of the AST. The parser attaches each comment to the
-node it sits above or ends. The writer prints it with that node, so a
-comment follows its node when it changes and goes when it's removed.
-Comments outside the daemon's block aren't touched.
+The AST keeps the order of the lines and their comments, and the writer
+prints them that way.
 
 ### Removed
 

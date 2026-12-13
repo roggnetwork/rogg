@@ -15,7 +15,7 @@ The daemon rewrites the file on every config change: a `ggsh` [configure mode](c
 
 All daemons share one `rogg.conf`, one `service` block each. A daemon rewrites only its own block and leaves the rest of the file as it is. Edit the file by hand only while the daemon is stopped: the next config change overwrites the block.
 
-The daemon writes its block in a canonical form. `#` comments inside the block are not kept.
+The daemon keeps your lines in their order, with their `#` comments and blank lines.
 
 ## Files and Paths
 
@@ -83,6 +83,19 @@ peer upstream1 {
   enforce-first-as true
   send-rpki-community false
   admin-down false
+  add-path-receive false
+  max-prefix 5000
+  add-path-send disabled
+
+  graceful-restart {
+    enabled true
+    restart-time 120
+  }
+
+  llgr {
+    stale-time 3600
+    family ipv4 unicast
+  }
 
   family ipv4 unicast {
     import policy from-customers
@@ -119,6 +132,13 @@ To peer with an IPv6 link-local address, add the interface it is on after a `%`,
 | `min-route-advertisement-interval-secs` | u64 | MRAI. |
 | `allow-automatic-stop` | bool | FSM `AutomaticStop` enabled. |
 | `send-notification-without-open` | bool | Send NOTIFICATION before OPEN. |
+| `add-path-receive` | bool | Accept multiple paths per prefix (RFC 7911). |
+| `max-prefix` | `<N> [action terminate\|discard]` | Prefix limit for families without their own. |
+| `add-path-send` | `all\|disabled` | ADD-PATH send mode for families without their own. |
+
+`graceful-restart { ... }` sets Graceful Restart (RFC 4724): `enabled` (default `true`) and `restart-time` in seconds (default 120, at most 4095).
+
+`llgr { ... }` sets Long-Lived Graceful Restart (RFC 9494): `enabled` (default `true`), `stale-time` in seconds, and one `family <afi> <safi>` line per family. LLGR needs Graceful Restart. An `llgr` block in `service bgp` applies to every peer without its own.
 
 Changing a peer resets its session, except for `admin-down`, `graceful-shutdown` and policy assignment, which apply to the running session.
 
@@ -216,10 +236,11 @@ RFC 9552 BGP Link-State carries IGP topology information over BGP. Enable AF on 
 ```
 bgp-ls {
   instance-id 1
+  max-ls-entries 100000
 }
 ```
 
-`instance-id` is the Identifier of the BGP-LS routes we originate.
+`instance-id` is the Identifier of the BGP-LS routes we originate. `max-ls-entries` caps the BGP-LS routes we keep (default 0, no limit).
 
 ### Originate BGP-LS routes
 
