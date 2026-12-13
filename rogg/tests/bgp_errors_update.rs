@@ -1362,6 +1362,38 @@ async fn test_malformed_attribute_actions() {
             treat_as_withdraw: false,
             discarded_attr: Some(DiscardedAttr::AtomicAggregate),
         },
+        // RFC 7607 Section 2: AS 0 in AS_PATH
+        Case {
+            name: "as_path_as_zero",
+            peer_asn: 65002,
+            capabilities: None,
+            attrs: vec![
+                valid_origin.clone(),
+                attr_as_path_2byte(vec![65002, 0]),
+                valid_next_hop.clone(),
+            ],
+            treat_as_withdraw: true,
+            discarded_attr: None,
+        },
+        // RFC 7607 Section 2: AS 0 in AGGREGATOR
+        Case {
+            name: "aggregator_as_zero",
+            peer_asn: 65002,
+            capabilities: None,
+            attrs: vec![
+                valid_origin.clone(),
+                valid_as_path.clone(),
+                valid_next_hop.clone(),
+                build_attr_bytes(
+                    attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
+                    attr_type_code::AGGREGATOR,
+                    6,
+                    &[0, 0, 10, 0, 0, 1],
+                ),
+            ],
+            treat_as_withdraw: false,
+            discarded_attr: Some(DiscardedAttr::Aggregator),
+        },
         // Section 7.7: AGGREGATOR wrong length
         Case {
             name: "aggregator_wrong_length",
