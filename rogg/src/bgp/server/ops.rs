@@ -31,7 +31,9 @@ use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::msg_update::NextHopAddr;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{AddPathSend, MaxPrefixAction, MaxPrefixSetting, PeerConfig};
-use crate::net::{get_interface_link_local, interface_ipv4_for_ipv6, interface_ipv6_for_ipv4};
+use crate::net::{
+    get_interface_link_local, interface_ipv4_for_ipv6, interface_ipv6_for_ipv4, IpNetwork,
+};
 use crate::telemetry::{MetricRecord, Unit};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
@@ -909,9 +911,8 @@ impl BgpServer {
         }
     }
 
-    /// Handle VRP table update from RtrManager. Apply diff to VrpTable, find
-    /// affected routes via rib trie, re-evaluate from adj-rib-in using the
-    /// same apply_peer_update path as normal route handling.
+    /// Handle VRP table update from RtrManager. Apply diff to VrpTable and
+    /// re-run import policy on the adj-rib-in routes the changed VRPs cover.
     async fn handle_vrp_update(&mut self, added: Vec<Vrp>, removed: Vec<Vrp>) {
         info!(
             added = added.len(),
@@ -922,7 +923,11 @@ impl BgpServer {
         self.vrp_table.add(&added);
         self.vrp_table.remove(&removed);
 
-        let affected = self.rib.loc_rib().affected_prefixes(&added, &removed);
+        // Adj-rib-in, not loc-rib: it also holds routes rejected as Invalid.
+        let mut changed = VrpTable::new();
+        changed.add(&added);
+        changed.add(&removed);
+        let affected = self.affected_prefixes(&changed);
         if affected.is_empty() {
             return;
         }
@@ -966,6 +971,24 @@ impl BgpServer {
             delta.extend(self.reapply_import_policy(peer_ip, keys));
         }
         delta
+    }
+
+    /// Prefixes in any peer's adj-rib-in covered by a VRP in `changed`.
+    fn affected_prefixes(&self, changed: &VrpTable) -> HashSet<IpNetwork> {
+        let mut affected = HashSet::new();
+        for &peer_ip in self.peers.keys() {
+            let Some(adj_rib_in) = self.rib.adj_rib_in(peer_ip) else {
+                continue;
+            };
+            for route in adj_rib_in.routes(None) {
+                if let RouteKey::Prefix(prefix) = route.key {
+                    if !changed.covering_vrps(prefix).is_empty() {
+                        affected.insert(prefix);
+                    }
+                }
+            }
+        }
+        affected
     }
 }
 

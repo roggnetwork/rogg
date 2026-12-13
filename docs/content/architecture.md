@@ -129,12 +129,12 @@ route table maps a prefix to its route, with one map per address family
 | Kind | Adds |
 |---|---|
 | Adj-RIB-In | finds a path by the peer's path ID, stale marks, max-prefix limit |
-| Loc-RIB | ranks paths, gives each path our own path ID, prefix tree for RPKI |
+| Loc-RIB | ranks paths, gives each path our own path ID |
 | Adj-RIB-Out | finds a path by our path ID, what to withdraw |
 
-The Loc-RIB's prefix tree finds every route inside a prefix, so an RPKI
-change for `10.0.0.0/8` re-checks only the routes under it. A new address
-family is one more map in the route table, and every kind gets it.
+An RPKI change for `10.0.0.0/8` re-checks only the routes peers sent us
+under it, including routes import policy rejected. A new address family is
+one more map in the route table, and every kind gets it.
 
 ### Best path
 
