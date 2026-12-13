@@ -335,6 +335,14 @@ fn malformed_as_path() -> ParserError {
     }
 }
 
+/// AS 0 is malformed in AS_PATH and AS4_PATH (RFC 7607 Section 2).
+fn validate_asn(asn: u32) -> Result<(), ParserError> {
+    if asn == 0 {
+        return Err(malformed_as_path());
+    }
+    Ok(())
+}
+
 fn try_read_as_path(bytes: &[u8], asn_size: usize) -> Result<AsPath, ParserError> {
     let mut reader = ByteReader::new(bytes);
     let mut segments = vec![];
@@ -359,7 +367,9 @@ fn try_read_as_path(bytes: &[u8], asn_size: usize) -> Result<AsPath, ParserError
                 4 => segment.u32(),
                 _ => segment.u16().map(u32::from),
             };
-            asn_list.push(asn.map_err(|_| malformed_as_path())?);
+            let asn = asn.map_err(|_| malformed_as_path())?;
+            validate_asn(asn)?;
+            asn_list.push(asn);
         }
 
         segments.push(AsPathSegment {
@@ -435,7 +445,12 @@ pub(super) fn read_attr_as4_aggregator(bytes: &[u8]) -> Result<Aggregator, Parse
         return Err(optional_attribute_error());
     }
 
-    read_attr_aggregator(bytes).map_err(|_| optional_attribute_error())
+    let aggregator = read_attr_aggregator(bytes).map_err(|_| optional_attribute_error())?;
+    // RFC 7607 Section 2
+    if aggregator.asn == 0 {
+        return Err(optional_attribute_error());
+    }
+    Ok(aggregator)
 }
 
 /// Check if a segment type is a confederation segment
@@ -791,8 +806,9 @@ fn parse_attr_value(
         }
         AttrType::AtomicAggregate => PathAttrValue::AtomicAggregate,
         AttrType::Aggregator => match read_attr_aggregator(attr_data) {
-            Ok(aggregator) => PathAttrValue::Aggregator(aggregator),
-            Err(_) => {
+            // RFC 7607 Section 2
+            Ok(aggregator) if aggregator.asn != 0 => PathAttrValue::Aggregator(aggregator),
+            Ok(_) | Err(_) => {
                 warn!("malformed AGGREGATOR per RFC 7606");
                 return None;
             }
@@ -1991,6 +2007,14 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_asn() {
+        let cases = [(0, false), (1, true), (65535, true), (u32::MAX, true)];
+        for (asn, valid) in cases {
+            assert_eq!(validate_asn(asn).is_ok(), valid, "asn {asn}");
+        }
+    }
+
+    #[test]
     fn test_read_path_attribute_aggregator_invalid_length() {
         let input: &[u8] = &[
             PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
@@ -2758,6 +2782,38 @@ mod tests {
                     0x00, // Extra odd byte
                 ],
                 expected_offset: None,
+            },
+            TestCase {
+                name: "AS4_PATH with AS 0",
+                input: &[
+                    PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
+                    AttrType::As4Path as u8,
+                    0x06,
+                    AsPathSegmentType::AsSequence as u8,
+                    0x01,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00, // ASN: 0
+                ],
+                expected_offset: Some(9),
+            },
+            TestCase {
+                name: "AS4_AGGREGATOR with AS 0",
+                input: &[
+                    PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
+                    AttrType::As4Aggregator as u8,
+                    0x08,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00, // ASN: 0
+                    0x0a,
+                    0x00,
+                    0x00,
+                    0x01,
+                ],
+                expected_offset: Some(11),
             },
             TestCase {
                 name: "AS4_PATH zero segment length",
