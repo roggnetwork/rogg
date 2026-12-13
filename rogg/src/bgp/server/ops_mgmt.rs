@@ -225,19 +225,17 @@ impl BgpServer {
                 config,
                 response,
             } => {
-                let _ = response.send(self.handle_add_peer(addr, config, bind_addr).await);
+                self.handle_add_peer(addr, config, response, bind_addr)
+                    .await;
             }
             MgmtOp::RemovePeer { addr, response } => {
-                let _ = response.send(self.handle_remove_peer(addr, bind_addr).await);
+                self.handle_remove_peer(addr, response, bind_addr).await;
             }
             MgmtOp::DisablePeer { addr, response } => {
-                let result = self
-                    .change_peer_config(addr, bind_addr, |peer| peer.admin_down = true)
-                    .await;
-                let _ = response.send(result);
+                self.handle_disable_peer(addr, response, bind_addr).await;
             }
             MgmtOp::EnablePeer { addr, response } => {
-                let _ = response.send(self.handle_enable_peer(addr, bind_addr).await);
+                self.handle_enable_peer(addr, response, bind_addr).await;
             }
             MgmtOp::ResetPeer {
                 addr,
@@ -303,29 +301,26 @@ impl BgpServer {
                 statistics_timeout,
                 response,
             } => {
-                let result = self
-                    .handle_add_bmp_server(addr, statistics_timeout, bind_addr)
+                self.handle_add_bmp_server(addr, statistics_timeout, response, bind_addr)
                     .await;
-                let _ = response.send(result);
             }
             MgmtOp::RemoveBmpServer { addr, response } => {
-                let _ = response.send(self.handle_remove_bmp_server(addr, bind_addr).await);
+                self.handle_remove_bmp_server(addr, response, bind_addr)
+                    .await;
             }
             MgmtOp::GetBmpServers { response } => {
                 self.handle_get_bmp_servers(response);
             }
             MgmtOp::AddDefinedSet { set, response } => {
-                let _ = response.send(self.handle_add_defined_set(set, bind_addr).await);
+                self.handle_add_defined_set(set, response, bind_addr).await;
             }
             MgmtOp::RemoveDefinedSet {
                 set_type,
                 name,
                 response,
             } => {
-                let result = self
-                    .handle_remove_defined_set(set_type, name, bind_addr)
+                self.handle_remove_defined_set(set_type, name, response, bind_addr)
                     .await;
-                let _ = response.send(result);
             }
             MgmtOp::ListDefinedSets {
                 set_type,
@@ -339,11 +334,11 @@ impl BgpServer {
                 statements,
                 response,
             } => {
-                let result = self.handle_add_policy(name, statements, bind_addr).await;
-                let _ = response.send(result);
+                self.handle_add_policy(name, statements, response, bind_addr)
+                    .await;
             }
             MgmtOp::RemovePolicy { name, response } => {
-                let _ = response.send(self.handle_remove_policy(name, bind_addr).await);
+                self.handle_remove_policy(name, response, bind_addr).await;
             }
             MgmtOp::ListPolicies { name, response } => {
                 self.handle_list_policies(name, response);
@@ -355,32 +350,31 @@ impl BgpServer {
                 policy_names,
                 response,
             } => {
-                let result = self
-                    .handle_set_policy_assignment(
-                        peer_addr,
-                        family,
-                        direction,
-                        policy_names,
-                        bind_addr,
-                    )
-                    .await;
-                let _ = response.send(result);
+                self.handle_set_policy_assignment(
+                    peer_addr,
+                    family,
+                    direction,
+                    policy_names,
+                    response,
+                    bind_addr,
+                )
+                .await;
             }
             MgmtOp::SetPeerGracefulShutdown {
                 addr,
                 enabled,
                 response,
             } => {
-                let result = self
-                    .change_peer_config(addr, bind_addr, |peer| peer.graceful_shutdown = enabled)
+                self.handle_set_peer_graceful_shutdown(addr, enabled, response, bind_addr)
                     .await;
-                let _ = response.send(result);
             }
             MgmtOp::AddRpkiCache { config, response } => {
-                let _ = response.send(self.handle_add_rpki_cache(config, bind_addr).await);
+                self.handle_add_rpki_cache(config, response, bind_addr)
+                    .await;
             }
             MgmtOp::RemoveRpkiCache { addr, response } => {
-                let _ = response.send(self.handle_remove_rpki_cache(addr, bind_addr).await);
+                self.handle_remove_rpki_cache(addr, response, bind_addr)
+                    .await;
             }
             MgmtOp::GetRpkiCaches { response } => {
                 self.handle_get_rpki_caches(response).await;
@@ -524,32 +518,73 @@ impl BgpServer {
         &mut self,
         peer_ip: IpAddr,
         mut config: PeerConfig,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         info!(peer_addr = %peer_ip, "adding peer via request");
         if self.peers.contains_key(&peer_ip) {
-            return Err(Error::PeerExists(peer_ip));
+            let _ = response.send(Err(Error::PeerExists(peer_ip)));
+            return;
         }
         config.address = peer_ip.to_string();
         let mut new_config = self.config.clone();
         new_config.peers.push(config);
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_peer(
         &mut self,
         peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         info!(peer_ip = %peer_ip, "removing peer via request");
         if !self.peers.contains_key(&peer_ip) {
-            return Err(Error::PeerNotFound(peer_ip));
+            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
+            return;
         }
         let mut new_config = self.config.clone();
         new_config.remove_peer(peer_ip);
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
+    }
+
+    async fn handle_disable_peer(
+        &mut self,
+        peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
+    ) {
+        let result = self
+            .change_peer_config(peer_ip, bind_addr, |peer| peer.admin_down = true)
+            .await;
+        let _ = response.send(result);
+    }
+
+    async fn handle_set_peer_graceful_shutdown(
+        &mut self,
+        peer_ip: IpAddr,
+        enabled: bool,
+        response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
+    ) {
+        let result = self
+            .change_peer_config(peer_ip, bind_addr, |peer| peer.graceful_shutdown = enabled)
+            .await;
+        let _ = response.send(result);
     }
 
     /// Clear admin-down, and start a session stopped at runtime (e.g. by
@@ -557,10 +592,16 @@ impl BgpServer {
     async fn handle_enable_peer(
         &mut self,
         peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        self.change_peer_config(peer_ip, bind_addr, |peer| peer.admin_down = false)
-            .await?;
+    ) {
+        let result = self
+            .change_peer_config(peer_ip, bind_addr, |peer| peer.admin_down = false)
+            .await;
+        if result.is_err() {
+            let _ = response.send(result);
+            return;
+        }
         let stopped = self
             .peers
             .get(&peer_ip)
@@ -572,7 +613,7 @@ impl BgpServer {
                 .is_some_and(|cfg| cfg.passive_mode);
             self.admin_start_peer(peer_ip, passive);
         }
-        Ok(())
+        let _ = response.send(Ok(()));
     }
 
     /// Change one configured peer's config through `change_config`.
@@ -853,37 +894,56 @@ impl BgpServer {
         &mut self,
         addr: SocketAddr,
         statistics_timeout: Option<u64>,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         if self.bmp_tasks.contains_key(&addr) {
-            return Err(Error::AlreadyExists(format!(
+            let _ = response.send(Err(Error::AlreadyExists(format!(
                 "BMP server {} already exists",
                 addr
-            )));
+            ))));
+            return;
         }
         let mut new_config = self.config.clone();
         new_config.bmp_servers.push(BmpConfig {
             address: addr.to_string(),
             statistics_timeout,
         });
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_bmp_server(
         &mut self,
         addr: SocketAddr,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         if !self.bmp_tasks.contains_key(&addr) {
-            return Err(Error::NotFound(format!("BMP server not found: {}", addr)));
+            let _ = response.send(Err(Error::NotFound(format!(
+                "BMP server not found: {}",
+                addr
+            ))));
+            return;
         }
         let mut new_config = self.config.clone();
         new_config
             .bmp_servers
             .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     fn handle_get_bmp_servers(&self, response: oneshot::Sender<Result<Vec<String>, Error>>) {
@@ -919,45 +979,68 @@ impl BgpServer {
     async fn handle_add_rpki_cache(
         &mut self,
         config: RpkiCacheConfig,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
-        let addr: SocketAddr = config.address.parse().map_err(|e| {
-            Error::InvalidArgument(format!(
-                "invalid RPKI cache address '{}': {}",
-                config.address, e
-            ))
-        })?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
+        let addr: SocketAddr = match config.address.parse() {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = response.send(Err(Error::InvalidArgument(format!(
+                    "invalid RPKI cache address '{}': {}",
+                    config.address, e
+                ))));
+                return;
+            }
+        };
         if self
             .config
             .rpki_caches
             .iter()
             .any(|c| c.address.parse::<SocketAddr>().ok() == Some(addr))
         {
-            return Err(Error::AlreadyExists(format!(
+            let _ = response.send(Err(Error::AlreadyExists(format!(
                 "RPKI cache {} already exists",
                 addr
-            )));
+            ))));
+            return;
         }
         let mut new_config = self.config.clone();
         new_config.rpki_caches.push(config);
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_rpki_cache(
         &mut self,
         addr: SocketAddr,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         let mut new_config = self.config.clone();
         new_config
             .rpki_caches
             .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
         if new_config.rpki_caches.len() == self.config.rpki_caches.len() {
-            return Err(Error::NotFound(format!("RPKI cache {} not found", addr)));
+            let _ = response.send(Err(Error::NotFound(format!(
+                "RPKI cache {} not found",
+                addr
+            ))));
+            return;
         }
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_get_rpki_caches(
@@ -1004,18 +1087,26 @@ impl BgpServer {
     async fn handle_add_defined_set(
         &mut self,
         set: DefinedSetConfig,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         if self
             .policy_ctx
             .defined_sets
             .contains(defined_set_type(&set), set.name())
         {
-            return Err(Error::AlreadyExists(format!(
+            let _ = response.send(Err(Error::AlreadyExists(format!(
                 "defined set '{}' already exists",
                 set.name()
-            )));
+            ))));
+            return;
         }
         let mut new_config = self.config.clone();
         let sets = &mut new_config.defined_sets;
@@ -1027,23 +1118,31 @@ impl BgpServer {
             DefinedSetConfig::NeighborSet(c) => sets.neighbor_sets.push(c),
             DefinedSetConfig::LargeCommunitySet(c) => sets.large_community_sets.push(c),
         }
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_defined_set(
         &mut self,
         set_type: DefinedSetType,
         name: String,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         for (policy_name, policy) in &self.policy_ctx.policies {
             if self.policy_references_set(policy, set_type, &name) {
-                return Err(Error::FailedPrecondition(format!(
+                let _ = response.send(Err(Error::FailedPrecondition(format!(
                     "cannot remove {}: referenced by policy '{}'",
                     set_type.as_str(),
                     policy_name
-                )));
+                ))));
+                return;
             }
         }
         // Idempotent: succeeds even if the set doesn't exist.
@@ -1059,7 +1158,7 @@ impl BgpServer {
                 sets.large_community_sets.retain(|s| s.name != name)
             }
         }
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     fn handle_list_defined_sets(
@@ -1164,14 +1263,22 @@ impl BgpServer {
         &mut self,
         name: String,
         statements: Vec<StatementConfig>,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         if name.starts_with('_') {
-            return Err(Error::InvalidArgument(
+            let _ = response.send(Err(Error::InvalidArgument(
                 "policy names cannot start with underscore (reserved for built-in policies)"
                     .to_string(),
-            ));
+            )));
+            return;
         }
         let policy_def = PolicyDefinitionConfig {
             name: name.clone(),
@@ -1186,30 +1293,38 @@ impl BgpServer {
             Some(existing) => *existing = policy_def,
             None => new_config.policy_definitions.push(policy_def),
         }
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_policy(
         &mut self,
         name: String,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
-        let _lock = self.shared_config_lock()?;
+    ) {
+        let _lock = match self.shared_config_lock() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = response.send(Err(e));
+                return;
+            }
+        };
         let assigned_to = self.config.peers.iter().find(|peer| {
             peer.afi_safis.iter().any(|family| {
                 family.import_policy.contains(&name) || family.export_policy.contains(&name)
             })
         });
         if let Some(peer) = assigned_to {
-            return Err(Error::FailedPrecondition(format!(
+            let _ = response.send(Err(Error::FailedPrecondition(format!(
                 "cannot remove policy: assigned to peer {}",
                 peer.address
-            )));
+            ))));
+            return;
         }
         // Idempotent: succeeds even if the policy doesn't exist.
         let mut new_config = self.config.clone();
         new_config.policy_definitions.retain(|p| p.name != name);
-        change_config(self, new_config, bind_addr).await
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     fn handle_list_policies(
@@ -1246,30 +1361,35 @@ impl BgpServer {
         family: AfiSafi,
         direction: PolicyDirection,
         policy_names: Vec<String>,
+        response: oneshot::Sender<Result<(), Error>>,
         bind_addr: SocketAddr,
-    ) -> Result<(), Error> {
+    ) {
         for name in &policy_names {
             if !self.policy_ctx.policies.contains_key(name) {
-                return Err(Error::NotFound(format!("policy '{}' not found", name)));
+                let _ = response.send(Err(Error::NotFound(format!("policy '{}' not found", name))));
+                return;
             }
         }
         // A family is a capability in OPEN, so a policy call doesn't add one.
         if let Some(peer) = self.config.find_peer(peer_addr) {
             if !peer.advertised_afi_safis().contains(&family) {
-                return Err(Error::FailedPrecondition(format!(
+                let _ = response.send(Err(Error::FailedPrecondition(format!(
                     "family {} {} not configured for peer {}",
                     family.afi, family.safi, peer_addr
-                )));
+                ))));
+                return;
             }
         }
-        self.change_peer_config(peer_addr, bind_addr, |peer| {
-            let entry = afi_safi_entry_mut(&mut peer.afi_safis, family.afi, family.safi);
-            match direction {
-                PolicyDirection::Import => entry.import_policy = policy_names,
-                PolicyDirection::Export => entry.export_policy = policy_names,
-            }
-        })
-        .await
+        let result = self
+            .change_peer_config(peer_addr, bind_addr, |peer| {
+                let entry = afi_safi_entry_mut(&mut peer.afi_safis, family.afi, family.safi);
+                match direction {
+                    PolicyDirection::Import => entry.import_policy = policy_names,
+                    PolicyDirection::Export => entry.export_policy = policy_names,
+                }
+            })
+            .await;
+        let _ = response.send(result);
     }
 
     fn adj_rib_in_count(&self, peer_ip: IpAddr) -> u64 {
