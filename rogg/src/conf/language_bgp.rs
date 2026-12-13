@@ -2708,7 +2708,20 @@ fn parse_statement_block(
     pos: &mut usize,
 ) -> Result<StatementBlock, ParseError> {
     let mut has_disposition = false;
+    let mut seen = Vec::new();
     let items = parse_items(tokens, pos, "statement", |key, line, tokens, pos| {
+        // Community set lines apply in order. Other clauses appear once.
+        match (key, peek_kind(tokens, *pos)) {
+            ("set", Some(TokenKind::Word(kind)))
+                if matches!(
+                    kind.as_str(),
+                    "community" | "ext-community" | "large-community"
+                ) => {}
+            ("match" | "set", Some(TokenKind::Word(kind))) => {
+                check_once(&mut seen, &format!("{} {}", key, kind), line)?;
+            }
+            _ => {}
+        }
         let stmt = match key {
             "match" => StatementStmt::Match(parse_match_clause(line, tokens, pos)?),
             "set" => StatementStmt::Set(parse_set_clause(line, tokens, pos)?),
@@ -5095,6 +5108,48 @@ service bgp {
                 expected,
                 err.message
             );
+        }
+    }
+
+    #[test]
+    fn test_parse_statement_repeated_clauses() {
+        // (statement body, expected error or None if accepted)
+        let cases = [
+            ("match community 100:1\n set community add 500:1", None),
+            ("match prefix 10.0.0.0/8\n match community 100:1", None),
+            (
+                "match community 100:1\n match community 100:2",
+                Some("duplicate 'match community'"),
+            ),
+            ("set community remove 100:1\n set community add 500:1", None),
+            (
+                "set ext-community remove color:100\n set ext-community add color:500",
+                None,
+            ),
+            (
+                "set rpki-state valid\n set rpki-state invalid",
+                Some("duplicate 'set rpki-state'"),
+            ),
+            (
+                "set local-pref 10\n set local-pref 20",
+                Some("duplicate 'set local-pref'"),
+            ),
+            ("set med 10\n set med remove", Some("duplicate 'set med'")),
+        ];
+        for (body, expected) in cases {
+            let input = format!(
+                "service bgp {{\n policy p {{\n statement s {{\n {}\n accept\n }}\n }}\n}}",
+                body
+            );
+            let result = parse(&input);
+            match expected {
+                None => assert!(result.is_ok(), "{}: {:?}", body, result),
+                Some(want) => {
+                    let err = result.unwrap_err();
+                    assert!(err.message.contains(want), "{}: {}", body, err.message);
+                    assert_eq!(err.line, 5, "{}", body);
+                }
+            }
         }
     }
 

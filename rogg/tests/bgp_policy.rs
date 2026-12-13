@@ -30,7 +30,10 @@ use rogg::bgp::grpc::proto::{
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::community;
 use rogg::bgp::wire::ext_community::from_rpki_state_community;
-use rogg::conf::bgp::{Afi, BgpConfig, RpkiCacheConfig, Safi};
+use rogg::conf::bgp::{
+    ActionsConfig as ConfActions, Afi, BgpConfig, ExtCommunityActionConfig, RpkiCacheConfig, Safi,
+    StatementConfig as ConfStatement,
+};
 use rogg::net::{IpNetwork, Ipv4Net};
 use utils::rtr::FakeTcpCache;
 
@@ -271,7 +274,7 @@ async fn test_export_policy_large_community_match() {
 }
 
 #[tokio::test]
-async fn test_export_policy_ext_community_match() {
+async fn test_export_policy_ext_community_match_and_set() {
     use rogg::bgp::grpc::proto::{self, defined_set_config};
 
     let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
@@ -297,34 +300,51 @@ async fn test_export_policy_ext_community_match() {
         .await
         .unwrap();
 
-    // Create policy: reject routes with matching extended communities
+    // Reject routes with blocked extended communities
     server2
         .client
         .add_policy(
             "export-policy".to_string(),
-            vec![
-                StatementConfig {
-                    conditions: Some(ConditionsConfig {
-                        match_ext_community_set: Some(proto::MatchSetRef {
-                            set_name: "blocked-ecs".to_string(),
-                            match_option: "any".to_string(),
-                        }),
-                        ..Default::default()
+            vec![StatementConfig {
+                conditions: Some(ConditionsConfig {
+                    match_ext_community_set: Some(proto::MatchSetRef {
+                        set_name: "blocked-ecs".to_string(),
+                        match_option: "any".to_string(),
                     }),
-                    actions: Some(ActionsConfig {
-                        reject: Some(true),
-                        ..Default::default()
-                    }),
+                    ..Default::default()
+                }),
+                actions: Some(ActionsConfig {
+                    reject: Some(true),
+                    ..Default::default()
+                }),
+            }],
+        )
+        .await
+        .unwrap();
+
+    // Accept the rest, rewriting rt:65000:999 to rt:65000:500. The set lines
+    // apply in order.
+    let rewrite = ConfStatement {
+        name: None,
+        conditions: Default::default(),
+        actions: ConfActions {
+            accept: Some(true),
+            ext_community: vec![
+                ExtCommunityActionConfig {
+                    operation: "remove".to_string(),
+                    ext_communities: vec!["rt:65000:999".to_string()],
                 },
-                StatementConfig {
-                    conditions: None,
-                    actions: Some(ActionsConfig {
-                        accept: Some(true),
-                        ..Default::default()
-                    }),
+                ExtCommunityActionConfig {
+                    operation: "add".to_string(),
+                    ext_communities: vec!["rt:65000:500".to_string()],
                 },
             ],
-        )
+            ..Default::default()
+        },
+    };
+    server2
+        .bgp
+        .add_policy("rewrite".to_string(), vec![rewrite])
         .await
         .unwrap();
 
@@ -336,7 +356,7 @@ async fn test_export_policy_ext_community_match() {
             Afi::Ipv4 as u32,
             Safi::Unicast as u32,
             "export".to_string(),
-            vec!["export-policy".to_string()],
+            vec!["export-policy".to_string(), "rewrite".to_string()],
         )
         .await
         .unwrap();
@@ -379,32 +399,29 @@ async fn test_export_policy_ext_community_match() {
     let peers = server1.client.get_peers().await.unwrap();
     let peer_addr = &peers[0].addr;
 
-    let expected = vec![
-        expected_route(
-            "10.2.0.0/24",
-            PathParams {
-                extended_communities: vec![proto::ExtendedCommunity {
-                    community: Some(proto::extended_community::Community::TwoOctetAs(
-                        proto::extended_community::TwoOctetAsSpecific {
-                            is_transitive: true,
-                            sub_type: 0x02,
-                            asn: 65000,
-                            local_admin: 999,
-                        },
-                    )),
-                }],
-                peer_addr: peer_addr.clone(),
-                ..PathParams::from_peer(&server2)
+    let rt_500 = proto::ExtendedCommunity {
+        community: Some(proto::extended_community::Community::TwoOctetAs(
+            proto::extended_community::TwoOctetAsSpecific {
+                is_transitive: true,
+                sub_type: 0x02,
+                asn: 65000,
+                local_admin: 500,
             },
-        ),
-        expected_route(
-            "10.3.0.0/24",
-            PathParams {
-                peer_addr: peer_addr.clone(),
-                ..PathParams::from_peer(&server2)
-            },
-        ),
-    ];
+        )),
+    };
+    let expected: Vec<_> = ["10.2.0.0/24", "10.3.0.0/24"]
+        .into_iter()
+        .map(|prefix| {
+            expected_route(
+                prefix,
+                PathParams {
+                    extended_communities: vec![rt_500.clone()],
+                    peer_addr: peer_addr.clone(),
+                    ..PathParams::from_peer(&server2)
+                },
+            )
+        })
+        .collect();
 
     poll_until_stable(
         || async {
@@ -416,7 +433,7 @@ async fn test_export_policy_ext_community_match() {
             routes_match(&routes, &expected, ExpectPathId::Present)
         },
         Duration::from_millis(500),
-        "Routes with blocked extended communities should be rejected",
+        "Blocked routes should be rejected and the rest rewritten",
     )
     .await;
 }
