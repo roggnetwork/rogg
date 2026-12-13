@@ -313,7 +313,7 @@ async fn test_ibgp_split_horizon() {
                 PathParams {
                     as_path: vec![], // Empty AS_PATH for locally originated route in iBGP
                     next_hop: "192.168.1.1".to_string(), // iBGP: NEXT_HOP preserved
-                    peer_address: server1.address.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -393,7 +393,7 @@ async fn test_as_loop_prevention() {
         || async {
             let (_, stats) = server1_b
                 .client
-                .get_peer(server2.address.to_string())
+                .get_peer(server2.addr.to_string())
                 .await
                 .expect("Failed to get peer");
             stats.is_some_and(|s| s.update_received == 1)
@@ -655,16 +655,16 @@ async fn test_loc_rib_stores_multiple_paths() {
             paths: vec![
                 build_path(PathParams {
                     as_path: vec![as_sequence(vec![65001])],
-                    next_hop: server1.address.to_string(),
-                    peer_address: server1.address.to_string(),
+                    next_hop: server1.addr.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
                 }),
                 build_path(PathParams {
                     as_path: vec![as_sequence(vec![65003])],
-                    next_hop: server3.address.to_string(),
-                    peer_address: server3.address.to_string(),
+                    next_hop: server3.addr.to_string(),
+                    peer_addr: server3.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -724,13 +724,13 @@ async fn test_adj_rib_out_no_stale_on_best_change() {
     }
 
     // Wait for hub to export best to downstream
-    let ds_addr = downstream.address.to_string();
+    let ds_addr = downstream.addr.to_string();
     poll_until(
         || async {
             hub.client
                 .list_routes(ListRoutesRequest {
                     rib_type: Some(RibType::AdjOut as i32),
-                    peer_address: Some(ds_addr.clone()),
+                    peer_addr: Some(ds_addr.clone()),
                     ..Default::default()
                 })
                 .await
@@ -774,7 +774,7 @@ async fn test_adj_rib_out_no_stale_on_best_change() {
         .client
         .list_routes(ListRoutesRequest {
             rib_type: Some(RibType::AdjOut as i32),
-            peer_address: Some(ds_addr.clone()),
+            peer_addr: Some(ds_addr.clone()),
             ..Default::default()
         })
         .await
@@ -811,7 +811,7 @@ fn attr_mp_reach_ipv6(next_hop: Ipv6Addr, nlri: &[u8]) -> Vec<u8> {
 /// ::ffff:127.0.0.1. The server must treat it as 127.0.0.1: IPv4 routes get
 /// 127.0.0.1 as next hop, IPv6 routes keep their own next hop.
 #[tokio::test]
-async fn test_ebgp_next_hop_with_v4_mapped_local_address() {
+async fn test_ebgp_next_hop_with_v4_mapped_local_addr() {
     let ipv6_next_hop: Ipv6Addr = "2001:db8::1".parse().unwrap();
     // (attrs after ORIGIN and AS_PATH, IPv4 NLRI, expected next hop at the other peer)
     let cases = [
@@ -958,9 +958,9 @@ async fn test_next_hop_self() {
         .await;
 
         let expected_next_hop = if tc.next_hop_self {
-            server_b.address.to_string() // B rewrites to its own address
+            server_b.addr.to_string() // B rewrites to its own address
         } else {
-            server_a.address.to_string() // C sees A's address (iBGP preserves NH)
+            server_a.addr.to_string() // C sees A's address (iBGP preserves NH)
         };
 
         poll_rib(&[(
@@ -970,7 +970,7 @@ async fn test_next_hop_self() {
                 PathParams {
                     as_path: vec![as_sequence(vec![65001])],
                     next_hop: expected_next_hop,
-                    peer_address: server_b.address.to_string(),
+                    peer_addr: server_b.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -1032,8 +1032,8 @@ async fn test_next_hop_self_cross_family() {
         vec![expected_route(
             "10.0.0.0/24",
             PathParams {
-                next_hop: server_a.address.to_string(),
-                peer_address: server_a.address.to_string(),
+                next_hop: server_a.addr.to_string(),
+                peer_addr: server_a.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 ..Default::default()
@@ -1074,7 +1074,7 @@ async fn test_extended_next_hop() {
         let mut config = bgp_config(65001, "[::1]:0", Ipv4Addr::new(1, 1, 1, 1), 300);
         config
             .insert_peer(ConfPeerConfig {
-                address: "::1".to_string(),
+                addr: "::1".to_string(),
                 passive_mode: true,
                 extended_next_hop: server_enhe,
                 ..Default::default()
@@ -1150,7 +1150,7 @@ async fn test_extended_next_hop() {
                     "10.2.0.0/24",
                     PathParams {
                         next_hop: next_hop.to_string(),
-                        peer_address: "::1".to_string(),
+                        peer_addr: "::1".to_string(),
                         as_path: vec![as_sequence(vec![65002])],
                         origin: Some(Origin::Igp),
                         local_pref: Some(100),
@@ -1491,7 +1491,7 @@ async fn test_ipv6_link_local_nexthop() {
             global.parse().unwrap(),
             link_local.parse().unwrap(),
             32,
-            &net.address.octets()[..4],
+            &net.addr.octets()[..4],
         );
         build_raw_update(
             &[],
@@ -1535,7 +1535,7 @@ async fn test_ipv6_link_local_nexthop() {
             PathParams {
                 next_hop: next_hop.to_string(),
                 link_local_next_hop: Some("fe80::1".to_string()),
-                peer_address: "127.0.0.2".to_string(),
+                peer_addr: "127.0.0.2".to_string(),
                 as_path: vec![as_sequence(vec![65002])],
                 local_pref: Some(100),
                 ..Default::default()
@@ -1554,7 +1554,7 @@ async fn test_ipv6_link_local_nexthop() {
         .client
         .list_routes(ListRoutesRequest {
             rib_type: Some(RibType::AdjOut as i32),
-            peer_address: Some("127.0.0.3".to_string()),
+            peer_addr: Some("127.0.0.3".to_string()),
             ..Default::default()
         })
         .await
@@ -1595,7 +1595,7 @@ async fn test_originate_propagates_at_startup() {
             PathParams {
                 as_path: vec![],
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: server1.address.to_string(),
+                peer_addr: server1.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 ..Default::default()
@@ -1743,8 +1743,8 @@ async fn test_best_path_change_updates_originating_peer() {
             prefix,
             PathParams {
                 as_path: vec![as_sequence(vec![65000, 65001, 65100])],
-                next_hop: hub.address.to_string(),
-                peer_address: hub.address.to_string(),
+                next_hop: hub.addr.to_string(),
+                peer_addr: hub.addr.to_string(),
                 local_pref: Some(100),
                 ..PathParams::from_peer(&hub)
             },

@@ -283,7 +283,7 @@ fn generate_prefixes_for_length(prefixes: &mut Vec<IpNetwork>, count: usize, pre
         let aligned_addr = addr & mask;
 
         prefixes.push(IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::from(aligned_addr),
+            addr: Ipv4Addr::from(aligned_addr),
             prefix_length: prefix_len,
         }));
     }

@@ -1058,7 +1058,7 @@ mod tests {
             .flat_map(|i| {
                 let nlri = Nlri {
                     prefix: IpNetwork::V4(Ipv4Net {
-                        address: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
+                        addr: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
                         prefix_length: 24,
                     }),
                     path_id: None,

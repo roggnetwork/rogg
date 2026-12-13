@@ -52,7 +52,7 @@ impl RtrTransport {
 /// Configuration for a single RTR cache server.
 #[derive(Clone, Debug)]
 pub struct RtrCacheConfig {
-    pub address: SocketAddr,
+    pub addr: SocketAddr,
     /// Lower values are preferred. Only the lowest tier is active at startup.
     pub preference: u8,
     /// Transport to use for cache connection.
@@ -67,7 +67,7 @@ pub struct RtrCacheConfig {
 
 /// Snapshot of a single RPKI cache for diagnostics.
 pub struct RpkiCacheState {
-    pub address: SocketAddr,
+    pub addr: SocketAddr,
     pub preference: u8,
     pub transport_name: &'static str,
     pub session_active: bool,
@@ -216,7 +216,7 @@ impl RtrManager {
     }
 
     fn handle_add_cache(&mut self, config: RtrCacheConfig) {
-        let addr = config.address;
+        let addr = config.addr;
         if self.all_configs.contains_key(&addr) {
             warn!(%addr, "cache already exists, ignoring add");
             return;
@@ -230,9 +230,9 @@ impl RtrManager {
             .all_configs
             .values()
             .map(|config| {
-                let addr = config.address;
+                let addr = config.addr;
                 RpkiCacheState {
-                    address: addr,
+                    addr,
                     preference: config.preference,
                     transport_name: config.transport.to_str(),
                     session_active: self.sessions.contains_key(&addr),
@@ -345,7 +345,7 @@ impl RtrManager {
         let to_spawn: Vec<RtrCacheConfig> = self
             .all_configs
             .values()
-            .filter(|c| c.preference <= run_up_to && !self.sessions.contains_key(&c.address))
+            .filter(|c| c.preference <= run_up_to && !self.sessions.contains_key(&c.addr))
             .cloned()
             .collect();
         for config in to_spawn {
@@ -365,7 +365,7 @@ impl RtrManager {
             .filter(|c| c.preference == pref)
             .map(|c| {
                 self.sessions
-                    .get(&c.address)
+                    .get(&c.addr)
                     .map_or(SyncState::Connecting, |handle| handle.state)
             })
             .collect()
@@ -404,7 +404,7 @@ impl RtrManager {
     // -- Session management --
 
     fn spawn_session(&mut self, config: RtrCacheConfig) {
-        let addr = config.address;
+        let addr = config.addr;
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let manager_tx = self.event_tx.clone();
 
@@ -476,7 +476,7 @@ mod tests {
 
     fn config(port: u16, preference: u8) -> RtrCacheConfig {
         RtrCacheConfig {
-            address: addr(port),
+            addr: addr(port),
             preference,
             transport: RtrTransport::Tcp,
             retry_interval: None,

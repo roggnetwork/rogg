@@ -552,8 +552,8 @@ mod tests {
         for bad in &[
             "asn notanumber",
             "router-id 999.999.999.999",
-            "peer spine1 address notanip",
-            "peer spine1 address 10.0.0.1%eth0",
+            "peer spine1 addr notanip",
+            "peer spine1 addr 10.0.0.1%eth0",
             "peer spine1 port notnum",
             "rpki-cache 127.0.0.1:323 transport ftp",
             "rpki-cache 127.0.0.1:323 preference 999", // u8 overflow

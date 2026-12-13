@@ -13,7 +13,7 @@
 // limitations under the License.
 
 pub use super::utils::set_ttl_max;
-use super::utils::{setsockopt, TTL_MAX};
+use super::utils::{setsockopt, socket_is_ipv6, TTL_MAX};
 use std::io;
 use std::mem;
 use std::net::IpAddr;
@@ -87,6 +87,7 @@ pub fn apply_gtsm(fd: RawFd, addr: IpAddr, min_ttl: u8) -> io::Result<()> {
 }
 
 /// Set TCP MD5 signature key on a socket for the given peer address (RFC 2385).
+/// An IPv6 socket takes keys for IPv4 peers in v4-mapped form.
 pub fn apply_tcp_md5(fd: RawFd, peer_addr: IpAddr, key: &[u8]) -> io::Result<()> {
     if key.len() > libc::TCP_MD5SIG_MAXKEYLEN {
         return Err(io::Error::new(
@@ -94,6 +95,10 @@ pub fn apply_tcp_md5(fd: RawFd, peer_addr: IpAddr, key: &[u8]) -> io::Result<()>
             "MD5 key too long (max 80 bytes)",
         ));
     }
+    let peer_addr = match peer_addr {
+        IpAddr::V4(v4) if socket_is_ipv6(fd)? => IpAddr::V6(v4.to_ipv6_mapped()),
+        _ => peer_addr,
+    };
     let sig = tcp_md5sig(peer_addr, key);
     setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_MD5SIG, sig)
 }
@@ -145,12 +150,13 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_tcp_md5_v4() {
-        let socket = TcpSocket::new_v4().unwrap();
+    fn test_apply_tcp_md5_ipv4_peer() {
         let peer_addr: IpAddr = "127.0.0.1".parse().unwrap();
         let key = b"test-bgp-md5-key";
-        let result = apply_tcp_md5(socket.as_raw_fd(), peer_addr, key);
-        assert!(result.is_ok(), "apply_tcp_md5 failed: {:?}", result.err());
+        for socket in [TcpSocket::new_v4().unwrap(), TcpSocket::new_v6().unwrap()] {
+            let result = apply_tcp_md5(socket.as_raw_fd(), peer_addr, key);
+            assert!(result.is_ok(), "apply_tcp_md5 failed: {:?}", result.err());
+        }
     }
 
     #[test]
@@ -200,6 +206,10 @@ mod tests {
                 libc::IPV6_UNICAST_HOPS
             ),
             TTL_MAX,
+        );
+        assert_eq!(
+            getsockopt_int(socket.as_raw_fd(), libc::IPPROTO_IP, libc::IP_TTL),
+            TTL_MAX
         );
     }
 }

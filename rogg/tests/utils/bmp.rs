@@ -86,7 +86,7 @@ pub enum ExpectedBmpMessage {
 }
 
 /// Decode IP address from 16-byte BMP format (detects IPv4-mapped)
-pub fn decode_bmp_ip_address(bytes: &[u8; 16]) -> IpAddr {
+pub fn decode_bmp_ip_addr(bytes: &[u8; 16]) -> IpAddr {
     // Check if it's IPv4-mapped (first 12 bytes are 0)
     if bytes[..12] == [0; 12] {
         IpAddr::V4(Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]))
@@ -118,8 +118,8 @@ fn parse_peer_header(body: &[u8]) -> PeerHeader {
         2 => rogg::bgp::bmp::utils::PeerDistinguisher::Local(peer_distinguisher_val),
         _ => panic!("Invalid peer type: {}", peer_type),
     };
-    let peer_address_bytes: [u8; 16] = body[10..26].try_into().unwrap();
-    let peer_address = decode_bmp_ip_address(&peer_address_bytes);
+    let peer_addr_bytes: [u8; 16] = body[10..26].try_into().unwrap();
+    let peer_addr = decode_bmp_ip_addr(&peer_addr_bytes);
     let peer_as = u32::from_be_bytes(body[26..30].try_into().unwrap());
     let peer_bgp_id = u32::from_be_bytes(body[30..34].try_into().unwrap());
     let timestamp_seconds = u32::from_be_bytes(body[34..38].try_into().unwrap());
@@ -128,7 +128,7 @@ fn parse_peer_header(body: &[u8]) -> PeerHeader {
     PeerHeader {
         peer_distinguisher,
         peer_flags,
-        peer_address,
+        peer_addr,
         peer_as,
         peer_bgp_id,
         timestamp_seconds,
@@ -151,7 +151,7 @@ impl FakeBmpServer {
         }
     }
 
-    pub fn address(&self) -> String {
+    pub fn addr(&self) -> String {
         let addr = self.listener.local_addr().unwrap();
         format!("{}:{}", addr.ip(), addr.port())
     }
@@ -195,8 +195,8 @@ impl FakeBmpServer {
         let mut offset = PEER_HEADER_SIZE;
 
         // Local Address (16 bytes)
-        let local_address_bytes: [u8; 16] = body[offset..offset + 16].try_into().unwrap();
-        let local_address = decode_bmp_ip_address(&local_address_bytes);
+        let local_addr_bytes: [u8; 16] = body[offset..offset + 16].try_into().unwrap();
+        let local_addr = decode_bmp_ip_addr(&local_addr_bytes);
         offset += 16;
 
         // Local Port (2 bytes)
@@ -219,7 +219,7 @@ impl FakeBmpServer {
 
         PeerUpMessage {
             peer_header,
-            local_address,
+            local_addr,
             local_port,
             remote_port,
             sent_open_message: sent_open,
@@ -570,11 +570,11 @@ impl FakeBmpServer {
         loop {
             let have_peer_ups = expected_peers
                 .iter()
-                .all(|addr| peer_ups.iter().any(|p| p.peer_header.peer_address == *addr));
+                .all(|addr| peer_ups.iter().any(|p| p.peer_header.peer_addr == *addr));
             let have_routes = expected_peers.iter().all(|addr| {
                 expected_routes.iter().all(|route| {
                     route_monitorings.iter().any(|rm| {
-                        rm.peer_header().peer_address == *addr
+                        rm.peer_header().peer_addr == *addr
                             && rm.bgp_update().nlri_prefixes() == vec![*route]
                     })
                 })
@@ -586,21 +586,21 @@ impl FakeBmpServer {
             let (msg_type, body) = self.read_message().await;
             if msg_type == BmpMessageType::PeerUpNotification.as_u8() {
                 let peer_up = self.parse_peer_up_from_body(&body);
-                let addr = peer_up.peer_header.peer_address;
+                let addr = peer_up.peer_header.peer_addr;
                 if expected_peers.contains(&addr) {
-                    peer_ups.retain(|p| p.peer_header.peer_address != addr);
+                    peer_ups.retain(|p| p.peer_header.peer_addr != addr);
                     peer_ups.push(peer_up);
                 }
             } else if msg_type == BmpMessageType::RouteMonitoring.as_u8() {
                 let rm = self.parse_route_monitoring_from_body(&body);
-                let addr = rm.peer_header().peer_address;
+                let addr = rm.peer_header().peer_addr;
                 let nlri = rm.bgp_update().nlri_prefixes();
                 let is_expected = expected_peers.contains(&addr)
                     && nlri.len() == 1
                     && expected_routes.contains(&nlri[0]);
                 if is_expected {
                     route_monitorings.retain(|m| {
-                        !(m.peer_header().peer_address == addr
+                        !(m.peer_header().peer_addr == addr
                             && m.bgp_update().nlri_prefixes() == nlri)
                     });
                     route_monitorings.push(rm);
@@ -616,8 +616,8 @@ impl FakeBmpServer {
     fn parse_peer_up_from_body(&self, body: &[u8]) -> PeerUpMessage {
         let peer_header = parse_peer_header(body);
         let mut offset = PEER_HEADER_SIZE;
-        let local_address_bytes: [u8; 16] = body[offset..offset + 16].try_into().unwrap();
-        let local_address = decode_bmp_ip_address(&local_address_bytes);
+        let local_addr_bytes: [u8; 16] = body[offset..offset + 16].try_into().unwrap();
+        let local_addr = decode_bmp_ip_addr(&local_addr_bytes);
         offset += 16;
         let local_port = u16::from_be_bytes(body[offset..offset + 2].try_into().unwrap());
         offset += 2;
@@ -629,7 +629,7 @@ impl FakeBmpServer {
 
         PeerUpMessage {
             peer_header,
-            local_address,
+            local_addr,
             local_port,
             remote_port,
             sent_open_message: sent_open,
@@ -728,7 +728,7 @@ impl FakeBmpServer {
 pub async fn setup_bmp_monitoring(server: &mut TestServer, bmp_server: &mut FakeBmpServer) {
     server
         .client
-        .add_bmp_server(bmp_server.address(), None)
+        .add_bmp_server(bmp_server.addr(), None)
         .await
         .unwrap();
     bmp_server.accept().await;
@@ -766,7 +766,7 @@ pub fn assert_bmp_initiation_msg(
 }
 
 fn validate_bmp_peer_down_msg(actual: &PeerDownMessage, expected: &ExpectedPeerDown) -> bool {
-    if actual.peer_header.peer_address != expected.peer_addr
+    if actual.peer_header.peer_addr != expected.peer_addr
         || actual.peer_header.peer_as != expected.peer_as
         || actual.peer_header.peer_bgp_id != expected.peer_bgp_id
     {
@@ -799,8 +799,8 @@ fn assert_bmp_peer_down_msg(actual: &PeerDownMessage, expected: &ExpectedPeerDow
 }
 
 fn validate_bmp_peer_up_msg(actual: &PeerUpMessage, expected: &ExpectedPeerUp) -> bool {
-    actual.local_address == expected.local_addr
-        && actual.peer_header.peer_address == expected.peer_addr
+    actual.local_addr == expected.local_addr
+        && actual.peer_header.peer_addr == expected.peer_addr
         && actual.peer_header.peer_as == expected.peer_as
         && actual.peer_header.peer_bgp_id == expected.peer_bgp_id
         && expected
@@ -818,8 +818,8 @@ pub fn assert_bmp_peer_up_msg(actual: &PeerUpMessage, expected: &ExpectedPeerUp)
         "PeerUpMessage mismatch:\n\
         actual: local={} peer={} as={} bgp_id={} port={}\n\
         expected: local={} peer={} as={} bgp_id={} port={:?}",
-        actual.local_address,
-        actual.peer_header.peer_address,
+        actual.local_addr,
+        actual.peer_header.peer_addr,
         actual.peer_header.peer_as,
         actual.peer_header.peer_bgp_id,
         actual.remote_port,
@@ -835,7 +835,7 @@ fn validate_bmp_route_monitoring_msg(
     actual: &RouteMonitoringMessage,
     expected: &ExpectedRouteMonitoring,
 ) -> bool {
-    if actual.peer_header().peer_address != expected.peer_addr
+    if actual.peer_header().peer_addr != expected.peer_addr
         || actual.peer_header().peer_as != expected.peer_as
         || actual.peer_header().peer_bgp_id != expected.peer_bgp_id
         || actual.peer_header().peer_flags != expected.peer_flags
@@ -894,7 +894,7 @@ fn validate_bmp_statistics_msg(
     actual: &StatisticsReportMessage,
     expected: &ExpectedStatistics,
 ) -> bool {
-    if actual.peer_header.peer_address != expected.peer_addr
+    if actual.peer_header.peer_addr != expected.peer_addr
         || actual.peer_header.peer_as != expected.peer_as
         || actual.peer_header.peer_bgp_id != expected.peer_bgp_id
         || actual.statistics.len() != expected.stats.len()

@@ -26,6 +26,7 @@ use rogg::bgp::wire::msg_notification::{BgpError, OpenMessageError};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use rogg::net::IpNetwork;
+use std::fs;
 use std::net::Ipv4Addr;
 use tokio::io::AsyncWriteExt;
 
@@ -66,7 +67,7 @@ async fn test_peer_down() {
     config2.port = Some(server1.bgp_port as u32);
     server2
         .client
-        .add_peer(server1.address.to_string(), Some(config2))
+        .add_peer(server1.addr.to_string(), Some(config2))
         .await
         .unwrap();
 
@@ -75,7 +76,7 @@ async fn test_peer_down() {
     config1.port = Some(server2.bgp_port as u32);
     server1
         .client
-        .add_peer(server2.address.to_string(), Some(config1))
+        .add_peer(server2.addr.to_string(), Some(config1))
         .await
         .unwrap();
 
@@ -220,8 +221,8 @@ async fn test_peer_up() {
         min_keepalive_received: Some(2),
         ..Default::default()
     };
-    poll_peer_stats(&server1, &server2.address.to_string(), expected).await;
-    poll_peer_stats(&server2, &server1.address.to_string(), expected).await;
+    poll_peer_stats(&server1, &server2.addr.to_string(), expected).await;
+    poll_peer_stats(&server2, &server1.addr.to_string(), expected).await;
 
     // Verify both peers are still in Established state
     // Active-active peering: both sides call add_peer, so configured=true on both
@@ -243,18 +244,18 @@ async fn test_peer_up_four_node_mesh() {
         min_keepalive_received: Some(2),
         ..Default::default()
     };
-    poll_peer_stats(&server1, &server2.address.to_string(), expected).await;
-    poll_peer_stats(&server1, &server3.address.to_string(), expected).await;
-    poll_peer_stats(&server1, &server4.address.to_string(), expected).await;
-    poll_peer_stats(&server2, &server1.address.to_string(), expected).await;
-    poll_peer_stats(&server2, &server3.address.to_string(), expected).await;
-    poll_peer_stats(&server2, &server4.address.to_string(), expected).await;
-    poll_peer_stats(&server3, &server1.address.to_string(), expected).await;
-    poll_peer_stats(&server3, &server2.address.to_string(), expected).await;
-    poll_peer_stats(&server3, &server4.address.to_string(), expected).await;
-    poll_peer_stats(&server4, &server1.address.to_string(), expected).await;
-    poll_peer_stats(&server4, &server2.address.to_string(), expected).await;
-    poll_peer_stats(&server4, &server3.address.to_string(), expected).await;
+    poll_peer_stats(&server1, &server2.addr.to_string(), expected).await;
+    poll_peer_stats(&server1, &server3.addr.to_string(), expected).await;
+    poll_peer_stats(&server1, &server4.addr.to_string(), expected).await;
+    poll_peer_stats(&server2, &server1.addr.to_string(), expected).await;
+    poll_peer_stats(&server2, &server3.addr.to_string(), expected).await;
+    poll_peer_stats(&server2, &server4.addr.to_string(), expected).await;
+    poll_peer_stats(&server3, &server1.addr.to_string(), expected).await;
+    poll_peer_stats(&server3, &server2.addr.to_string(), expected).await;
+    poll_peer_stats(&server3, &server4.addr.to_string(), expected).await;
+    poll_peer_stats(&server4, &server1.addr.to_string(), expected).await;
+    poll_peer_stats(&server4, &server2.addr.to_string(), expected).await;
+    poll_peer_stats(&server4, &server3.addr.to_string(), expected).await;
 
     // Verify all peers are still in Established state
     // Active-active peering: all sides call add_peer, so configured=true for all
@@ -451,8 +452,8 @@ async fn test_auto_reconnect() {
     poll_peers(
         &server,
         vec![Peer {
-            name: peer.address.to_string(),
-            address: peer.address.to_string(),
+            name: peer.addr.to_string(),
+            addr: peer.addr.to_string(),
             asn: 0, // Cleared on disconnect, re-learned on next OPEN
             state: BgpState::OpenSent as i32,
             admin_state: AdminState::Up.into(),
@@ -840,7 +841,7 @@ async fn test_delay_open_negotiates_capabilities() {
             PathParams {
                 as_path: vec![as_sequence(vec![peer_asn])],
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: "127.0.0.2".to_string(),
+                peer_addr: "127.0.0.2".to_string(),
                 local_pref: Some(100),
                 ..Default::default()
             },
@@ -907,7 +908,7 @@ async fn test_mrai_rate_limiting() {
         // Verify all UPDATEs sent
         poll_peer_stats(
             &server1,
-            &server2.address.to_string(),
+            &server2.addr.to_string(),
             ExpectedStats {
                 update_sent: Some(num_routes),
                 ..Default::default()
@@ -926,7 +927,7 @@ async fn test_mrai_queue_cleared_on_session_reset() {
         ..Default::default()
     })
     .await;
-    let peer_addr = server2.address.to_string();
+    let peer_addr = server2.addr.to_string();
     let server2_routes = vec![expected_route(
         "10.1.0.0/24",
         PathParams::from_peer(&server1),
@@ -1044,6 +1045,123 @@ async fn test_ipv6_peering() {
     poll_peer_stats(&server2, "::1", expected).await;
 }
 
+// A dual-stack listener ([::]) matches IPv4-configured peers, including
+// their MD5 keys and GTSM. We dial peers of another family than listen-addr,
+// and local-addr, not listen-addr, sets the source IP.
+#[tokio::test]
+async fn test_peering_with_other_family_than_listen_addr() {
+    let key_path = write_key_file("dual-stack", b"dual-stack-secret");
+    let md5 = SessionConfig {
+        md5_key_file: Some(key_path.clone()),
+        ..Default::default()
+    };
+    let gtsm = SessionConfig {
+        ttl_min: Some(255),
+        ..Default::default()
+    };
+    let local_addr = SessionConfig {
+        local_addr: Some("127.0.0.2".to_string()),
+        ..Default::default()
+    };
+    // (name, passive listen-addr, dialer listen-addr, dialer address, passive
+    // address, session config)
+    let cases = [
+        (
+            "v4 peer, [::] listener",
+            "[::]:0",
+            "127.0.0.1:0",
+            "127.0.0.1",
+            "127.0.0.1",
+            SessionConfig::default(),
+        ),
+        (
+            "v4 peer, [::] listener, md5",
+            "[::]:0",
+            "127.0.0.1:0",
+            "127.0.0.1",
+            "127.0.0.1",
+            md5,
+        ),
+        (
+            "v4 peer, [::] listener, gtsm",
+            "[::]:0",
+            "127.0.0.1:0",
+            "127.0.0.1",
+            "127.0.0.1",
+            gtsm,
+        ),
+        (
+            "v6 peer, v4 listen-addr",
+            "[::1]:0",
+            "127.0.0.1:0",
+            "::1",
+            "::1",
+            SessionConfig::default(),
+        ),
+        (
+            "local-addr, not listen-addr, is the source",
+            "127.0.0.1:0",
+            "127.0.0.3:0",
+            "127.0.0.2",
+            "127.0.0.1",
+            local_addr,
+        ),
+    ];
+    for (name, passive_listen, dialer_listen, dialer_addr, passive_addr, session) in cases {
+        let passive = start_test_server(bgp_config(
+            65001,
+            passive_listen,
+            Ipv4Addr::new(1, 1, 1, 1),
+            3,
+        ))
+        .await;
+        let dialer = start_test_server(bgp_config(
+            65001,
+            dialer_listen,
+            Ipv4Addr::new(2, 2, 2, 2),
+            3,
+        ))
+        .await;
+
+        passive
+            .client
+            .add_peer(
+                dialer_addr.to_string(),
+                Some(SessionConfig {
+                    passive_mode: Some(true),
+                    local_addr: None,
+                    ..session.clone()
+                }),
+            )
+            .await
+            .unwrap();
+        dialer
+            .client
+            .add_peer(
+                passive_addr.to_string(),
+                Some(SessionConfig {
+                    port: Some(passive.bgp_port as u32),
+                    ..session
+                }),
+            )
+            .await
+            .unwrap();
+
+        poll_until(
+            || async {
+                let peers = dialer.client.get_peers().await.unwrap_or_default();
+                peers
+                    .iter()
+                    .any(|peer| peer.state == BgpState::Established as i32)
+            },
+            &format!("Timeout waiting for peering: {name}"),
+        )
+        .await;
+    }
+
+    fs::remove_file(&key_path).ok();
+}
+
 // Table-driven test for soft reset combinations
 #[tokio::test]
 async fn test_reset_peer_soft() {
@@ -1130,14 +1248,14 @@ async fn test_reset_peer_soft() {
         // Get initial stats
         let (_, s1_initial_stats) = server1
             .client
-            .get_peer(server2.address.to_string())
+            .get_peer(server2.addr.to_string())
             .await
             .unwrap();
         let s1_initial_update_sent = s1_initial_stats.unwrap().update_sent;
 
         let (_, s2_initial_stats) = server2
             .client
-            .get_peer(server1.address.to_string())
+            .get_peer(server1.addr.to_string())
             .await
             .unwrap();
         let s2_initial_update_received = s2_initial_stats.unwrap().update_received;
@@ -1147,14 +1265,14 @@ async fn test_reset_peer_soft() {
             // SoftIn: Server2 requests routes from server1
             server2
                 .client
-                .reset_peer(server1.address.to_string(), tc.reset_type, tc.afi, tc.safi)
+                .reset_peer(server1.addr.to_string(), tc.reset_type, tc.afi, tc.safi)
                 .await
                 .unwrap();
         } else {
             // SoftOut or Soft: Server1 resends routes to server2
             server1
                 .client
-                .reset_peer(server2.address.to_string(), tc.reset_type, tc.afi, tc.safi)
+                .reset_peer(server2.addr.to_string(), tc.reset_type, tc.afi, tc.safi)
                 .await
                 .unwrap();
         }
@@ -1162,7 +1280,7 @@ async fn test_reset_peer_soft() {
         // Verify server1 re-sent the route to server2
         poll_peer_stats(
             &server1,
-            &server2.address.to_string(),
+            &server2.addr.to_string(),
             ExpectedStats {
                 min_update_sent: Some(s1_initial_update_sent + 1),
                 ..Default::default()
@@ -1173,7 +1291,7 @@ async fn test_reset_peer_soft() {
         // Verify server2 received the re-sent/re-advertised route from server1
         poll_peer_stats(
             &server2,
-            &server1.address.to_string(),
+            &server1.addr.to_string(),
             ExpectedStats {
                 min_update_received: Some(s2_initial_update_received + 1),
                 ..Default::default()
@@ -1221,7 +1339,7 @@ async fn test_hard_reset_established() {
     // Execute hard reset on server1's peer (server2)
     server1
         .client
-        .reset_peer(server2.address.to_string(), ResetType::Hard, None, None)
+        .reset_peer(server2.addr.to_string(), ResetType::Hard, None, None)
         .await
         .unwrap();
 
@@ -1381,7 +1499,7 @@ async fn test_graceful_restart() {
         s2_cfg.port = Some(server1.bgp_port as u32);
         server2
             .client
-            .add_peer(server1.address.to_string(), Some(s2_cfg))
+            .add_peer(server1.addr.to_string(), Some(s2_cfg))
             .await
             .unwrap();
 
@@ -1402,20 +1520,20 @@ async fn test_graceful_restart() {
         s1_cfg.port = Some(server2.bgp_port as u32);
         server1
             .client
-            .add_peer(server2.address.to_string(), Some(s1_cfg))
+            .add_peer(server2.addr.to_string(), Some(s1_cfg))
             .await
             .unwrap();
 
         poll_peers(&server1, vec![server2.to_peer(BgpState::Established)]).await;
 
         // RFC 8212: eBGP peers need explicit accept-all policies
-        apply_import_accept_all(&server1, &server2.address.to_string()).await;
-        apply_export_accept_all(&server1, &server2.address.to_string()).await;
-        apply_import_accept_all(&server2, &server1.address.to_string()).await;
-        apply_export_accept_all(&server2, &server1.address.to_string()).await;
+        apply_import_accept_all(&server1, &server2.addr.to_string()).await;
+        apply_export_accept_all(&server1, &server2.addr.to_string()).await;
+        apply_import_accept_all(&server2, &server1.addr.to_string()).await;
+        apply_export_accept_all(&server2, &server1.addr.to_string()).await;
 
         // Announce route from server1 and verify it propagates to server2
-        let s1_addr = server1.address.to_string();
+        let s1_addr = server1.addr.to_string();
         announce_and_verify_route(
             &server1,
             &[&server2],
@@ -1427,7 +1545,7 @@ async fn test_graceful_restart() {
             PathParams {
                 as_path: vec![as_sequence(vec![65001])],
                 next_hop: s1_addr.clone(),
-                peer_address: s1_addr,
+                peer_addr: s1_addr,
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 ..Default::default()
@@ -1711,7 +1829,7 @@ async fn test_graceful_restart_sweeps_stale() {
         let IpNetwork::V4(net) = prefix.parse().unwrap() else {
             panic!("expected IPv4 prefix: {prefix}");
         };
-        let octets = net.address.octets();
+        let octets = net.addr.octets();
         build_raw_update(
             &[],
             &[
@@ -1756,7 +1874,7 @@ async fn test_graceful_restart_sweeps_stale() {
                 let mut prefixes: Vec<String> = client
                     .list_routes(ListRoutesRequest {
                         rib_type: Some(rib_type as i32),
-                        peer_address: Some("127.0.0.1".to_string()),
+                        peer_addr: Some("127.0.0.1".to_string()),
                         ..Default::default()
                     })
                     .await
@@ -1903,7 +2021,7 @@ async fn test_gr_reconnection_accepts_new_connection() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config
         .insert_peer(rogg::conf::bgp::PeerConfig {
-            address: "127.0.0.2".to_string(),
+            addr: "127.0.0.2".to_string(),
             port: peer_port,
             graceful_restart: rogg::conf::bgp::GracefulRestartConfig {
                 enabled: true,
@@ -1999,7 +2117,7 @@ async fn test_reject_incoming_when_established_no_gr() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config
         .insert_peer(rogg::conf::bgp::PeerConfig {
-            address: "127.0.0.2".to_string(),
+            addr: "127.0.0.2".to_string(),
             port: peer_port,
             graceful_restart: rogg::conf::bgp::GracefulRestartConfig {
                 enabled: false,
@@ -2238,7 +2356,7 @@ async fn test_peer_without_capabilities() {
 #[tokio::test]
 async fn test_graceful_session_shutdown_receiver() {
     let (server, mut peer) = setup_server_and_fake_peer().await;
-    apply_import_accept_all(&server, &peer.address).await;
+    apply_import_accept_all(&server, &peer.addr).await;
 
     let next_hop = Ipv4Addr::new(127, 0, 0, 2);
 
@@ -2266,7 +2384,7 @@ async fn test_graceful_session_shutdown_receiver() {
                 PathParams {
                     as_path: vec![as_sequence(vec![65002])],
                     next_hop: next_hop_str.clone(),
-                    peer_address: peer.address.clone(),
+                    peer_addr: peer.addr.clone(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(0),
                     communities: vec![community::GRACEFUL_SHUTDOWN],
@@ -2278,7 +2396,7 @@ async fn test_graceful_session_shutdown_receiver() {
                 PathParams {
                     as_path: vec![as_sequence(vec![65002])],
                     next_hop: next_hop_str,
-                    peer_address: peer.address.clone(),
+                    peer_addr: peer.addr.clone(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -2307,7 +2425,7 @@ async fn test_graceful_session_shutdown_initiator() {
 
     server1
         .client
-        .set_peer_graceful_shutdown(server2.address.to_string(), true)
+        .set_peer_graceful_shutdown(server2.addr.to_string(), true)
         .await
         .unwrap();
 
@@ -2346,7 +2464,7 @@ async fn test_graceful_session_shutdown_initiator() {
                 "10.0.0.0/24",
                 PathParams {
                     next_hop: "192.168.1.1".to_string(),
-                    peer_address: server1.address.to_string(),
+                    peer_addr: server1.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     ..Default::default()
@@ -2388,7 +2506,7 @@ async fn test_dynamic_graceful_shutdown_toggle() {
 
     server1
         .client
-        .set_peer_graceful_shutdown(server2.address.to_string(), true)
+        .set_peer_graceful_shutdown(server2.addr.to_string(), true)
         .await
         .unwrap();
     poll_rib(&[(
@@ -2399,7 +2517,7 @@ async fn test_dynamic_graceful_shutdown_toggle() {
 
     server1
         .client
-        .set_peer_graceful_shutdown(server2.address.to_string(), false)
+        .set_peer_graceful_shutdown(server2.addr.to_string(), false)
         .await
         .unwrap();
     poll_rib(&[(&server2, vec![route_at(vec![], 100)])]).await;

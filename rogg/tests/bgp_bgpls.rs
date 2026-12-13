@@ -191,7 +191,7 @@ async fn test_ls_capability_negotiation_and_filtering() {
         RouteParams::Ls(Box::new(LsRouteParams {
             nlri: Some(nlri.clone()),
             attribute: Some(make_ls_node_attr("hub-router")),
-            next_hop: Some(hub.address.to_string()),
+            next_hop: Some(hub.addr.to_string()),
         })),
     )
     .await;
@@ -241,7 +241,7 @@ async fn test_ls_route_withdrawal() {
             RouteParams::Ls(Box::new(LsRouteParams {
                 nlri: Some(nlri.clone()),
                 attribute: Some(make_ls_node_attr("router2")),
-                next_hop: Some(server2.address.to_string()),
+                next_hop: Some(server2.addr.to_string()),
             })),
         )
         .await;
@@ -275,7 +275,7 @@ async fn test_ls_route_withdrawal() {
 #[tokio::test]
 async fn test_ls_multiple_nlri_types() {
     let (server1, server2) = setup_two_peered_servers(ls_peer_config()).await;
-    let next_hop = Some(server2.address.to_string());
+    let next_hop = Some(server2.addr.to_string());
 
     let node_nlri = make_ls_node_nlri(65002, &[10, 0, 0, 2]);
     let link_nlri = make_ls_link_nlri(
@@ -357,7 +357,7 @@ async fn test_ls_route_replace() {
     let (server1, server2) = setup_two_peered_servers(ls_peer_config()).await;
 
     let nlri = make_ls_node_nlri(65002, &[10, 0, 0, 2]);
-    let next_hop = Some(server2.address.to_string());
+    let next_hop = Some(server2.addr.to_string());
 
     announce_route(
         &server2,
@@ -419,7 +419,7 @@ async fn test_ls_session_down_cleanup() {
         RouteParams::Ls(Box::new(LsRouteParams {
             nlri: Some(nlri.clone()),
             attribute: Some(make_ls_node_attr("router2")),
-            next_hop: Some(server2.address.to_string()),
+            next_hop: Some(server2.addr.to_string()),
         })),
     )
     .await;
@@ -455,7 +455,7 @@ async fn test_ls_nlri_without_attribute_propagates() {
         RouteParams::Ls(Box::new(LsRouteParams {
             nlri: Some(nlri.clone()),
             attribute: None,
-            next_hop: Some(server2.address.to_string()),
+            next_hop: Some(server2.addr.to_string()),
         })),
     )
     .await;

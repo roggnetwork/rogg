@@ -195,11 +195,12 @@ message SessionConfig {
     repeated AfiSafiConfig afi_safis = 23;  // AFI/SAFIs to enable for this peer; if empty, IPv4 Unicast is the implicit default
     optional string interface = 24;  // Network interface for link-local IPv6 peers (e.g., "eth0")
     optional bool extended_next_hop = 25;  // RFC 8950: IPv4 Unicast routes with IPv6 next hops
+    optional string local_addr = 26;  // Source IP of connections to the peer. Unset lets the OS pick it
 }
 
 // Add peer request/response
 message AddPeerRequest {
-    string address = 1;              // Peer IP address (e.g., "192.168.1.1")
+    string addr = 1;              // Peer IP address (e.g., "192.168.1.1")
     optional SessionConfig config = 2;  // Omit for all defaults
     string name = 3;                 // Peer name. Empty uses the address.
 }
@@ -211,7 +212,7 @@ message AddPeerResponse {
 
 // Remove peer request/response
 message RemovePeerRequest {
-    string address = 1;
+    string addr = 1;
 }
 
 message RemovePeerResponse {
@@ -221,14 +222,14 @@ message RemovePeerResponse {
 
 // Disable peer request/response (RFC 4486 Administrative Shutdown)
 message DisablePeerRequest {
-    string address = 1;
+    string addr = 1;
 }
 
 message DisablePeerResponse {}
 
 // Enable peer request/response (RFC 4486 undo Administrative Shutdown)
 message EnablePeerRequest {
-    string address = 1;
+    string addr = 1;
 }
 
 message EnablePeerResponse {}
@@ -254,7 +255,7 @@ enum Safi {
 
 // Reset peer request/response (flexible reset supporting multiple types and AFI/SAFI)
 message ResetPeerRequest {
-    string address = 1;
+    string addr = 1;
     ResetType reset_type = 2;
     optional Afi afi = 3;      // If unset, applies to all negotiated AFIs
     optional Safi safi = 4;    // If unset, applies to all negotiated SAFIs for the AFI(s)
@@ -271,7 +272,7 @@ message ListPeersResponse {
 
 // Get peer request/response
 message GetPeerRequest {
-    string address = 1;  // Peer IP address
+    string addr = 1;  // Peer IP address
 }
 
 message GetPeerResponse {
@@ -310,7 +311,7 @@ enum AdminState {
 
 // Peer information
 message Peer {
-    string address = 1;
+    string addr = 1;
     uint32 asn = 2;
     BgpState state = 3;
     AdminState admin_state = 4;
@@ -410,7 +411,7 @@ enum RibType {
 // List routes request/response
 message ListRoutesRequest {
     optional RibType rib_type = 1;  // Defaults to GLOBAL
-    optional string peer_address = 2;    // Required for ADJ_IN and ADJ_OUT
+    optional string peer_addr = 2;    // Required for ADJ_IN and ADJ_OUT
     optional uint32 afi = 3;             // Filter by AFI (e.g., 16388 for BGP-LS)
     optional uint32 safi = 4;            // Filter by SAFI (e.g., 71 for BGP-LS)
 }
@@ -433,7 +434,7 @@ message Path {
     Origin origin = 1;
     repeated AsPathSegment as_path = 2;
     string next_hop = 3;
-    string peer_address = 4;
+    string peer_addr = 4;
     optional uint32 local_pref = 5;
     optional uint32 med = 6;
     bool atomic_aggregate = 7;
@@ -458,7 +459,7 @@ message Path {
 
 message Aggregator {
     uint32 asn = 1;
-    string ip_address = 2;
+    string ip_addr = 2;
 }
 
 // Unknown attribute
@@ -479,7 +480,7 @@ message LargeCommunity {
 message ExtendedCommunity {
   oneof community {
     TwoOctetAsSpecific two_octet_as = 1;
-    IPv4AddressSpecific ipv4_address = 2;
+    IPv4AddressSpecific ipv4_addr = 2;
     FourOctetAsSpecific four_octet_as = 3;
     LinkBandwidth link_bandwidth = 4;
     Color color = 5;
@@ -499,7 +500,7 @@ message ExtendedCommunity {
   message IPv4AddressSpecific {
     bool is_transitive = 1;
     uint32 sub_type = 2;
-    string address = 3;         // IPv4 dotted notation (e.g., "192.168.1.1")
+    string addr = 3;         // IPv4 dotted notation (e.g., "192.168.1.1")
     uint32 local_admin = 4;     // 16-bit local administrator (validate <= 65535)
   }
 
@@ -528,7 +529,7 @@ message ExtendedCommunity {
 
   message RouterMac {
     bool is_transitive = 1;     // Type 0x06 is always transitive for EVPN
-    bytes mac_address = 2;      // 6-byte MAC address (RFC 9012)
+    bytes mac_addr = 2;      // 6-byte MAC address (RFC 9012)
   }
 
   message Opaque {
@@ -544,7 +545,7 @@ message ExtendedCommunity {
 
 // BMP server management
 message AddBmpServerRequest {
-    string address = 1;  // IP:PORT format (e.g., "127.0.0.1:11019")
+    string addr = 1;  // IP:PORT format (e.g., "127.0.0.1:11019")
     optional uint64 statistics_timeout = 2;  // Statistics interval in seconds (0 or unset = disabled)
 }
 
@@ -554,7 +555,7 @@ message AddBmpServerResponse {
 }
 
 message RemoveBmpServerRequest {
-    string address = 1;
+    string addr = 1;
 }
 
 message RemoveBmpServerResponse {
@@ -565,7 +566,7 @@ message RemoveBmpServerResponse {
 message ListBmpServersRequest {}
 
 message ListBmpServersResponse {
-    repeated string addresses = 1;
+    repeated string addrs = 1;
 }
 
 // ============================================================================
@@ -573,7 +574,7 @@ message ListBmpServersResponse {
 // ============================================================================
 
 message AddRpkiCacheRequest {
-    string address = 1;                       // "host:port"
+    string addr = 1;                       // "host:port"
     optional uint32 preference = 2;           // default 0
     optional string transport = 3;            // "tcp" (default) or "ssh"
     optional string ssh_username = 4;         // required when transport="ssh"
@@ -590,7 +591,7 @@ message AddRpkiCacheResponse {
 }
 
 message RemoveRpkiCacheRequest {
-    string address = 1;
+    string addr = 1;
 }
 
 message RemoveRpkiCacheResponse {
@@ -606,7 +607,7 @@ message ListRpkiCachesResponse {
 }
 
 message RpkiCacheInfo {
-    string address = 1;
+    string addr = 1;
     uint32 preference = 2;
     string transport = 3;
     bool session_active = 4;
@@ -703,7 +704,7 @@ message LargeCommunitySetData {
 }
 
 message NeighborSetData {
-    repeated string addresses = 1;
+    repeated string addrs = 1;
 }
 
 // For AddDefinedSetRequest
@@ -801,7 +802,7 @@ message StatementInfo {
 // peer's (afi, safi) in the given direction with `policy_names` (the
 // list is the authoritative new value, not append).
 message SetPolicyAssignmentRequest {
-    string peer_address = 1;
+    string peer_addr = 1;
     uint32 afi = 5;
     uint32 safi = 6;
     string direction = 2;  // "import" or "export"
@@ -816,7 +817,7 @@ message SetPolicyAssignmentResponse {
 
 // RFC 8326: Graceful BGP Session Shutdown
 message SetPeerGracefulShutdownRequest {
-    string address = 1;
+    string addr = 1;
     bool enabled = 2;
 }
 

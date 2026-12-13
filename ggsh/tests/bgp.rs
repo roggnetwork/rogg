@@ -33,7 +33,7 @@ const SEED_WITH_PEER: &str = "service bgp {
   grpc-listen-addr 127.0.0.1:0
 
   peer edge1 {
-    address 192.0.2.1
+    addr 192.0.2.1
     remote-as 65043
   }
 }
@@ -213,7 +213,7 @@ async fn configure_peer_lifecycle() {
     rogg.ggsh(
         "configure
 service bgp
-peer edge10 address 192.0.2.10
+peer edge10 addr 192.0.2.10
 peer edge10 remote-as 65099
 commit
 ",
@@ -223,13 +223,13 @@ commit
     assert!(
         cfg.peers
             .iter()
-            .any(|p| p.name == "edge10" && p.address == "192.0.2.10"),
+            .any(|p| p.name == "edge10" && p.addr == "192.0.2.10"),
         "peer not in rogg.conf: {:?}",
         cfg.peers
     );
     let peers = rogg.client.get_peers().await.unwrap();
     assert!(
-        peers.iter().any(|p| p.address == "192.0.2.10"),
+        peers.iter().any(|p| p.addr == "192.0.2.10"),
         "peer not in running: {:?}",
         peers
     );
@@ -245,7 +245,7 @@ commit
     let peer = cfg
         .peers
         .iter()
-        .find(|p| p.address == "192.0.2.10")
+        .find(|p| p.addr == "192.0.2.10")
         .expect("peer present");
     assert_eq!(peer.asn, Some(65100));
 
@@ -260,7 +260,7 @@ commit
     assert!(cfg.peers.is_empty(), "peer still present: {:?}", cfg.peers);
     let peers = rogg.client.get_peers().await.unwrap();
     assert!(
-        !peers.iter().any(|p| p.address == "192.0.2.10"),
+        !peers.iter().any(|p| p.addr == "192.0.2.10"),
         "peer still running: {:?}",
         peers
     );
@@ -340,7 +340,7 @@ async fn imperative_save() {
 
     let cfg = rogg.read_rogg_conf();
     assert!(
-        cfg.peers.iter().any(|p| p.address == "192.0.2.40"),
+        cfg.peers.iter().any(|p| p.addr == "192.0.2.40"),
         "peer not persisted: {:?}",
         cfg.peers
     );
@@ -352,11 +352,11 @@ async fn commit_rollback_lifecycle() {
 
     let trunk = SEED_EMPTY.trim_end_matches("}\n");
     let text_a = format!(
-        "{}  peer a {{ address 192.0.2.50\n remote-as 65060 }}\n}}\n",
+        "{}  peer a {{ addr 192.0.2.50\n remote-as 65060 }}\n}}\n",
         trunk
     );
     let text_b = format!(
-        "{}  peer b {{ address 192.0.2.51\n remote-as 65061 }}\n}}\n",
+        "{}  peer b {{ addr 192.0.2.51\n remote-as 65061 }}\n}}\n",
         trunk
     );
 
@@ -384,7 +384,7 @@ async fn commit_rollback_lifecycle() {
     }
     let cfg = rogg.running_config().await;
     assert!(
-        cfg.peers.iter().any(|p| p.address == "192.0.2.50"),
+        cfg.peers.iter().any(|p| p.addr == "192.0.2.50"),
         "rollback A failed: {:?}",
         cfg.peers
     );
@@ -395,7 +395,7 @@ async fn commit_rollback_lifecycle() {
     }
     let cfg = rogg.running_config().await;
     assert!(
-        cfg.peers.iter().any(|p| p.address == "192.0.2.51"),
+        cfg.peers.iter().any(|p| p.addr == "192.0.2.51"),
         "rollback B failed: {:?}",
         cfg.peers
     );
@@ -509,14 +509,14 @@ async fn configure_recovers_after_holder_sigkilled() {
     rogg.ggsh(
         "configure
 service bgp
-peer edge61 address 192.0.2.61
+peer edge61 addr 192.0.2.61
 peer edge61 remote-as 65043
 commit
 ",
     );
     let cfg = rogg.read_rogg_conf();
     assert!(
-        cfg.peers.iter().any(|p| p.address == "192.0.2.61"),
+        cfg.peers.iter().any(|p| p.addr == "192.0.2.61"),
         "recovery peer absent: {:?}",
         cfg.peers
     );

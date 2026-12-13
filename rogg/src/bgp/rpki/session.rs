@@ -107,7 +107,7 @@ impl CacheSession {
 
     /// Outer reconnect loop. Connects, runs protocol, reconnects on failure.
     pub async fn run(mut self) {
-        let addr = self.config.address;
+        let addr = self.config.addr;
         info!(%addr, "cache session starting");
 
         loop {
@@ -133,7 +133,7 @@ impl CacheSession {
 
     /// Log disconnect reason, notify manager, backoff. Returns true if shutdown.
     async fn handle_disconnect(&mut self, result: SessionResult) -> bool {
-        let addr = self.config.address;
+        let addr = self.config.addr;
         match result {
             SessionResult::Shutdown => {
                 info!(%addr, "cache session shutdown requested");
@@ -163,7 +163,7 @@ impl CacheSession {
 
     /// Establish a TCP connection to the cache server.
     async fn connect_tcp(&mut self) -> Result<(OwnedReadHalf, OwnedWriteHalf), SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
 
         let stream = tokio::select! {
             result = TcpStream::connect(addr) => {
@@ -206,7 +206,7 @@ impl CacheSession {
         ),
         SessionResult,
     > {
-        let addr = self.config.address;
+        let addr = self.config.addr;
 
         // Load private key from file.
         let key = match load_secret_key(&ssh.private_key_file, None) {
@@ -301,7 +301,7 @@ impl CacheSession {
         R: tokio::io::AsyncRead + Unpin,
         W: AsyncWriteExt + Unpin,
     {
-        let addr = self.config.address;
+        let addr = self.config.addr;
 
         // Send initial query
         let query = self.build_query();
@@ -362,7 +362,7 @@ impl CacheSession {
                 _ = time::sleep_until(self.expire_deadline) => {
                     warn!(%addr, "expire timer fired");
                     self.local_vrps.clear();
-                    let _ = self.manager_tx.send(CacheEvent::Expired(self.config.address));
+                    let _ = self.manager_tx.send(CacheEvent::Expired(self.config.addr));
                     self.expire_deadline = Instant::now() + Duration::from_secs(self.expire_interval);
                 }
 
@@ -377,11 +377,11 @@ impl CacheSession {
     fn build_query(&self) -> Message {
         match (self.session_id, self.serial_number) {
             (Some(session_id), Some(serial)) => {
-                info!(addr = %self.config.address, session_id, ?serial, "sending serial query");
+                info!(addr = %self.config.addr, session_id, ?serial, "sending serial query");
                 Message::SerialQuery(SerialQuery { session_id, serial })
             }
             _ => {
-                info!(addr = %self.config.address, "sending reset query");
+                info!(addr = %self.config.addr, "sending reset query");
                 Message::ResetQuery(ResetQuery)
             }
         }
@@ -420,11 +420,11 @@ impl CacheSession {
             Message::CacheReset(_) => self.handle_msg_cache_reset(writer).await,
             Message::ErrorReport(report) => self.handle_msg_error_report(report),
             Message::RouterKey(_) => {
-                debug!(addr = %self.config.address, "router key received (ignored, no BGPsec)");
+                debug!(addr = %self.config.addr, "router key received (ignored, no BGPsec)");
                 None
             }
             Message::ResetQuery(_) | Message::SerialQuery(_) => {
-                warn!(addr = %self.config.address, "received unexpected router-to-cache message");
+                warn!(addr = %self.config.addr, "received unexpected router-to-cache message");
                 None
             }
         }
@@ -435,7 +435,7 @@ impl CacheSession {
         notify: SerialNotify,
         writer: &mut W,
     ) -> Option<SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
         debug!(%addr, serial = ?notify.serial, "serial notify received");
 
         if let Some(our_serial) = self.serial_number {
@@ -460,7 +460,7 @@ impl CacheSession {
         resp: CacheResponse,
         writer: &mut W,
     ) -> Option<SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
 
         if let Some(expected) = self.session_id {
             if resp.session_id != expected {
@@ -497,7 +497,7 @@ impl CacheSession {
         is_announcement: bool,
         vrp: Option<Vrp>,
     ) -> Option<SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
         if !self.syncing {
             error!(%addr, "prefix PDU outside of sync cycle");
             return self
@@ -574,7 +574,7 @@ impl CacheSession {
         eod: EndOfData,
         writer: &mut W,
     ) -> Option<SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
 
         if !self.syncing {
             error!(%addr, "EndOfData outside of sync cycle");
@@ -614,7 +614,7 @@ impl CacheSession {
               total_vrps = self.local_vrps.len(), "sync cycle complete");
 
         let _ = self.manager_tx.send(CacheEvent::Batch(VrpBatch {
-            cache_addr: self.config.address,
+            cache_addr: self.config.addr,
             session_id: eod.session_id,
             serial: eod.serial,
             vrps: self.local_vrps.clone(),
@@ -628,7 +628,7 @@ impl CacheSession {
     }
 
     fn handle_msg_error_report(&self, report: ErrorReport) -> Option<SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
         // Never send Error Report in response to Error Report (RFC 8210)
         match report.error_code {
             ErrorCode::NoDataAvailable => {
@@ -652,7 +652,7 @@ impl CacheSession {
         &mut self,
         writer: &mut W,
     ) -> Option<SessionResult> {
-        let addr = self.config.address;
+        let addr = self.config.addr;
         info!(%addr, "cache reset received, sending reset query on same connection");
 
         self.local_vrps.clear();
@@ -681,7 +681,7 @@ impl CacheSession {
             error_text: text.to_string(),
         });
         if let Err(err) = writer.write_all(&msg.serialize()).await {
-            warn!(addr = %self.config.address, %err, "failed to send error report");
+            warn!(addr = %self.config.addr, %err, "failed to send error report");
         }
     }
 

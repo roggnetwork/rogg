@@ -16,7 +16,7 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::ptr;
-use tokio::net::{TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use std::os::unix::io::AsRawFd;
 
@@ -46,6 +46,7 @@ pub use bsd::set_ttl_max;
 pub use linux::set_ttl_max;
 
 pub use utils::set_tcp_keepalive;
+use utils::setsockopt;
 
 /// BGP protocol port number
 pub const BGP_PORT: u16 = 179;
@@ -70,14 +71,14 @@ impl IpNetwork {
     pub fn contains(&self, other: &IpNetwork) -> bool {
         match (self, other) {
             (IpNetwork::V4(net), IpNetwork::V4(p)) => {
-                let net_addr = u32::from_be_bytes(net.address.octets());
-                let p_addr = u32::from_be_bytes(p.address.octets());
+                let net_addr = u32::from_be_bytes(net.addr.octets());
+                let p_addr = u32::from_be_bytes(p.addr.octets());
                 let mask = !0u32 << (32 - net.prefix_length);
                 (net_addr & mask) == (p_addr & mask)
             }
             (IpNetwork::V6(net), IpNetwork::V6(p)) => {
-                let net_addr = u128::from_be_bytes(net.address.octets());
-                let p_addr = u128::from_be_bytes(p.address.octets());
+                let net_addr = u128::from_be_bytes(net.addr.octets());
+                let p_addr = u128::from_be_bytes(p.addr.octets());
                 let mask = !0u128 << (128 - net.prefix_length);
                 (net_addr & mask) == (p_addr & mask)
             }
@@ -98,8 +99,8 @@ impl IpNetwork {
 impl std::fmt::Display for IpNetwork {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IpNetwork::V4(net) => write!(f, "{}/{}", net.address, net.prefix_length),
-            IpNetwork::V6(net) => write!(f, "{}/{}", net.address, net.prefix_length),
+            IpNetwork::V4(net) => write!(f, "{}/{}", net.addr, net.prefix_length),
+            IpNetwork::V6(net) => write!(f, "{}/{}", net.addr, net.prefix_length),
         }
     }
 }
@@ -107,21 +108,21 @@ impl std::fmt::Display for IpNetwork {
 /// IPv4 network prefix
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct Ipv4Net {
-    pub address: Ipv4Addr,
+    pub addr: Ipv4Addr,
     pub prefix_length: u8,
 }
 
 impl Ipv4Net {
     /// Returns true if this is a multicast prefix (224.0.0.0/4).
     pub fn is_multicast(&self) -> bool {
-        self.address.octets()[0] >= 224 && self.address.octets()[0] <= 239
+        self.addr.octets()[0] >= 224 && self.addr.octets()[0] <= 239
     }
 }
 
 /// IPv6 network prefix
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct Ipv6Net {
-    pub address: Ipv6Addr,
+    pub addr: Ipv6Addr,
     pub prefix_length: u8,
 }
 
@@ -149,7 +150,7 @@ impl std::str::FromStr for IpNetwork {
                 return Err(format!("IPv4 prefix length {} exceeds 32", prefix_len));
             }
             return Ok(IpNetwork::V4(Ipv4Net {
-                address: ipv4_addr,
+                addr: ipv4_addr,
                 prefix_length: prefix_len,
             }));
         }
@@ -160,7 +161,7 @@ impl std::str::FromStr for IpNetwork {
                 return Err(format!("IPv6 prefix length {} exceeds 128", prefix_len));
             }
             return Ok(IpNetwork::V6(Ipv6Net {
-                address: ipv6_addr,
+                addr: ipv6_addr,
                 prefix_length: prefix_len,
             }));
         }
@@ -310,10 +311,10 @@ pub fn resolve_interface_index(interface: &str) -> io::Result<u32> {
 /// Create and bind a TCP socket for outgoing BGP connections
 ///
 /// This helper creates an appropriate socket (IPv4 or IPv6) based on the remote address,
-/// binds it to the specified local address, and connects to the remote address.
+/// binds it to `local_ip` if given, and connects to the remote address.
 ///
 /// # Arguments
-/// * `local_addr` - Local address to bind to (typically IP:0 for automatic port selection)
+/// * `local_ip` - Source IP. None lets the OS pick it.
 /// * `remote_addr` - Remote address to connect to (IP:179 for BGP)
 /// * `md5_key` - Optional TCP MD5 key bytes (RFC 2385, Linux and FreeBSD)
 /// * `ttl_min` - Optional GTSM minimum inbound TTL (RFC 5082, Linux and FreeBSD)
@@ -322,7 +323,7 @@ pub fn resolve_interface_index(interface: &str) -> io::Result<u32> {
 /// # Returns
 /// `TcpStream` on success, or an `io::Error` on failure
 pub async fn create_and_bind_tcp_socket(
-    local_addr: SocketAddr,
+    local_ip: Option<IpAddr>,
     remote_addr: SocketAddr,
     md5_key: Option<&[u8]>,
     ttl_min: Option<u8>,
@@ -343,8 +344,9 @@ pub async fn create_and_bind_tcp_socket(
         TcpSocket::new_v6()?
     };
 
-    // Bind to local address
-    socket.bind(local_addr)?;
+    if let Some(ip) = local_ip {
+        socket.bind(SocketAddr::new(ip, 0))?;
+    }
 
     // Apply TCP MD5 key before connect
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -367,15 +369,29 @@ pub async fn create_and_bind_tcp_socket(
     Ok(stream)
 }
 
+/// TCP listener on `addr`. An IPv6 listener also accepts IPv4 connections.
+pub fn create_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        let socket = TcpSocket::new_v6()?;
+        setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            0 as libc::c_int,
+        )?;
+        socket
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(1024)
+}
+
 /// Extract the local IP address from a TcpStream.
 /// Returns None if local_addr() fails.
 pub fn local_ip(stream: &TcpStream) -> Option<IpAddr> {
     stream.local_addr().ok().map(|addr| addr.ip())
-}
-
-/// Create SocketAddr for binding with port 0 for automatic port selection.
-pub fn bind_addr_from_ip(ip: impl Into<IpAddr>) -> SocketAddr {
-    SocketAddr::new(ip.into(), 0)
 }
 
 /// Parse address string into SocketAddr with optional default port.
@@ -438,20 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn test_bind_addr_from_ip() {
-        let cases = [
-            (Ipv4Addr::LOCALHOST, SocketAddr::new(ipv4(127, 0, 0, 1), 0)),
-            (
-                Ipv4Addr::new(10, 0, 0, 1),
-                SocketAddr::new(ipv4(10, 0, 0, 1), 0),
-            ),
-        ];
-        for (ip, expected) in cases {
-            assert_eq!(bind_addr_from_ip(ip), expected);
-        }
-    }
-
-    #[test]
     fn test_parse_sockaddr() {
         let cases = [
             (
@@ -500,13 +502,13 @@ mod tests {
     #[test]
     fn test_ipv4net_is_multicast() {
         let multicast = Ipv4Net {
-            address: Ipv4Addr::new(224, 0, 0, 1),
+            addr: Ipv4Addr::new(224, 0, 0, 1),
             prefix_length: 24,
         };
         assert!(multicast.is_multicast());
 
         let unicast = Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         };
         assert!(!unicast.is_multicast());
@@ -520,7 +522,7 @@ mod tests {
         assert_eq!(
             IpNetwork::from_str("10.0.0.0/24").unwrap(),
             IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 0, 0),
+                addr: Ipv4Addr::new(10, 0, 0, 0),
                 prefix_length: 24,
             })
         );
@@ -529,7 +531,7 @@ mod tests {
         assert_eq!(
             IpNetwork::from_str("2001:db8::/32").unwrap(),
             IpNetwork::V6(Ipv6Net {
-                address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+                addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
                 prefix_length: 32,
             })
         );
@@ -549,17 +551,17 @@ mod tests {
     #[test]
     fn test_ipnetwork_contains() {
         let net = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 8,
         });
 
         let contained = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 2, 0),
+            addr: Ipv4Addr::new(10, 1, 2, 0),
             prefix_length: 24,
         });
 
         let not_contained = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(192, 168, 1, 0),
+            addr: Ipv4Addr::new(192, 168, 1, 0),
             prefix_length: 24,
         });
 
@@ -568,7 +570,7 @@ mod tests {
 
         // IPv4 vs IPv6 mismatch
         let ipv6_net = IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         });
         assert!(!net.contains(&ipv6_net));
@@ -577,13 +579,13 @@ mod tests {
     #[test]
     fn test_ipnetwork_prefix_len() {
         let v4 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         });
         assert_eq!(v4.prefix_len(), 24);
 
         let v6 = IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 48,
         });
         assert_eq!(v6.prefix_len(), 48);

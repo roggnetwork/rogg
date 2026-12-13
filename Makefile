@@ -1,4 +1,4 @@
-.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux docs docs-build docs-deploy
+.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux ci docs docs-build docs-deploy
 
 all: setup
 	cargo build --release
@@ -34,6 +34,12 @@ test: lint
 	cargo build --bin rogg-bgpd --bin ggsh
 	cargo nextest run --workspace --exclude loadtests --no-fail-fast
 	cargo test --manifest-path fuzz/Cargo.toml --target-dir target --lib
+	cargo build --release --bin rogg-bgpd --bin ggsh
+	./systests/basic.sh
+	./systests/ggsh.sh
+
+# Everything CI runs: make test plus the Linux system tests (needs sudo).
+ci: test systest-linux
 
 fmt:
 	cargo fmt

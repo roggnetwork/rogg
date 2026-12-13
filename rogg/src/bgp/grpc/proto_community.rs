@@ -41,7 +41,7 @@ pub(super) fn proto_extcomm_to_u64(proto: &proto::ExtendedCommunity) -> Result<u
             Ok(val)
         }
 
-        proto::extended_community::Community::Ipv4Address(ec) => {
+        proto::extended_community::Community::Ipv4Addr(ec) => {
             if ec.local_admin > 65535 {
                 return Err(format!(
                     "Local admin {} exceeds 16-bit max (65535)",
@@ -49,9 +49,9 @@ pub(super) fn proto_extcomm_to_u64(proto: &proto::ExtendedCommunity) -> Result<u
                 ));
             }
             let ip: Ipv4Addr = ec
-                .address
+                .addr
                 .parse()
-                .map_err(|_| format!("Invalid IPv4 address: {}", ec.address))?;
+                .map_err(|_| format!("Invalid IPv4 address: {}", ec.addr))?;
             let mut val = from_ipv4(ec.sub_type as u8, u32::from(ip), ec.local_admin as u16);
             // Set non-transitive bit if needed
             if !ec.is_transitive {
@@ -114,14 +114,14 @@ pub(super) fn proto_extcomm_to_u64(proto: &proto::ExtendedCommunity) -> Result<u
         }
 
         proto::extended_community::Community::RouterMac(ec) => {
-            if ec.mac_address.len() != 6 {
+            if ec.mac_addr.len() != 6 {
                 return Err(format!(
                     "MAC address must be 6 bytes, got {}",
-                    ec.mac_address.len()
+                    ec.mac_addr.len()
                 ));
             }
             let mut mac = [0u8; 6];
-            mac.copy_from_slice(&ec.mac_address);
+            mac.copy_from_slice(&ec.mac_addr);
             let mut val = from_router_mac(mac);
             // Set non-transitive bit if needed (though EVPN is typically transitive)
             if !ec.is_transitive {
@@ -211,11 +211,11 @@ pub fn u64_to_proto_extcomm(extcomm: u64) -> proto::ExtendedCommunity {
                 value_bytes[3],
             );
             let local_admin = u16::from_be_bytes([value_bytes[4], value_bytes[5]]);
-            proto::extended_community::Community::Ipv4Address(
+            proto::extended_community::Community::Ipv4Addr(
                 proto::extended_community::IPv4AddressSpecific {
                     is_transitive,
                     sub_type: subtype as u32,
-                    address: ip.to_string(),
+                    addr: ip.to_string(),
                     local_admin: local_admin as u32,
                 },
             )
@@ -278,7 +278,7 @@ pub fn u64_to_proto_extcomm(extcomm: u64) -> proto::ExtendedCommunity {
                 proto::extended_community::Community::RouterMac(
                     proto::extended_community::RouterMac {
                         is_transitive,
-                        mac_address: value_bytes.to_vec(),
+                        mac_addr: value_bytes.to_vec(),
                     },
                 )
             } else {
@@ -346,13 +346,13 @@ mod tests {
     }
 
     #[test]
-    fn test_ipv4_address_rt_roundtrip() {
+    fn test_ipv4_addr_rt_roundtrip() {
         let original = from_ipv4(SUBTYPE_ROUTE_TARGET, 0xC0A80101, 100); // 192.168.1.1
 
         let proto_ec = u64_to_proto_extcomm(original);
         assert!(matches!(
             proto_ec.community,
-            Some(proto::extended_community::Community::Ipv4Address(_))
+            Some(proto::extended_community::Community::Ipv4Addr(_))
         ));
 
         let result = proto_extcomm_to_u64(&proto_ec).unwrap();
@@ -579,7 +579,7 @@ mod tests {
         let proto_ec = u64_to_proto_extcomm(original);
         if let Some(proto::extended_community::Community::RouterMac(rm)) = &proto_ec.community {
             assert!(rm.is_transitive);
-            assert_eq!(rm.mac_address, vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+            assert_eq!(rm.mac_addr, vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         } else {
             panic!("Expected RouterMac variant");
         }
@@ -597,7 +597,7 @@ mod tests {
         let proto_ec = u64_to_proto_extcomm(original);
         if let Some(proto::extended_community::Community::RouterMac(rm)) = &proto_ec.community {
             assert!(rm.is_transitive);
-            assert_eq!(rm.mac_address, vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            assert_eq!(rm.mac_addr, vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
         } else {
             panic!("Expected RouterMac variant");
         }
@@ -614,7 +614,7 @@ mod tests {
         let proto_ec = u64_to_proto_extcomm(original);
         if let Some(proto::extended_community::Community::RouterMac(rm)) = &proto_ec.community {
             assert!(rm.is_transitive);
-            assert_eq!(rm.mac_address, vec![0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+            assert_eq!(rm.mac_addr, vec![0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
         } else {
             panic!("Expected RouterMac variant");
         }
@@ -644,11 +644,11 @@ mod tests {
     #[test]
     fn test_proto_extcomm_validation_local_admin_too_large() {
         let ec = proto::ExtendedCommunity {
-            community: Some(proto::extended_community::Community::Ipv4Address(
+            community: Some(proto::extended_community::Community::Ipv4Addr(
                 proto::extended_community::IPv4AddressSpecific {
                     is_transitive: true,
                     sub_type: 2,
-                    address: "192.168.1.1".to_string(),
+                    addr: "192.168.1.1".to_string(),
                     local_admin: 70000, // exceeds 16-bit max
                 },
             )),
@@ -662,11 +662,11 @@ mod tests {
     #[test]
     fn test_proto_extcomm_validation_invalid_ipv4() {
         let ec = proto::ExtendedCommunity {
-            community: Some(proto::extended_community::Community::Ipv4Address(
+            community: Some(proto::extended_community::Community::Ipv4Addr(
                 proto::extended_community::IPv4AddressSpecific {
                     is_transitive: true,
                     sub_type: 2,
-                    address: "999.999.999.999".to_string(),
+                    addr: "999.999.999.999".to_string(),
                     local_admin: 100,
                 },
             )),

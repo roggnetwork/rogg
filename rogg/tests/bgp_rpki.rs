@@ -32,7 +32,7 @@ use utils::rtr::{FakeCache, FakeSshCache, FakeTcpCache};
 fn vrp4(a: u8, b: u8, c: u8, d: u8, prefix_length: u8, max_length: u8, origin_as: u32) -> Vrp {
     Vrp {
         prefix: IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(a, b, c, d),
+            addr: Ipv4Addr::new(a, b, c, d),
             prefix_length,
         }),
         max_length,
@@ -43,7 +43,7 @@ fn vrp4(a: u8, b: u8, c: u8, d: u8, prefix_length: u8, max_length: u8, origin_as
 fn vrp6(addr: Ipv6Addr, prefix_length: u8, max_length: u8, origin_as: u32) -> Vrp {
     Vrp {
         prefix: IpNetwork::V6(Ipv6Net {
-            address: addr,
+            addr,
             prefix_length,
         }),
         max_length,
@@ -116,7 +116,7 @@ async fn announce_and_verify_rpki(
         from,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: prefix.to_string(),
-            next_hop: from.address.to_string(),
+            next_hop: from.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -160,7 +160,7 @@ async fn verify_basic_validation<S: AsyncRead + AsyncWrite + Unpin>(
             server,
             RouteParams::Ip(Box::new(IpRouteParams {
                 prefix: prefix.to_string(),
-                next_hop: server.address.to_string(),
+                next_hop: server.addr.to_string(),
                 ..Default::default()
             })),
         )
@@ -196,7 +196,7 @@ async fn test_rpki_basic_validation_tcp() {
                 listen_addr: "127.0.0.1:0".to_string(),
                 router_id: Ipv4Addr::new(1, 1, 1, 1),
                 rpki_caches: vec![RpkiCacheConfig {
-                    address: cache.address(),
+                    addr: cache.addr(),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -235,7 +235,7 @@ async fn test_rpki_basic_validation_ssh() {
                 listen_addr: "127.0.0.1:0".to_string(),
                 router_id: Ipv4Addr::new(1, 1, 1, 1),
                 rpki_caches: vec![RpkiCacheConfig {
-                    address: cache.address().to_string(),
+                    addr: cache.addr().to_string(),
                     transport: TransportType::Ssh,
                     ssh_username: Some("test".to_string()),
                     ssh_private_key_file: Some(cache.client_key_path().to_string()),
@@ -269,7 +269,7 @@ async fn test_rpki_state_community_send_and_strip() {
         listen_addr: "127.0.0.1:0".to_string(),
         router_id: Ipv4Addr::new(1, 1, 1, 1),
         rpki_caches: vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         ..Default::default()
@@ -314,7 +314,7 @@ async fn test_rpki_state_community_send_and_strip() {
         &validator,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: validator.address.to_string(),
+            next_hop: validator.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -326,8 +326,8 @@ async fn test_rpki_state_community_send_and_strip() {
             vec![expected_route(
                 "10.0.0.0/24",
                 PathParams {
-                    next_hop: validator.address.to_string(),
-                    peer_address: validator.address.to_string(),
+                    next_hop: validator.addr.to_string(),
+                    peer_addr: validator.addr.to_string(),
                     local_pref: Some(100),
                     extended_communities: vec![rpki_state_ext_community(RpkiState::NotFound)],
                     ..Default::default()
@@ -340,8 +340,8 @@ async fn test_rpki_state_community_send_and_strip() {
                 "10.0.0.0/24",
                 PathParams {
                     as_path: vec![as_sequence(vec![65001])],
-                    next_hop: validator.address.to_string(),
-                    peer_address: validator.address.to_string(),
+                    next_hop: validator.addr.to_string(),
+                    peer_addr: validator.addr.to_string(),
                     local_pref: Some(100),
                     extended_communities: vec![],
                     ..Default::default()
@@ -361,7 +361,7 @@ async fn test_rpki_grpc_get_validation() {
         listen_addr: "127.0.0.1:0".to_string(),
         router_id: Ipv4Addr::new(1, 1, 1, 1),
         rpki_caches: vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         ..Default::default()
@@ -423,7 +423,7 @@ async fn test_rpki_vrp_update_reevaluation() {
     let mut cache = FakeTcpCache::listen().await;
     let (server1, server2) = setup_rpki_peer(
         vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         65002,
@@ -443,7 +443,7 @@ async fn test_rpki_vrp_update_reevaluation() {
             &server2,
             RouteParams::Ip(Box::new(IpRouteParams {
                 prefix: prefix.to_string(),
-                next_hop: server2.address.to_string(),
+                next_hop: server2.addr.to_string(),
                 ..Default::default()
             })),
         )
@@ -503,11 +503,11 @@ async fn test_rpki_multi_cache_merge() {
     let (server1, server2) = setup_rpki_peer(
         vec![
             RpkiCacheConfig {
-                address: cache_a.address(),
+                addr: cache_a.addr(),
                 ..Default::default()
             },
             RpkiCacheConfig {
-                address: cache_b.address(),
+                addr: cache_b.addr(),
                 ..Default::default()
             },
         ],
@@ -531,7 +531,7 @@ async fn test_rpki_multi_cache_merge() {
             &server2,
             RouteParams::Ip(Box::new(IpRouteParams {
                 prefix: prefix.to_string(),
-                next_hop: server2.address.to_string(),
+                next_hop: server2.addr.to_string(),
                 ..Default::default()
             })),
         )
@@ -550,7 +550,7 @@ async fn test_rpki_multi_cache_merge() {
     // Kill cache A -> its VRPs removed, cache B's still present
     server1
         .client
-        .remove_rpki_cache(cache_a.address())
+        .remove_rpki_cache(cache_a.addr())
         .await
         .unwrap();
 
@@ -572,7 +572,7 @@ async fn test_rpki_cache_reset() {
     let mut cache = FakeTcpCache::listen().await;
     let (server1, server2) = setup_rpki_peer(
         vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         65002,
@@ -599,7 +599,7 @@ async fn test_rpki_cache_reset() {
         &server2,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "192.168.1.0/24".to_string(),
-            next_hop: server2.address.to_string(),
+            next_hop: server2.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -627,13 +627,13 @@ async fn test_rpki_cache_failover() {
     let (server1, server2) = setup_rpki_peer(
         vec![
             RpkiCacheConfig {
-                address: preferred.address(),
+                addr: preferred.addr(),
                 preference: 0,
                 expire_interval: Some(2),
                 ..Default::default()
             },
             RpkiCacheConfig {
-                address: fallback.address(),
+                addr: fallback.addr(),
                 preference: 1,
                 ..Default::default()
             },
@@ -691,7 +691,7 @@ async fn test_rpki_cache_failover() {
             let resp = server1.client.list_rpki_caches().await.unwrap();
             resp.caches
                 .iter()
-                .any(|c| c.address == preferred.address() && c.vrp_count > 0)
+                .any(|c| c.addr == preferred.addr() && c.vrp_count > 0)
         },
         "preferred cache did not reactivate",
     )
@@ -754,11 +754,11 @@ async fn test_rpki_cache_tiers() {
     ];
 
     for case in cases {
-        let mut addresses = Vec::new();
+        let mut addrs = Vec::new();
         let mut rpki_caches = Vec::new();
         for (idx, (preference, up)) in case.caches.iter().enumerate() {
             let mut cache = FakeTcpCache::listen().await;
-            let address = cache.address();
+            let addr = cache.addr();
             if *up {
                 let vrp = vrp4(10, idx as u8, 0, 0, 16, 24, 65003);
                 tokio::spawn(async move {
@@ -769,11 +769,11 @@ async fn test_rpki_cache_tiers() {
                 });
             }
             rpki_caches.push(RpkiCacheConfig {
-                address: address.clone(),
+                addr: addr.clone(),
                 preference: *preference,
                 ..Default::default()
             });
-            addresses.push(address);
+            addrs.push(addr);
         }
         let server = start_test_server(BgpConfig {
             asn: 65001,
@@ -786,12 +786,12 @@ async fn test_rpki_cache_tiers() {
 
         let has_vrps = |idx: usize| {
             let server = &server;
-            let address = addresses[idx].clone();
+            let addr = addrs[idx].clone();
             async move {
                 let resp = server.client.list_rpki_caches().await.unwrap();
                 resp.caches
                     .iter()
-                    .any(|c| c.address == address && c.vrp_count > 0)
+                    .any(|c| c.addr == addr && c.vrp_count > 0)
             }
         };
 
@@ -799,7 +799,7 @@ async fn test_rpki_cache_tiers() {
             poll_until(|| has_vrps(idx), case.name).await;
             server
                 .client
-                .remove_rpki_cache(addresses[idx].clone())
+                .remove_rpki_cache(addrs[idx].clone())
                 .await
                 .unwrap();
         }
@@ -834,7 +834,7 @@ async fn test_rpki_no_data_available() {
     let mut cache = FakeTcpCache::listen().await;
     let (server1, server2) = setup_rpki_peer(
         vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         65002,
@@ -882,7 +882,7 @@ async fn test_rpki_session_id_mismatch() {
     let mut cache = FakeTcpCache::listen().await;
     let (server1, server2) = setup_rpki_peer(
         vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         65002,
@@ -916,7 +916,7 @@ async fn test_rpki_session_id_mismatch() {
         &server2,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "192.168.1.0/24".to_string(),
-            next_hop: server2.address.to_string(),
+            next_hop: server2.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -938,7 +938,7 @@ async fn test_rpki_ipv6_validation() {
     let mut cache = FakeTcpCache::listen().await;
     let (server1, server2) = setup_rpki_peer(
         vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         65002,
@@ -1001,7 +1001,7 @@ async fn test_rpki_reevaluation_keeps_route_stale() {
     let mut cache = FakeTcpCache::listen().await;
     let mut config = test_config(65001, 1);
     config.rpki_caches = vec![RpkiCacheConfig {
-        address: cache.address(),
+        addr: cache.addr(),
         ..Default::default()
     }];
     add_passive_peer(&mut config, "127.0.0.2");

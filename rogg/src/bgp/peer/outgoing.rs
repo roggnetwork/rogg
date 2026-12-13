@@ -1187,7 +1187,7 @@ mod tests {
         };
         let prefix = |octet: u8| {
             RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, octet, 0),
+                addr: Ipv4Addr::new(10, 0, octet, 0),
                 prefix_length: 24,
             }))
         };
@@ -1804,7 +1804,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_export_next_hop_interface_address() {
+    fn test_build_export_next_hop_interface_addr() {
         let ebgp_learned = RouteSource::Ebgp {
             peer_ip: test_ip(1),
             bgp_id: test_bgp_id(1),
@@ -2273,7 +2273,7 @@ mod tests {
 
         // Just one prefix, but huge AS_PATH should make UPDATE > 4096 bytes
         let prefix = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         });
         let routes = vec![RoutePath {
@@ -2683,7 +2683,7 @@ mod tests {
     #[test]
     fn test_select_paths_rs_route_iteration() {
         let prefix = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         });
         let nh1 = NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1));

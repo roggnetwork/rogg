@@ -225,7 +225,7 @@ mod tests {
 
     fn key(octet: u8) -> RouteKey {
         RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, octet, 0),
+            addr: Ipv4Addr::new(10, 0, octet, 0),
             prefix_length: 24,
         }))
     }

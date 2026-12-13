@@ -75,7 +75,7 @@ impl Peer {
                 None => None,
             };
             let dial = create_and_bind_tcp_socket(
-                self.local_config.addr,
+                self.config.local_addr,
                 peer_addr,
                 md5_key.as_deref(),
                 ttl_min,
