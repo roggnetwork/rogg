@@ -19,10 +19,10 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddLsRouteRequest,
-    AddRouteRequest, AddRpkiCacheRequest, AdminState, AfiSafi as ProtoAfiSafi, BgpState,
-    GracefulRestartConfig, ListRoutesRequest, LlgrConfig as ProtoLlgrConfig, LsAttribute, LsNlri,
-    LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId, Origin, RemoveRouteRequest,
-    RibType, Route, SessionConfig,
+    AddRouteRequest, AddRpkiCacheRequest, AdminState, AfiSafi as ProtoAfiSafi, AsPathSegment,
+    AsPathSegmentType, BgpState, GracefulRestartConfig, LargeCommunity, ListRoutesRequest,
+    LlgrConfig as ProtoLlgrConfig, LsAttribute, LsNlri, LsNlriType, LsNodeAttribute,
+    LsNodeDescriptor, LsProtocolId, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
 };
 use rogg::bgp::metrics;
 use rogg::bgp::peer::BgpState as FsmState;
@@ -2027,6 +2027,119 @@ async fn test_config_calls_save_to_rogg_conf() {
     assert!(saved.rpki_caches.is_empty());
 }
 
+/// IP routes added or removed through the API stay that way after a restart
+/// from rogg.conf.
+#[tokio::test]
+async fn test_added_routes_survive_restart() {
+    let mut config = test_config(65001, 1);
+    config.originate = vec![OriginateRoute {
+        prefix: "10.0.0.0/24".to_string(),
+        nexthop: "192.168.1.1".to_string(),
+        ..Default::default()
+    }];
+    let server = start_test_server(config).await;
+    let ip_route = |prefix: &str| AddIpRouteRequest {
+        prefix: prefix.to_string(),
+        next_hop: "192.168.1.1".to_string(),
+        ..Default::default()
+    };
+    let add = |ip: AddIpRouteRequest| AddRouteRequest {
+        route: Some(add_route_request::Route::Ip(Box::new(ip))),
+    };
+
+    server
+        .client
+        .add_route(add(AddIpRouteRequest {
+            origin: Origin::Egp as i32,
+            as_path: vec![
+                AsPathSegment {
+                    segment_type: AsPathSegmentType::AsSequence as i32,
+                    asns: vec![65010, 65020],
+                },
+                AsPathSegment {
+                    segment_type: AsPathSegmentType::AsSet as i32,
+                    asns: vec![65030, 65040],
+                },
+            ],
+            local_pref: Some(200),
+            med: Some(50),
+            atomic_aggregate: true,
+            communities: vec![65000 << 16 | 100],
+            large_communities: vec![LargeCommunity {
+                global_admin: 65000,
+                local_data_1: 1,
+                local_data_2: 2,
+            }],
+            originator_id: Some("1.1.1.1".to_string()),
+            cluster_list: vec!["2.2.2.2".to_string()],
+            ..ip_route("10.1.0.0/24")
+        }))
+        .await
+        .unwrap();
+    let added = server
+        .client
+        .add_route_stream(vec![
+            add(ip_route("10.2.0.0/24")),
+            add(ip_route("10.3.0.0/24")),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(added, 2);
+    // Adding a prefix again replaces its entry.
+    server
+        .client
+        .add_route(add(AddIpRouteRequest {
+            med: Some(10),
+            ..ip_route("10.3.0.0/24")
+        }))
+        .await
+        .unwrap();
+    // Removing a configured originate removes its entry.
+    server
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::Prefix("10.0.0.0/24".to_string())),
+        })
+        .await
+        .unwrap();
+
+    let saved = server.read_conf().to_conf_str();
+    let lines: Vec<&str> = saved
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("originate"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" \
+             med 50 local-pref 200 atomic-aggregate community 65000:100 large-community 65000:1:2 \
+             originator-id 1.1.1.1 cluster-list 2.2.2.2",
+            "originate 10.2.0.0/24 nexthop 192.168.1.1",
+            "originate 10.3.0.0/24 nexthop 192.168.1.1 med 10",
+        ]
+    );
+
+    let routes = |server: &TestServer| {
+        let client = server.client.clone();
+        async move {
+            let mut routes = client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .unwrap();
+            for path in routes.iter_mut().flat_map(|route| route.paths.iter_mut()) {
+                path.local_path_id = None;
+            }
+            routes.sort_by_key(|route| format!("{:?}", route.key));
+            routes
+        }
+    };
+    let before = routes(&server).await;
+    assert_eq!(before.len(), 3);
+    let restarted = start_test_server(server.read_conf()).await;
+    assert_eq!(routes(&restarted).await, before);
+}
+
 /// Validates that the brace-format text produced by ggsh's per-block AST
 /// (via `Display`) round-trips through the daemon's ApplyConfig and lands
 /// in both `self.config` and on-disk `rogg.conf`. The candidate is built
@@ -2144,6 +2257,7 @@ async fn test_config_originate_route() {
     let originate = |prefix: &str, nexthop: &str| OriginateRoute {
         prefix: prefix.to_string(),
         nexthop: nexthop.to_string(),
+        ..Default::default()
     };
     let commit = |entries: Vec<OriginateRoute>| async {
         let mut cfg = server.read_conf();

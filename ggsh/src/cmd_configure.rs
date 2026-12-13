@@ -250,10 +250,11 @@ pub fn apply_set_top_originate(
     let route = OriginateRoute {
         prefix: prefix.to_string(),
         nexthop: nexthop.to_string(),
+        ..Default::default()
     };
     body.settings
         .retain(|s| !matches!(s, Setting::Originate(r) if r.prefix == prefix));
-    body.settings.push(Setting::Originate(route));
+    body.settings.push(Setting::Originate(Box::new(route)));
     Ok(())
 }
 

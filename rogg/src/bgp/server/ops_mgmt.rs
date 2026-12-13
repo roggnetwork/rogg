@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::config::{change_config, commit_config};
+use super::config::{change_config, commit_config, remove_originate, save_originates};
 use super::metrics::STATS_TIMEOUT;
 use super::Error;
 use super::{
@@ -30,6 +30,7 @@ use crate::conf::bgp::{
     DefinedSetConfig, NeighborSetConfig, PeerConfig, PolicyDefinitionConfig, PrefixMatchConfig,
     PrefixSetConfig, RpkiCacheConfig, StatementConfig,
 };
+use crate::conf::language_bgp::OriginateRoute;
 use crate::net::IpNetwork;
 
 use crate::conf::fs::config_hash;
@@ -79,9 +80,10 @@ pub enum MgmtOp {
         safi: Option<Safi>,
         response: oneshot::Sender<Result<(), Error>>,
     },
-    AddRoute {
-        key: Box<RouteKey>,
-        attrs: Box<PathAttrs>,
+    /// Originate routes. IP routes are saved as `originate` entries in one
+    /// config change.
+    AddRoutes {
+        routes: Vec<(RouteKey, PathAttrs)>,
         response: oneshot::Sender<Result<(), Error>>,
     },
     RemoveRoute {
@@ -233,15 +235,11 @@ impl BgpServer {
                 self.handle_reset_peer(addr, reset_type, afi, safi, response)
                     .await;
             }
-            MgmtOp::AddRoute {
-                key,
-                attrs,
-                response,
-            } => {
-                self.handle_add_route(*key, *attrs, response).await;
+            MgmtOp::AddRoutes { routes, response } => {
+                let _ = response.send(self.handle_add_routes(routes).await);
             }
             MgmtOp::RemoveRoute { key, response } => {
-                self.handle_remove_route(*key, response).await;
+                let _ = response.send(self.handle_remove_route(*key).await);
             }
             MgmtOp::GetPeers { response } => {
                 self.handle_get_peers(response);
@@ -642,42 +640,52 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
-    async fn handle_add_route(
+    async fn handle_add_routes(
         &mut self,
-        mut key: RouteKey,
-        attrs: PathAttrs,
-        response: oneshot::Sender<Result<(), Error>>,
-    ) {
+        routes: Vec<(RouteKey, PathAttrs)>,
+    ) -> Result<(), Error> {
+        let mut entries: Vec<(IpNetwork, OriginateRoute)> = Vec::new();
+        let mut ls_routes = Vec::new();
+        for (key, attrs) in routes {
+            match key {
+                RouteKey::Prefix(prefix) => {
+                    let entry = OriginateRoute::from_route(&prefix, &attrs)
+                        .map_err(Error::InvalidArgument)?;
+                    entries.push((prefix, entry));
+                }
+                RouteKey::LinkState(nlri) => ls_routes.push((nlri, attrs)),
+            }
+        }
+        save_originates(self, entries).await?;
+
         // RFC 9552 Section 8.2.3: apply configured Instance-ID to locally originated LS NLRIs.
         let instance_id = self.config.bgp_ls.instance_id;
-        if let RouteKey::LinkState(ref mut nlri) = key {
+        for (mut nlri, attrs) in ls_routes {
             nlri.set_identifier(instance_id);
+            let key = RouteKey::LinkState(nlri);
+            info!(?key, next_hop = ?attrs.next_hop, "adding route via request");
+            let delta = self
+                .rib
+                .add_local_route(key, attrs)
+                .map_err(|err| Error::FailedPrecondition(format!("{err:?}")))?;
+            self.propagate_routes(delta).await;
         }
-
-        info!(?key, next_hop = ?attrs.next_hop, "adding route via request");
-
-        match self.rib.add_local_route(key, attrs) {
-            Ok(delta) => {
-                self.propagate_routes(delta).await;
-                let _ = response.send(Ok(()));
-            }
-            Err(err) => {
-                let _ = response.send(Err(Error::FailedPrecondition(format!("{err:?}"))));
-            }
-        }
+        Ok(())
     }
 
     async fn handle_remove_route(
         &mut self,
         key: RouteKey,
-        response: oneshot::Sender<Result<(), Error>>,
-    ) {
+    ) -> Result<(), Error> {
         info!(?key, "removing route via request");
-
+        if let RouteKey::Prefix(prefix) = &key {
+            if remove_originate(self, prefix).await? {
+                return Ok(());
+            }
+        }
         let delta = self.rib.remove_local_route(&key);
         self.propagate_routes(delta).await;
-
-        let _ = response.send(Ok(()));
+        Ok(())
     }
 
     fn peer_summary(&self, addr: IpAddr, entry: &PeerInfo) -> GetPeersResponse {

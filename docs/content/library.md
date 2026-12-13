@@ -51,7 +51,7 @@ The handle covers what `ggsh` and the gRPC API do:
 - `server_info`.
 - Config: `config` returns the running config text and its hash, `apply_config` replaces it.
 
-A server started from code has no config file: config changes apply in memory only. With a config file (`BgpServer::new`), every call that changes config, such as `add_peer` or `add_policy`, saves the `service bgp` block to `rogg.conf`.
+A server started from code has no config file: config changes apply in memory only. With a config file (`BgpServer::new`), every call that changes config, such as `add_peer`, `add_route` or `add_policy`, saves the `service bgp` block to `rogg.conf`.
 
 ## Metrics
 

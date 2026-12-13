@@ -208,16 +208,21 @@ impl Server {
             .await
     }
 
-    /// Originate a route. `attrs.source` should be `RouteSource::Local`.
+    /// Originate a route, replacing any we originate for the same key. An IP
+    /// route is saved to the config as an `originate` entry.
     pub async fn add_route(&self, key: RouteKey, attrs: PathAttrs) -> Result<(), Error> {
-        self.call(|response| MgmtOp::AddRoute {
-            key: Box::new(key),
-            attrs: Box::new(attrs),
-            response,
-        })
-        .await
+        self.add_routes(vec![(key, attrs)]).await
     }
 
+    /// Originate several routes. The IP routes are saved to the config in
+    /// one change: if it fails, none of them is added.
+    pub async fn add_routes(&self, routes: Vec<(RouteKey, PathAttrs)>) -> Result<(), Error> {
+        self.call(|response| MgmtOp::AddRoutes { routes, response })
+            .await
+    }
+
+    /// Stop originating a route. For an IP prefix, this also removes its
+    /// `originate` entry from the config.
     pub async fn remove_route(&self, key: RouteKey) -> Result<(), Error> {
         self.call(|response| MgmtOp::RemoveRoute {
             key: Box::new(key),

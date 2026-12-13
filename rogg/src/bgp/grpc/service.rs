@@ -873,27 +873,30 @@ impl BgpService for BgpGrpcService {
         request: Request<tonic::Streaming<AddRouteRequest>>,
     ) -> Result<Response<AddRouteStreamResponse>, Status> {
         let mut stream = request.into_inner();
-        let mut count = 0u64;
+        let mut routes = Vec::new();
 
         while let Some(req) = stream.next().await {
             // Stream only supports IP routes. Invalid ones are skipped.
             let Some(proto::add_route_request::Route::Ip(ip)) = req?.route else {
                 continue;
             };
-            let Ok((key, attrs)) = ip_route_from_proto(*ip) else {
-                continue;
-            };
-            match self.server.add_route(key, attrs).await {
-                Ok(()) => count += 1,
-                Err(Error::Stopped) => break,
-                Err(_) => {}
+            if let Ok(route) = ip_route_from_proto(*ip) {
+                routes.push(route);
             }
         }
 
-        Ok(Response::new(AddRouteStreamResponse {
-            count,
-            message: format!("{} routes added", count),
-        }))
+        let count = routes.len() as u64;
+        let response = match self.server.add_routes(routes).await {
+            Ok(()) => AddRouteStreamResponse {
+                count,
+                message: format!("{} routes added", count),
+            },
+            Err(err) => AddRouteStreamResponse {
+                count: 0,
+                message: err.to_string(),
+            },
+        };
+        Ok(Response::new(response))
     }
 
     async fn remove_route(

@@ -32,18 +32,17 @@ use crate::bgp::policy::{AfiSafiPolicies, Policy, PolicyContext};
 use crate::bgp::rpki::manager::{RpkiOp, RtrCacheConfig, RtrManager, RtrTransport, SshTransport};
 use crate::bgp::rpki::vrp::VrpTable;
 use crate::bgp::table::rib_loc::LocRibConfig;
-use crate::bgp::table::{PathAttrs, Rib, RouteKey, RouteSource};
+use crate::bgp::table::{PathAttrs, Rib, RouteKey};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg::{Message, MessageFormat, PRE_OPEN_FORMAT};
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::bgp::wire::msg_open::OpenMessage;
-use crate::bgp::wire::msg_update::{NextHopAddr, Origin, UpdateMessage};
+use crate::bgp::wire::msg_update::{NextHopAddr, UpdateMessage};
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::conf::bgp::{
     get_peer_llgr, BgpConfig, BmpConfig, PeerConfig, RpkiCacheConfig, TransportType,
 };
 use crate::conf::fs::read_service_block;
-use crate::conf::language_bgp::OriginateRoute;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::apply_gtsm;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -70,29 +69,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-
-/// PathAttrs for a configured `originate` entry. Locally-sourced, IGP origin,
-/// empty AS_PATH, default local-pref 100. Used by both startup-time
-/// initialization and runtime commit.
-fn originate_path_attrs(next_hop: NextHopAddr) -> PathAttrs {
-    PathAttrs {
-        origin: Origin::IGP,
-        as_path: vec![],
-        next_hop,
-        source: RouteSource::Local,
-        local_pref: Some(100),
-        med: None,
-        atomic_aggregate: false,
-        aggregator: None,
-        communities: vec![],
-        extended_communities: vec![],
-        large_communities: vec![],
-        unknown_attrs: vec![],
-        originator_id: None,
-        cluster_list: vec![],
-        ls_attr: None,
-    }
-}
 
 /// Parse a CIDR prefix and forwarding next-hop address into runtime types.
 pub(crate) fn parse_prefix_and_nexthop(
@@ -1140,92 +1116,56 @@ impl BgpServer {
     fn init_configured_originate_routes(&mut self) {
         let routes = self.config.originate.clone();
         for entry in &routes {
-            let (prefix, next_hop) = match parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop) {
-                Ok(parsed) => parsed,
+            let (prefix, attrs) = match entry.to_route() {
+                Ok(route) => route,
                 Err(err) => {
-                    warn!(prefix = %entry.prefix, nexthop = %entry.nexthop, %err,
-                              "skipping invalid originate entry");
+                    warn!(prefix = %entry.prefix, %err, "skipping invalid originate entry");
                     continue;
                 }
             };
-            match self
-                .rib
-                .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
-            {
-                Ok(_) => info!(prefix = %entry.prefix, nexthop = %entry.nexthop,
-                               "originated static route"),
-                Err(err) => warn!(prefix = %entry.prefix, ?err,
-                                  "loc-rib rejected static originate entry"),
+            match self.rib.add_local_route(RouteKey::Prefix(prefix), attrs) {
+                Ok(_) => info!(%prefix, nexthop = %entry.nexthop, "originated static route"),
+                Err(err) => warn!(%prefix, ?err, "loc-rib rejected static originate entry"),
             }
         }
     }
 
-    /// Diff `old.originate` vs `new.originate` and apply the change to the
-    /// loc-RIB plus propagate. Called by `commit_config` after originate
-    /// entries have been pre-validated. A changed nexthop counts as
-    /// remove + add. Same prefix+nexthop is a no-op.
+    /// Apply the change from `old.originate` to `new.originate` to the
+    /// Loc-RIB and propagate it. A changed entry replaces the route; an
+    /// unchanged one is left alone.
     pub(crate) async fn reconfigure_originate_routes(&mut self, old: &BgpConfig, new: &BgpConfig) {
-        let new_by_prefix: HashMap<&str, &OriginateRoute> = new
-            .originate
-            .iter()
-            .map(|entry| (entry.prefix.as_str(), entry))
-            .collect();
-        let old_by_prefix: HashMap<&str, &OriginateRoute> = old
-            .originate
-            .iter()
-            .map(|entry| (entry.prefix.as_str(), entry))
-            .collect();
+        let routes = |config: &BgpConfig| -> HashMap<IpNetwork, PathAttrs> {
+            config
+                .originate
+                .iter()
+                .filter_map(|entry| entry.to_route().ok())
+                .collect()
+        };
+        let old_routes = routes(old);
+        let new_routes = routes(new);
 
-        for entry in &old.originate {
-            let needs_remove = match new_by_prefix.get(entry.prefix.as_str()) {
-                Some(new_entry) => new_entry.nexthop != entry.nexthop,
-                None => true,
-            };
-            if !needs_remove {
+        for prefix in old_routes.keys() {
+            if new_routes.contains_key(prefix) {
                 continue;
             }
-            let prefix = match parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop) {
-                Ok((prefix, _)) => prefix,
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, nexthop = %entry.nexthop, %err,
-                          "skipping originate removal: invalid entry");
-                    continue;
-                }
-            };
-            let delta = self.rib.remove_local_route(&RouteKey::Prefix(prefix));
+            let delta = self.rib.remove_local_route(&RouteKey::Prefix(*prefix));
             self.propagate_routes(delta).await;
-            info!(prefix = %entry.prefix, "withdrew configured originate");
+            info!(%prefix, "withdrew configured originate");
         }
 
         for entry in &new.originate {
-            let needs_add = match old_by_prefix.get(entry.prefix.as_str()) {
-                Some(old_entry) => old_entry.nexthop != entry.nexthop,
-                None => true,
+            let Ok((prefix, attrs)) = entry.to_route() else {
+                continue;
             };
-            if !needs_add {
+            if old_routes.get(&prefix) == Some(&attrs) {
                 continue;
             }
-            let (prefix, next_hop) = match parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, nexthop = %entry.nexthop, %err,
-                          "skipping originate add: invalid entry (should have been caught at validate)");
-                    continue;
-                }
-            };
-            match self
-                .rib
-                .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
-            {
+            match self.rib.add_local_route(RouteKey::Prefix(prefix), attrs) {
                 Ok(delta) => {
                     self.propagate_routes(delta).await;
-                    info!(prefix = %entry.prefix, nexthop = %entry.nexthop,
-                          "originated configured route");
+                    info!(%prefix, nexthop = %entry.nexthop, "originated configured route");
                 }
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, ?err,
-                          "loc-rib rejected configured originate");
-                }
+                Err(err) => warn!(%prefix, ?err, "loc-rib rejected configured originate"),
             }
         }
     }
@@ -1454,7 +1394,7 @@ mod tests {
         let next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1));
         let delta = server
             .rib
-            .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
+            .add_local_route(RouteKey::Prefix(prefix), PathAttrs::local(next_hop))
             .unwrap();
         server.propagate_routes(delta).await;
     }

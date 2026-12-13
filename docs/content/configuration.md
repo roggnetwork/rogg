@@ -154,8 +154,27 @@ service bgp {
   ...
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
+  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path "65010 65020 {65030 65040}" med 50 local-pref 200 community 65000:100
 }
 ```
+
+After `nexthop`, a line can set any of these path attributes:
+
+| Attribute | Value |
+|---|---|
+| `link-local` | IPv6 link-local next hop, sent beside an IPv6 `nexthop` |
+| `origin` | `igp` (default), `egp` or `incomplete` |
+| `as-path` | Quoted. Plain ASNs are a sequence, `{}` a set, `()` a confederation sequence, `[]` a confederation set |
+| `med`, `local-pref` | Number |
+| `atomic-aggregate` | No value |
+| `aggregator` | `<asn>:<ipv4>` |
+| `community` | Comma-separated, `65000:100` or decimal |
+| `ext-community` | Comma-separated, e.g. `rt:65000:1`, or raw hex `0x...` |
+| `large-community` | Comma-separated, `65000:1:2` |
+| `originator-id` | IPv4 address |
+| `cluster-list` | Comma-separated IPv4 addresses |
+
+AddRoute and RemoveRoute for IP prefixes change these lines: an added route is saved as an `originate` line (replacing the line for the same prefix), and a removed one loses its line, so routes added through the API survive a restart. BGP-LS routes added through the API are not saved.
 
 ## RPKI Cache
 
