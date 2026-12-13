@@ -31,6 +31,7 @@ use russh::client::{self, AuthResult, Handle, Msg};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::ChannelStream;
 use std::collections::HashSet;
+use std::future::pending;
 use std::net::IpAddr;
 use std::os::unix::io::AsRawFd;
 use std::sync::Arc;
@@ -72,8 +73,8 @@ pub struct CacheSession {
     pending_withdrawn: HashSet<Vrp>,
     /// Next refresh query deadline.
     refresh_deadline: Instant,
-    /// Data expiry deadline.
-    expire_deadline: Instant,
+    /// Data expiry deadline. None once expired.
+    expire_deadline: Option<Instant>,
 }
 
 impl CacheSession {
@@ -101,7 +102,7 @@ impl CacheSession {
             pending_announced: HashSet::new(),
             pending_withdrawn: HashSet::new(),
             refresh_deadline: Instant::now() + Duration::from_secs(refresh_interval),
-            expire_deadline: Instant::now() + Duration::from_secs(expire_interval),
+            expire_deadline: Some(Instant::now() + Duration::from_secs(expire_interval)),
         }
     }
 
@@ -151,14 +152,18 @@ impl CacheSession {
 
         let _ = self.manager_tx.send(CacheEvent::Disconnected(addr));
 
-        tokio::select! {
-            _ = time::sleep(self.reconnect_delay) => {
-                self.reconnect_delay = (self.reconnect_delay * 2).min(MAX_BACKOFF);
-                false
-            }
-            _ = &mut self.shutdown_rx => {
-                info!(%addr, "cache session shutdown during backoff");
-                true
+        let backoff = Instant::now() + self.reconnect_delay;
+        loop {
+            tokio::select! {
+                _ = time::sleep_until(backoff) => {
+                    self.reconnect_delay = (self.reconnect_delay * 2).min(MAX_BACKOFF);
+                    return false;
+                }
+                _ = expire_sleep(self.expire_deadline) => self.expire(),
+                _ = &mut self.shutdown_rx => {
+                    info!(%addr, "cache session shutdown during backoff");
+                    return true;
+                }
             }
         }
     }
@@ -176,6 +181,10 @@ impl CacheSession {
                         return Err(SessionResult::Disconnected);
                     }
                 }
+            }
+            _ = expire_sleep(self.expire_deadline) => {
+                self.expire();
+                return Err(SessionResult::Disconnected);
             }
             _ = &mut self.shutdown_rx => {
                 return Err(SessionResult::Shutdown);
@@ -242,6 +251,10 @@ impl CacheSession {
                         return Err(SessionResult::Disconnected);
                     }
                 }
+            }
+            _ = expire_sleep(self.expire_deadline) => {
+                self.expire();
+                return Err(SessionResult::Disconnected);
             }
             _ = &mut self.shutdown_rx => {
                 return Err(SessionResult::Shutdown);
@@ -315,7 +328,6 @@ impl CacheSession {
         let mut rtr_reader = RtrReader::new(reader);
         self.syncing = false;
         self.refresh_deadline = Instant::now() + Duration::from_secs(self.refresh_interval);
-        self.expire_deadline = Instant::now() + Duration::from_secs(self.expire_interval);
 
         loop {
             tokio::select! {
@@ -361,11 +373,13 @@ impl CacheSession {
                 }
 
                 // Expire timer -> data is stale
-                _ = time::sleep_until(self.expire_deadline) => {
-                    warn!(%addr, "expire timer fired");
-                    self.local_vrps.clear();
-                    let _ = self.manager_tx.send(CacheEvent::Expired(self.config.addr));
-                    self.expire_deadline = Instant::now() + Duration::from_secs(self.expire_interval);
+                _ = expire_sleep(self.expire_deadline) => {
+                    self.expire();
+                    let query = self.build_query();
+                    if let Err(err) = writer.write_all(&query.serialize()).await {
+                        warn!(%addr, %err, "failed to send query after expiry");
+                        return SessionResult::Disconnected;
+                    }
                 }
 
                 _ = &mut self.shutdown_rx => {
@@ -624,7 +638,7 @@ impl CacheSession {
 
         // Reset timers
         self.refresh_deadline = Instant::now() + Duration::from_secs(self.refresh_interval);
-        self.expire_deadline = Instant::now() + Duration::from_secs(self.expire_interval);
+        self.expire_deadline = Some(Instant::now() + Duration::from_secs(self.expire_interval));
 
         None
     }
@@ -693,6 +707,18 @@ impl CacheSession {
         self.serial_number.is_some()
     }
 
+    /// Drop all VRPs from this cache and the session state (RFC 8210 Section 6).
+    fn expire(&mut self) {
+        warn!(addr = %self.config.addr, "expire timer fired");
+        self.local_vrps.clear();
+        self.pending_announced.clear();
+        self.pending_withdrawn.clear();
+        self.syncing = false;
+        self.reset_session();
+        self.expire_deadline = None;
+        let _ = self.manager_tx.send(CacheEvent::Expired(self.config.addr));
+    }
+
     /// Clear session state for reconnection with a fresh Reset Query.
     fn reset_session(&mut self) {
         self.session_id = None;
@@ -716,6 +742,14 @@ enum SessionResult {
     Shutdown,
     Disconnected,
     FatalError(String),
+}
+
+/// Sleeps until the expire deadline. Never completes once expired.
+async fn expire_sleep(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => time::sleep_until(deadline).await,
+        None => pending().await,
+    }
 }
 
 /// Create an IpNetwork from an IP address and prefix length.

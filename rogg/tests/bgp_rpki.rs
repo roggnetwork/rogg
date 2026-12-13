@@ -941,6 +941,70 @@ async fn test_rpki_fatal_error_resets_session() {
     }
 }
 
+/// RFC 8210 Section 6: VRPs expire when the cache stays unreachable, and
+/// after an expiry the router re-syncs with a Reset Query.
+#[tokio::test]
+async fn test_rpki_expire_enforced() {
+    for cache_gone in [true, false] {
+        let mut cache = FakeTcpCache::listen().await;
+        let (server1, server2) = setup_rpki_peer(
+            vec![RpkiCacheConfig {
+                addr: cache.addr(),
+                expire_interval: Some(2),
+                ..Default::default()
+            }],
+            65002,
+        )
+        .await;
+
+        cache.accept().await;
+        cache.read_reset_query().await;
+        cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65002)]).await;
+        announce_and_verify_rpki(&server2, &server1, "10.0.0.0/24", RpkiValidation::RpkiValid)
+            .await;
+
+        if cache_gone {
+            // Reconnects fail, so only the expire timer can drop the VRPs.
+            drop(cache);
+            poll_rib_with_timeout(
+                &[(
+                    &server1,
+                    vec![rpki_v4_route(
+                        "10.0.0.0/24",
+                        RpkiValidation::RpkiNotFound,
+                        &server2,
+                    )],
+                )],
+                Duration::from_secs(15),
+            )
+            .await;
+        } else {
+            // Silent but connected: expiry restarts with a Reset Query.
+            cache.read_reset_query().await;
+            cache
+                .send_vrps(&[vrp4(192, 168, 0, 0, 16, 24, 65002)])
+                .await;
+            announce_route(
+                &server2,
+                RouteParams::Ip(Box::new(IpRouteParams {
+                    prefix: "192.168.1.0/24".to_string(),
+                    next_hop: server2.addr.to_string(),
+                    ..Default::default()
+                })),
+            )
+            .await;
+            poll_rib(&[(
+                &server1,
+                vec![
+                    rpki_v4_route("10.0.0.0/24", RpkiValidation::RpkiNotFound, &server2),
+                    rpki_v4_route("192.168.1.0/24", RpkiValidation::RpkiValid, &server2),
+                ],
+            )])
+            .await;
+        }
+    }
+}
+
 /// IPv6 VRP validation: Valid, Invalid, NotFound with IPv6 prefixes and max_length.
 #[tokio::test]
 async fn test_rpki_ipv6_validation() {
