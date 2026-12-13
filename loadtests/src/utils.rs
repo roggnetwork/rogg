@@ -228,6 +228,7 @@ impl BgpdProcess {
             enhanced_rr_stale_ttl: Some(360),
             bgp_ls: Default::default(),
             originate: Vec::new(),
+            originate_ls: Vec::new(),
             telemetry: None,
         };
 

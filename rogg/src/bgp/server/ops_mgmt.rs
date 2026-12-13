@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::config::{change_config, commit_config, remove_originate, save_originates};
+use super::config::{
+    canonical_ls_nlri, change_config, commit_config, remove_originate, save_originates,
+};
 use super::metrics::STATS_TIMEOUT;
 use super::Error;
 use super::{
@@ -30,7 +32,7 @@ use crate::conf::bgp::{
     DefinedSetConfig, NeighborSetConfig, PeerConfig, PolicyDefinitionConfig, PrefixMatchConfig,
     PrefixSetConfig, RpkiCacheConfig, StatementConfig,
 };
-use crate::conf::language_bgp::OriginateRoute;
+use crate::conf::language_bgp::{OriginateLsRoute, OriginateRoute};
 use crate::net::IpNetwork;
 
 use crate::conf::fs::config_hash;
@@ -80,8 +82,8 @@ pub enum MgmtOp {
         safi: Option<Safi>,
         response: oneshot::Sender<Result<(), Error>>,
     },
-    /// Originate routes. IP routes are saved as `originate` entries in one
-    /// config change.
+    /// Originate routes, saved as `originate` and `originate-ls` entries in
+    /// one config change.
     AddRoutes {
         routes: Vec<(RouteKey, PathAttrs)>,
         response: oneshot::Sender<Result<(), Error>>,
@@ -644,33 +646,25 @@ impl BgpServer {
         &mut self,
         routes: Vec<(RouteKey, PathAttrs)>,
     ) -> Result<(), Error> {
-        let mut entries: Vec<(IpNetwork, OriginateRoute)> = Vec::new();
-        let mut ls_routes = Vec::new();
+        let identifier = self.config.bgp_ls.instance_id;
+        let mut ip_entries = Vec::new();
+        let mut ls_entries = Vec::new();
         for (key, attrs) in routes {
             match key {
                 RouteKey::Prefix(prefix) => {
                     let entry = OriginateRoute::from_route(&prefix, &attrs)
                         .map_err(Error::InvalidArgument)?;
-                    entries.push((prefix, entry));
+                    ip_entries.push((prefix, entry));
                 }
-                RouteKey::LinkState(nlri) => ls_routes.push((nlri, attrs)),
+                RouteKey::LinkState(nlri) => {
+                    let entry = OriginateLsRoute::from_route(&nlri, &attrs)
+                        .map_err(Error::InvalidArgument)?;
+                    let (nlri, _) = entry.to_route(identifier).map_err(Error::InvalidArgument)?;
+                    ls_entries.push((nlri, entry));
+                }
             }
         }
-        save_originates(self, entries).await?;
-
-        // RFC 9552 Section 8.2.3: apply configured Instance-ID to locally originated LS NLRIs.
-        let instance_id = self.config.bgp_ls.instance_id;
-        for (mut nlri, attrs) in ls_routes {
-            nlri.set_identifier(instance_id);
-            let key = RouteKey::LinkState(nlri);
-            info!(?key, next_hop = ?attrs.next_hop, "adding route via request");
-            let delta = self
-                .rib
-                .add_local_route(key, attrs)
-                .map_err(|err| Error::FailedPrecondition(format!("{err:?}")))?;
-            self.propagate_routes(delta).await;
-        }
-        Ok(())
+        save_originates(self, ip_entries, ls_entries).await
     }
 
     async fn handle_remove_route(
@@ -678,10 +672,17 @@ impl BgpServer {
         key: RouteKey,
     ) -> Result<(), Error> {
         info!(?key, "removing route via request");
-        if let RouteKey::Prefix(prefix) = &key {
-            if remove_originate(self, prefix).await? {
-                return Ok(());
+        let key = match key {
+            RouteKey::LinkState(nlri) => {
+                match canonical_ls_nlri(&nlri, self.config.bgp_ls.instance_id) {
+                    Ok(canonical) => RouteKey::LinkState(Box::new(canonical)),
+                    Err(_) => RouteKey::LinkState(nlri),
+                }
             }
+            key => key,
+        };
+        if remove_originate(self, &key).await? {
+            return Ok(());
         }
         let delta = self.rib.remove_local_route(&key);
         self.propagate_routes(delta).await;

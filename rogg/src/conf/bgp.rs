@@ -19,9 +19,9 @@ use crate::conf::language_bgp::{
     BmpServerBlock, CloudwatchEmfBlock, CommunityOp, CommunityOpKind, CommunitySetBlock,
     Disposition, ExtCommunitySetBlock, FamilyBlock, FamilyDirective, LargeCommunitySetBlock,
     MasklengthRange, MatchClause, MatchOptionKind, MatchSetRef, MaxPrefixActionKind, MedSet,
-    NeighborSetBlock, OriginateRoute, PeerBlock, PolicyBlock, PolicyRule, PrefixListBlock,
-    PrefixListEntry, PrometheusBlock, RpkiCacheBlock, RpkiValidationKind, SetClause, Setting,
-    StatementBlock, TelemetryBlock,
+    NeighborSetBlock, OriginateLsRoute, OriginateRoute, PeerBlock, PolicyBlock, PolicyRule,
+    PrefixListBlock, PrefixListEntry, PrometheusBlock, RpkiCacheBlock, RpkiValidationKind,
+    SetClause, Setting, StatementBlock, TelemetryBlock,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -1207,6 +1207,9 @@ pub struct BgpConfig {
     /// Routes we originate, with their path attributes.
     #[serde(default)]
     pub originate: Vec<OriginateRoute>,
+    /// BGP-LS routes we originate, with their BGP-LS attribute.
+    #[serde(default)]
+    pub originate_ls: Vec<OriginateLsRoute>,
     /// Metric emission. None = no telemetry.
     #[serde(default)]
     pub telemetry: Option<TelemetryConfig>,
@@ -1392,6 +1395,7 @@ impl BgpConfig {
         if let Some(bgp_ls) = &bgp.bgp_ls {
             config.bgp_ls.instance_id = bgp_ls.instance_id;
         }
+        config.originate_ls = bgp.originate_ls.clone();
 
         if let Some(telemetry_block) = &bgp.telemetry {
             config.telemetry = Some(telemetry_config_from_block(telemetry_block));
@@ -1496,6 +1500,7 @@ impl Default for BgpConfig {
             enhanced_rr_stale_ttl: default_enhanced_rr_stale_ttl(),
             bgp_ls: BgpLsConfig::default(),
             originate: Vec::new(),
+            originate_ls: Vec::new(),
             telemetry: None,
         }
     }
@@ -1641,6 +1646,7 @@ impl BgpConfig {
             bmp_servers,
             rpki_caches,
             bgp_ls,
+            originate_ls: self.originate_ls.clone(),
             telemetry,
         }
     }

@@ -35,7 +35,9 @@ use rogg::conf::bgp::{
     Afi, AfiSafiConfig, BgpConfig, BmpConfig, PeerConfig as ConfPeerConfig, PrefixMatchConfig, Safi,
 };
 use rogg::conf::fs::prev_path_for;
-use rogg::conf::language_bgp::OriginateRoute;
+use rogg::conf::language_bgp::{
+    LsLinkBlock, LsNlriKind, LsNodeBlock, LsPrefixBlock, OriginateLsRoute, OriginateRoute,
+};
 use rogg::telemetry::CaptureSink;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
@@ -2027,8 +2029,8 @@ async fn test_config_calls_save_to_rogg_conf() {
     assert!(saved.rpki_caches.is_empty());
 }
 
-/// IP routes added or removed through the API stay that way after a restart
-/// from rogg.conf.
+/// IP and BGP-LS routes added or removed through the API stay that way
+/// after a restart from rogg.conf.
 #[tokio::test]
 async fn test_added_routes_survive_restart() {
     let mut config = test_config(65001, 1);
@@ -2036,6 +2038,22 @@ async fn test_added_routes_survive_restart() {
         prefix: "10.0.0.0/24".to_string(),
         nexthop: "192.168.1.1".to_string(),
         ..Default::default()
+    }];
+    config.bgp_ls.instance_id = 5;
+    config.originate_ls = vec![OriginateLsRoute {
+        nlri_type: LsNlriKind::Node,
+        protocol: 4,
+        nexthop: "0.0.0.0".parse().unwrap(),
+        link_local: None,
+        local_node: LsNodeBlock {
+            as_number: Some(65009),
+            igp_router_id: Some(vec![10, 0, 0, 9]),
+            ..Default::default()
+        },
+        remote_node: LsNodeBlock::default(),
+        link: LsLinkBlock::default(),
+        prefix: LsPrefixBlock::default(),
+        attribute: None,
     }];
     let server = start_test_server(config).await;
     let ip_route = |prefix: &str| AddIpRouteRequest {
@@ -2103,11 +2121,37 @@ async fn test_added_routes_survive_restart() {
         .await
         .unwrap();
 
+    let add_ls =
+        |as_number: u32, router_id: &[u8], attribute: Option<LsAttribute>| AddRouteRequest {
+            route: Some(add_route_request::Route::Ls(Box::new(AddLsRouteRequest {
+                nlri: Some(make_ls_node_nlri(as_number, router_id)),
+                attribute,
+                next_hop: None,
+            }))),
+        };
+    for request in [
+        add_ls(65001, &[10, 0, 0, 1], Some(make_ls_attr("router1"))),
+        add_ls(65002, &[10, 0, 0, 2], None),
+        add_ls(65002, &[10, 0, 0, 2], Some(make_ls_attr("router2"))),
+    ] {
+        server.client.add_route(request).await.unwrap();
+    }
+    // The configured entry has Identifier 5; the key sent here has 0.
+    server
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::LsNlri(Box::new(
+                make_ls_node_nlri(65009, &[10, 0, 0, 9]),
+            ))),
+        })
+        .await
+        .unwrap();
+
     let saved = server.read_conf().to_conf_str();
     let lines: Vec<&str> = saved
         .lines()
         .map(str::trim)
-        .filter(|line| line.starts_with("originate"))
+        .filter(|line| line.starts_with("originate "))
         .collect();
     assert_eq!(
         lines,
@@ -2117,6 +2161,26 @@ async fn test_added_routes_survive_restart() {
              originator-id 1.1.1.1 cluster-list 2.2.2.2",
             "originate 10.2.0.0/24 nexthop 192.168.1.1",
             "originate 10.3.0.0/24 nexthop 192.168.1.1 med 10",
+        ]
+    );
+    let ls_entry = |as_number: u32, router_id: &str, name: &str| {
+        format!(
+            "originate-ls node {{\n  protocol direct\n  local-node {{\n    as {as_number}\n    \
+             igp-router-id {router_id}\n  }}\n  attribute {{\n    node-name {name}\n    \
+             local-ipv4-router-id 10.0.0.1\n  }}\n}}"
+        )
+    };
+    let saved_ls: Vec<String> = server
+        .read_conf()
+        .originate_ls
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        saved_ls,
+        [
+            ls_entry(65001, "0x0a000001", "router1"),
+            ls_entry(65002, "0x0a000002", "router2"),
         ]
     );
 
@@ -2135,7 +2199,12 @@ async fn test_added_routes_survive_restart() {
         }
     };
     let before = routes(&server).await;
-    assert_eq!(before.len(), 3);
+    assert_eq!(before.len(), 5);
+    for route in &before {
+        if let Some(route::Key::LsNlri(nlri)) = &route.key {
+            assert_eq!(nlri.identifier, 5);
+        }
+    }
     let restarted = start_test_server(server.read_conf()).await;
     assert_eq!(routes(&restarted).await, before);
 }
@@ -2207,6 +2276,7 @@ async fn test_ggsh_set_then_commit_persists() {
         bmp_servers: Vec::new(),
         rpki_caches: Vec::new(),
         bgp_ls: None,
+        originate_ls: vec![],
         telemetry: None,
     };
     let candidate = Root {
