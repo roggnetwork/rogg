@@ -157,12 +157,12 @@ impl BgpClient {
     /// Get a specific peer with statistics
     pub async fn get_peer(
         &self,
-        address: String,
+        addr: String,
     ) -> Result<(Option<Peer>, Option<PeerStatistics>), tonic::Status> {
         let resp = self
             .inner
             .clone()
-            .get_peer(GetPeerRequest { address })
+            .get_peer(GetPeerRequest { addr })
             .await?
             .into_inner();
 
@@ -172,14 +172,14 @@ impl BgpClient {
     /// Add a new BGP peer. Pass None for config to use all defaults.
     pub async fn add_peer(
         &self,
-        address: String,
+        addr: String,
         config: Option<SessionConfig>,
     ) -> Result<String, tonic::Status> {
         let resp = self
             .inner
             .clone()
             .add_peer(AddPeerRequest {
-                address,
+                addr,
                 config,
                 name: String::new(),
             })
@@ -194,11 +194,11 @@ impl BgpClient {
     }
 
     /// Remove a BGP peer
-    pub async fn remove_peer(&self, address: String) -> Result<String, tonic::Status> {
+    pub async fn remove_peer(&self, addr: String) -> Result<String, tonic::Status> {
         let resp = self
             .inner
             .clone()
-            .remove_peer(RemovePeerRequest { address })
+            .remove_peer(RemovePeerRequest { addr })
             .await?
             .into_inner();
 
@@ -210,19 +210,19 @@ impl BgpClient {
     }
 
     /// Disable a BGP peer (RFC 4486 Administrative Shutdown)
-    pub async fn disable_peer(&self, address: String) -> Result<(), tonic::Status> {
+    pub async fn disable_peer(&self, addr: String) -> Result<(), tonic::Status> {
         self.inner
             .clone()
-            .disable_peer(DisablePeerRequest { address })
+            .disable_peer(DisablePeerRequest { addr })
             .await?;
         Ok(())
     }
 
     /// Enable a BGP peer (undo Administrative Shutdown)
-    pub async fn enable_peer(&self, address: String) -> Result<(), tonic::Status> {
+    pub async fn enable_peer(&self, addr: String) -> Result<(), tonic::Status> {
         self.inner
             .clone()
-            .enable_peer(EnablePeerRequest { address })
+            .enable_peer(EnablePeerRequest { addr })
             .await?;
         Ok(())
     }
@@ -230,7 +230,7 @@ impl BgpClient {
     /// Reset a BGP peer with flexible reset types and AFI/SAFI support
     pub async fn reset_peer(
         &self,
-        address: String,
+        addr: String,
         reset_type: proto::ResetType,
         afi: Option<proto::Afi>,
         safi: Option<proto::Safi>,
@@ -238,7 +238,7 @@ impl BgpClient {
         self.inner
             .clone()
             .reset_peer(ResetPeerRequest {
-                address,
+                addr,
                 reset_type: reset_type as i32,
                 afi: afi.map(|a| a as i32),
                 safi: safi.map(|s| s as i32),
@@ -353,14 +353,14 @@ impl BgpClient {
     /// Add a BMP server destination
     pub async fn add_bmp_server(
         &self,
-        address: String,
+        addr: String,
         statistics_timeout: Option<u64>,
     ) -> Result<String, tonic::Status> {
         let resp = self
             .inner
             .clone()
             .add_bmp_server(AddBmpServerRequest {
-                address,
+                addr,
                 statistics_timeout,
             })
             .await?
@@ -374,11 +374,11 @@ impl BgpClient {
     }
 
     /// Remove a BMP server destination
-    pub async fn remove_bmp_server(&self, address: String) -> Result<String, tonic::Status> {
+    pub async fn remove_bmp_server(&self, addr: String) -> Result<String, tonic::Status> {
         let resp = self
             .inner
             .clone()
-            .remove_bmp_server(RemoveBmpServerRequest { address })
+            .remove_bmp_server(RemoveBmpServerRequest { addr })
             .await?
             .into_inner();
 
@@ -397,7 +397,7 @@ impl BgpClient {
             .list_bmp_servers(ListBmpServersRequest {})
             .await?
             .into_inner()
-            .addresses)
+            .addrs)
     }
 
     /// Add a policy definition
@@ -512,7 +512,7 @@ impl BgpClient {
     /// currently-attached policies for that direction with `policy_names`.
     pub async fn set_policy_assignment(
         &self,
-        peer_address: String,
+        peer_addr: String,
         afi: u32,
         safi: u32,
         direction: String,
@@ -522,7 +522,7 @@ impl BgpClient {
             .inner
             .clone()
             .set_policy_assignment(SetPolicyAssignmentRequest {
-                peer_address,
+                peer_addr,
                 afi,
                 safi,
                 direction,
@@ -558,11 +558,11 @@ impl BgpClient {
     }
 
     /// Remove an RPKI cache server
-    pub async fn remove_rpki_cache(&self, address: String) -> Result<String, tonic::Status> {
+    pub async fn remove_rpki_cache(&self, addr: String) -> Result<String, tonic::Status> {
         let resp = self
             .inner
             .clone()
-            .remove_rpki_cache(RemoveRpkiCacheRequest { address })
+            .remove_rpki_cache(RemoveRpkiCacheRequest { addr })
             .await?
             .into_inner();
 
@@ -602,12 +602,12 @@ impl BgpClient {
     /// RFC 8326: enable or disable graceful shutdown tagging for a peer
     pub async fn set_peer_graceful_shutdown(
         &self,
-        address: String,
+        addr: String,
         enabled: bool,
     ) -> Result<(), tonic::Status> {
         self.inner
             .clone()
-            .set_peer_graceful_shutdown(SetPeerGracefulShutdownRequest { address, enabled })
+            .set_peer_graceful_shutdown(SetPeerGracefulShutdownRequest { addr, enabled })
             .await?;
         Ok(())
     }

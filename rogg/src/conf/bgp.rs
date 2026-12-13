@@ -443,7 +443,7 @@ pub struct PeerConfig {
     pub name: String,
     /// Peer IP address (IPv4 or IPv6), without a zone.
     #[serde(default)]
-    pub address: String,
+    pub addr: String,
     /// Remote BGP port (default: 179).
     #[serde(default = "default_port")]
     pub port: u16,
@@ -507,6 +507,9 @@ pub struct PeerConfig {
     /// 255 = directly connected peer, 254 = 1 hop away, etc.
     #[serde(default)]
     pub ttl_min: Option<u8>,
+    /// Source IP of connections to this peer. None lets the OS pick it.
+    #[serde(default)]
+    pub local_addr: Option<IpAddr>,
     /// Interface of a link-local IPv6 peer, the zone of its address.
     #[serde(default)]
     pub interface: Option<String>,
@@ -584,10 +587,10 @@ impl PeerConfig {
 
     /// A peer at `address` in `asn`, named after its address, with defaults
     /// for everything else.
-    pub fn new(address: IpAddr, asn: u32) -> Self {
+    pub fn new(addr: IpAddr, asn: u32) -> Self {
         PeerConfig {
-            name: address.to_string(),
-            address: address.to_string(),
+            name: addr.to_string(),
+            addr: addr.to_string(),
             asn: Some(asn),
             ..Default::default()
         }
@@ -596,7 +599,7 @@ impl PeerConfig {
     /// Name an unnamed peer after its address.
     pub fn fill_name(&mut self) {
         if self.name.is_empty() {
-            self.name = self.address.clone();
+            self.name = self.addr.clone();
         }
     }
 
@@ -611,12 +614,12 @@ impl PeerConfig {
 
     /// Returns the parsed peer IP, or None if `address` is not a valid IP.
     pub fn ip(&self) -> Option<IpAddr> {
-        self.address.parse().ok()
+        self.addr.parse().ok()
     }
 
     /// Returns the socket address (IP + port) for this peer.
     pub fn socket_addr(&self) -> Result<SocketAddr, std::net::AddrParseError> {
-        let ip: IpAddr = self.address.parse()?;
+        let ip: IpAddr = self.addr.parse()?;
         Ok(SocketAddr::new(ip, self.port))
     }
 
@@ -636,7 +639,7 @@ impl PeerConfig {
         match fs::read_to_string(path) {
             Ok(s) => Some(s.trim().as_bytes().to_vec()),
             Err(e) => {
-                error!(peer_ip = %self.address, path = %path, error = %e, "failed to read MD5 key file");
+                error!(peer_ip = %self.addr, path = %path, error = %e, "failed to read MD5 key file");
                 None
             }
         }
@@ -718,6 +721,14 @@ impl PeerConfig {
 
     /// Validate peer configuration
     pub fn validate(&self) -> Result<(), String> {
+        if let (Some(local), Some(peer)) = (self.local_addr, self.ip()) {
+            if local.is_ipv4() != peer.is_ipv4() {
+                return Err(format!(
+                    "local-addr {} and addr {} are of different IP versions",
+                    local, peer
+                ));
+            }
+        }
         if self.rr_client && self.rs_client {
             return Err("Peer cannot be both rr-client and rs-client".to_string());
         }
@@ -767,7 +778,7 @@ impl Default for PeerConfig {
     fn default() -> Self {
         Self {
             name: String::new(),
-            address: String::new(),
+            addr: String::new(),
             port: default_port(),
             idle_hold_time_secs: default_idle_hold_time(),
             damp_peer_oscillations: default_damp_peer_oscillations(),
@@ -788,6 +799,7 @@ impl Default for PeerConfig {
             next_hop_self: false,
             graceful_shutdown: false,
             ttl_min: None,
+            local_addr: None,
             interface: None,
             llgr: None,
             send_rpki_community: false,
@@ -800,7 +812,7 @@ impl Default for PeerConfig {
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct BmpConfig {
-    pub address: String,
+    pub addr: String,
     /// Statistics reporting interval in seconds. 0 or None disables statistics.
     #[serde(default)]
     pub statistics_timeout: Option<u64>,
@@ -842,7 +854,7 @@ impl std::str::FromStr for TransportType {
 #[serde(rename_all = "kebab-case")]
 pub struct RpkiCacheConfig {
     /// Address in "host:port" format (e.g. "127.0.0.1:8282").
-    pub address: String,
+    pub addr: String,
     /// Preference tier. Lower values are preferred; only the lowest tier is active at startup.
     #[serde(default)]
     pub preference: u8,
@@ -1332,9 +1344,9 @@ impl BgpConfig {
     pub fn insert_peer(&mut self, mut cfg: PeerConfig) -> Result<(), String> {
         cfg.fill_name();
         let peer_ip: IpAddr = cfg
-            .address
+            .addr
             .parse()
-            .map_err(|e| format!("peer address '{}' is not a valid IP: {}", cfg.address, e))?;
+            .map_err(|e| format!("peer address '{}' is not a valid IP: {}", cfg.addr, e))?;
         if self.find_peer(peer_ip).is_some() {
             return Err(format!("duplicate peer address '{}'", peer_ip));
         }
@@ -1369,18 +1381,18 @@ impl BgpConfig {
         }
         for peer in &self.peers {
             peer.validate()
-                .map_err(|e| format!("peer {}: {}", peer.address, e))?;
+                .map_err(|e| format!("peer {}: {}", peer.addr, e))?;
         }
         for bmp in &self.bmp_servers {
-            bmp.address
+            bmp.addr
                 .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid BMP server address '{}': {}", bmp.address, e))?;
+                .map_err(|e| format!("invalid BMP server address '{}': {}", bmp.addr, e))?;
         }
         for cache in &self.rpki_caches {
             cache
-                .address
+                .addr
                 .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cache.address, e))?;
+                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cache.addr, e))?;
         }
         if let Some(prometheus) = self
             .telemetry
@@ -1723,8 +1735,8 @@ pub fn peer_block_from_config(peer: &PeerConfig) -> PeerBlock {
 /// The settings of a `peer` block. The name is the block header.
 fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
     let mut out = vec![Setting::Address(match &peer.interface {
-        Some(interface) => format!("{}%{}", peer.address, interface),
-        None => peer.address.clone(),
+        Some(interface) => format!("{}%{}", peer.addr, interface),
+        None => peer.addr.clone(),
     })];
     if let Some(asn) = peer.asn {
         out.push(Setting::RemoteAs(asn));
@@ -1737,6 +1749,9 @@ fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
     }
     if let Some(ttl) = peer.ttl_min {
         out.push(Setting::TtlMin(ttl));
+    }
+    if let Some(ip) = peer.local_addr {
+        out.push(Setting::LocalAddr(ip));
     }
     if peer.next_hop_self {
         out.push(Setting::NextHopSelf(true));
@@ -1794,7 +1809,7 @@ fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
 /// The `bmp-server` block for `cfg`.
 pub fn bmp_block_from_config(cfg: &BmpConfig) -> BmpServerBlock {
     BmpServerBlock {
-        address: cfg.address.clone(),
+        addr: cfg.addr.clone(),
         items: lines(cfg.statistics_timeout.map(BmpServerStmt::StatisticsTimeout)),
     }
 }
@@ -1844,7 +1859,7 @@ fn telemetry_block_from_config(cfg: &TelemetryConfig) -> TelemetryBlock {
 
 fn bmp_config_from_block(block: &BmpServerBlock) -> BmpConfig {
     BmpConfig {
-        address: block.address.clone(),
+        addr: block.addr.clone(),
         statistics_timeout: block.statistics_timeout(),
     }
 }
@@ -1877,14 +1892,14 @@ pub fn rpki_block_from_config(cfg: &RpkiCacheConfig) -> RpkiCacheBlock {
         stmts.push(RpkiCacheStmt::ExpireInterval(value));
     }
     RpkiCacheBlock {
-        address: cfg.address.clone(),
+        addr: cfg.addr.clone(),
         items: lines(stmts),
     }
 }
 
 fn rpki_config_from_block(block: &RpkiCacheBlock) -> RpkiCacheConfig {
     RpkiCacheConfig {
-        address: block.address.clone(),
+        addr: block.addr.clone(),
         preference: block.preference().unwrap_or(0),
         transport: block.transport().unwrap_or_default(),
         ssh_username: block.ssh_username().map(str::to_string),
@@ -1899,14 +1914,15 @@ fn rpki_config_from_block(block: &RpkiCacheBlock) -> RpkiCacheConfig {
 /// Parse a peer address, `<ip>` or `<ipv6>%<interface>` (RFC 4007 Section
 /// 11). Link-local IPv6 addresses need the interface, other addresses can't
 /// have one.
-pub fn parse_peer_address(value: &str) -> Result<(IpAddr, Option<String>), String> {
+pub fn parse_peer_addr(value: &str) -> Result<(IpAddr, Option<String>), String> {
     let (addr, zone) = match value.split_once('%') {
         Some((addr, zone)) => (addr, Some(zone)),
         None => (value, None),
     };
-    let ip: IpAddr = addr
-        .parse()
-        .map_err(|_| format!("invalid peer address '{}'", value))?;
+    let ip = addr
+        .parse::<IpAddr>()
+        .map_err(|_| format!("invalid peer address '{}'", value))?
+        .to_canonical();
     let link_local = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
     match zone {
         Some("") => Err(format!("empty interface in peer address '{}'", value)),
@@ -1935,14 +1951,15 @@ fn peer_config_from_block(peer: &PeerBlock) -> Result<PeerConfig, String> {
         match setting {
             Setting::Address(val) => {
                 let (ip, interface) =
-                    parse_peer_address(val).map_err(|e| format!("peer '{}': {}", peer.name, e))?;
-                config.address = ip.to_string();
+                    parse_peer_addr(val).map_err(|e| format!("peer '{}': {}", peer.name, e))?;
+                config.addr = ip.to_string();
                 config.interface = interface;
             }
             Setting::RemoteAs(val) => config.asn = Some(*val),
             Setting::Port(val) => config.port = *val,
             Setting::Md5KeyFile(val) => config.md5_key_file = Some(val.clone()),
             Setting::TtlMin(val) => config.ttl_min = Some(*val),
+            Setting::LocalAddr(val) => config.local_addr = Some(*val),
             Setting::NextHopSelf(val) => config.next_hop_self = *val,
             Setting::Passive(val) => config.passive_mode = *val,
             Setting::RrClient(val) => config.rr_client = *val,
@@ -1993,7 +2010,7 @@ fn peer_config_from_block(peer: &PeerBlock) -> Result<PeerConfig, String> {
         }
     }
 
-    if config.address.is_empty() {
+    if config.addr.is_empty() {
         return Err(format!("peer '{}' requires an address", peer.name));
     }
     Ok(config)
@@ -2697,7 +2714,7 @@ service bgp {
   hold-time 90
 
   peer upstream {
-    address 10.0.0.1
+    addr 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
@@ -2720,7 +2737,7 @@ service bgp {
   }
 
   peer peer1 {
-    address fe80::ade0%peer1-us3
+    addr fe80::ade0%peer1-us3
     remote-as 65001
 
     graceful-restart {
@@ -2847,7 +2864,7 @@ service bgp {
         config.bgp_ls.instance_id = 99;
         config
             .insert_peer(PeerConfig {
-                address: "10.0.0.1".to_string(),
+                addr: "10.0.0.1".to_string(),
                 asn: Some(65002),
                 delay_open_time_secs: Some(2),
                 idle_hold_time_secs: Some(60),
@@ -3029,7 +3046,7 @@ service bgp {
   router-id 1.1.1.1
 
   peer 10.0.0.1 {
-    address 10.0.0.1
+    addr 10.0.0.1
     remote-as 65002
 
     family ipv4 unicast {
@@ -3139,7 +3156,7 @@ service bgp {
             .with_listen_addr("127.0.0.1:179".parse().unwrap())
             .with_hold_time(90);
         let mut peer = PeerConfig {
-            address: "10.0.0.1".to_string(),
+            addr: "10.0.0.1".to_string(),
             asn: Some(65002),
             ..Default::default()
         };
@@ -3451,12 +3468,12 @@ service bgp {
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
         assert_eq!(config.bmp_servers.len(), 1);
-        assert_eq!(config.bmp_servers[0].address, "127.0.0.1:1790");
+        assert_eq!(config.bmp_servers[0].addr, "127.0.0.1:1790");
         assert_eq!(config.bmp_servers[0].statistics_timeout, Some(60));
 
         assert_eq!(config.rpki_caches.len(), 1);
         let cache = &config.rpki_caches[0];
-        assert_eq!(cache.address, "10.0.0.1:323");
+        assert_eq!(cache.addr, "10.0.0.1:323");
         assert_eq!(cache.preference, 2);
         assert!(matches!(cache.transport, TransportType::Ssh));
         assert_eq!(cache.ssh_username.as_deref(), Some("rtr-user"));
@@ -3472,7 +3489,7 @@ service bgp {
             config.bmp_servers[0].statistics_timeout
         );
         assert_eq!(reparsed.rpki_caches.len(), 1);
-        assert_eq!(reparsed.rpki_caches[0].address, cache.address);
+        assert_eq!(reparsed.rpki_caches[0].addr, cache.addr);
         assert_eq!(reparsed.rpki_caches[0].preference, cache.preference);
         assert_eq!(reparsed.rpki_caches[0].ssh_username, cache.ssh_username);
     }
@@ -3564,6 +3581,24 @@ service bgp {
     }
 
     #[test]
+    fn test_validate_local_addr() {
+        // (peer address, local address, valid)
+        let cases = [
+            ("10.0.0.1", "10.0.0.2", true),
+            ("2001:db8::1", "2001:db8::2", true),
+            ("10.0.0.1", "2001:db8::2", false),
+            ("2001:db8::1", "10.0.0.2", false),
+        ];
+        for (addr, local, valid) in cases {
+            let peer = PeerConfig {
+                local_addr: Some(local.parse().unwrap()),
+                ..PeerConfig::new(addr.parse().unwrap(), 65001)
+            };
+            assert_eq!(peer.validate().is_ok(), valid, "{addr} {local}");
+        }
+    }
+
+    #[test]
     fn test_validate_family() {
         // (afi, safi, supported)
         let cases = [
@@ -3595,7 +3630,7 @@ service bgp {
                 "bad peer",
                 BgpConfig {
                     peers: vec![PeerConfig {
-                        address: "192.0.2.1".to_string(),
+                        addr: "192.0.2.1".to_string(),
                         afi_safis: vec![AfiSafiConfig::new(Afi::Ipv4, Safi::Multicast)],
                         ..Default::default()
                     }],
@@ -3607,7 +3642,7 @@ service bgp {
                 "bad BMP address",
                 BgpConfig {
                     bmp_servers: vec![BmpConfig {
-                        address: "nope".to_string(),
+                        addr: "nope".to_string(),
                         statistics_timeout: None,
                     }],
                     ..base()
@@ -3618,7 +3653,7 @@ service bgp {
                 "bad RPKI address",
                 BgpConfig {
                     rpki_caches: vec![RpkiCacheConfig {
-                        address: "nope".to_string(),
+                        addr: "nope".to_string(),
                         ..Default::default()
                     }],
                     ..base()
@@ -3642,7 +3677,7 @@ service bgp {
                 "restart time over 12 bits",
                 BgpConfig {
                     peers: vec![PeerConfig {
-                        address: "192.0.2.1".to_string(),
+                        addr: "192.0.2.1".to_string(),
                         graceful_restart: GracefulRestartConfig {
                             enabled: true,
                             restart_time: 4096,
@@ -3974,7 +4009,7 @@ service bgp {
   router-id 172.23.211.1
 
   peer peer1 {
-    address fe80::ade0%peer1-us3
+    addr fe80::ade0%peer1-us3
     remote-as 4242423914
     md5-key-file /etc/bgp/peer1.key
     next-hop-self true
@@ -3983,7 +4018,8 @@ service bgp {
   }
 
   peer upstream {
-    address 10.0.0.1
+    addr ::ffff:10.0.0.1
+    local-addr 10.0.0.2
     remote-as 65000
     passive true
     rr-client true
@@ -3995,7 +4031,7 @@ service bgp {
 
         let peer1 = config.find_peer("fe80::ade0".parse().unwrap()).unwrap();
         assert_eq!(peer1.name, "peer1");
-        assert_eq!(peer1.address, "fe80::ade0");
+        assert_eq!(peer1.addr, "fe80::ade0");
         assert_eq!(peer1.asn, Some(4242423914));
         assert_eq!(peer1.interface.as_deref(), Some("peer1-us3"));
         assert_eq!(peer1.md5_key_file.as_deref(), Some("/etc/bgp/peer1.key"));
@@ -4005,6 +4041,8 @@ service bgp {
 
         let upstream = config.find_peer("10.0.0.1".parse().unwrap()).unwrap();
         assert_eq!(upstream.name, "upstream");
+        assert_eq!(upstream.addr, "10.0.0.1");
+        assert_eq!(upstream.local_addr, Some("10.0.0.2".parse().unwrap()));
         assert_eq!(upstream.interface, None);
         assert_eq!(upstream.asn, Some(65000));
         assert!(upstream.passive_mode);
@@ -4018,23 +4056,23 @@ service bgp {
                 "peer p1 { remote-as 65001 }",
                 "peer 'p1' requires an address",
             ),
-            ("peer p1 { address bogus }", "invalid peer address 'bogus'"),
-            ("peer p1 { address fe80::1 }", "needs an interface"),
-            ("peer p1 { address fe80::1% }", "empty interface"),
+            ("peer p1 { addr bogus }", "invalid peer address 'bogus'"),
+            ("peer p1 { addr fe80::1 }", "needs an interface"),
+            ("peer p1 { addr fe80::1% }", "empty interface"),
             (
-                "peer p1 { address 10.0.0.1%eth0 }",
+                "peer p1 { addr 10.0.0.1%eth0 }",
                 "only link-local IPv6 addresses take an interface",
             ),
             (
-                "peer p1 { address 2001:db8::1%eth0 }",
+                "peer p1 { addr 2001:db8::1%eth0 }",
                 "only link-local IPv6 addresses take an interface",
             ),
             (
-                "peer p1 { address 10.0.0.1 }\n  peer p1 { address 10.0.0.2 }",
+                "peer p1 { addr 10.0.0.1 }\n  peer p1 { addr 10.0.0.2 }",
                 "duplicate peer name 'p1'",
             ),
             (
-                "peer p1 { address 10.0.0.1 }\n  peer p2 { address 10.0.0.1 }",
+                "peer p1 { addr 10.0.0.1 }\n  peer p2 { addr 10.0.0.1 }",
                 "duplicate peer address '10.0.0.1'",
             ),
         ];
@@ -4073,16 +4111,16 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
 
-  peer p5 { address 10.0.0.5 }
-  peer p1 { address 10.0.0.1 }
-  peer p3 { address 10.0.0.3 }
+  peer p5 { addr 10.0.0.5 }
+  peer p1 { addr 10.0.0.1 }
+  peer p3 { addr 10.0.0.3 }
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
-        let order: Vec<&str> = config.peers.iter().map(|p| p.address.as_str()).collect();
+        let order: Vec<&str> = config.peers.iter().map(|p| p.addr.as_str()).collect();
         assert_eq!(order, ["10.0.0.5", "10.0.0.1", "10.0.0.3"]);
 
         let reparsed = BgpConfig::from_conf_str(&config.to_conf_str().unwrap()).unwrap();
-        let reparsed_order: Vec<&str> = reparsed.peers.iter().map(|p| p.address.as_str()).collect();
+        let reparsed_order: Vec<&str> = reparsed.peers.iter().map(|p| p.addr.as_str()).collect();
         assert_eq!(reparsed_order, order);
     }
 

@@ -62,7 +62,7 @@ pub(super) fn proto_to_defined_set_config(
         Some(super::proto::defined_set_config::Config::NeighborSet(ns)) => {
             DefinedSetConfig::NeighborSet(NeighborSetConfig {
                 name,
-                neighbors: ns.addresses.clone(),
+                neighbors: ns.addrs.clone(),
             })
         }
         Some(super::proto::defined_set_config::Config::ExtCommunitySet(ecs)) => {
@@ -221,7 +221,7 @@ pub(super) fn defined_set_config_to_proto(config: DefinedSetConfig) -> DefinedSe
             ns.name,
             Some(super::proto::defined_set_info::SetData::NeighborSet(
                 NeighborSetData {
-                    addresses: ns.neighbors,
+                    addrs: ns.neighbors,
                 },
             )),
         ),

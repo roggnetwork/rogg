@@ -70,7 +70,7 @@ async fn test_export_policy_prefix_match() {
         // Apply export policy on server2
         apply_export_prefix_reject_policy(
             &server2,
-            &server1.address.to_string(),
+            &server1.addr.to_string(),
             "blocked",
             tc.blocked_prefixes,
         )
@@ -91,7 +91,7 @@ async fn test_export_policy_prefix_match() {
 
         // Build expected routes
         let peers = server1.client.get_peers().await.unwrap();
-        let peer_addr = &peers[0].address;
+        let peer_addr = &peers[0].addr;
         let expected: Vec<Route> = tc
             .expected
             .iter()
@@ -99,7 +99,7 @@ async fn test_export_policy_prefix_match() {
                 expected_route(
                     prefix,
                     PathParams {
-                        peer_address: peer_addr.clone(),
+                        peer_addr: peer_addr.clone(),
                         ..PathParams::from_peer(&server2)
                     },
                 )
@@ -186,7 +186,7 @@ async fn test_export_policy_large_community_match() {
     server2
         .client
         .set_policy_assignment(
-            server1.address.to_string(),
+            server1.addr.to_string(),
             Afi::Ipv4 as u32,
             Safi::Unicast as u32,
             "export".to_string(),
@@ -231,7 +231,7 @@ async fn test_export_policy_large_community_match() {
     .await;
 
     let peers = server1.client.get_peers().await.unwrap();
-    let peer_addr = &peers[0].address;
+    let peer_addr = &peers[0].addr;
 
     let expected = vec![
         expected_route(
@@ -242,14 +242,14 @@ async fn test_export_policy_large_community_match() {
                     local_data_1: 999,
                     local_data_2: 999,
                 }],
-                peer_address: peer_addr.clone(),
+                peer_addr: peer_addr.clone(),
                 ..PathParams::from_peer(&server2)
             },
         ),
         expected_route(
             "10.3.0.0/24",
             PathParams {
-                peer_address: peer_addr.clone(),
+                peer_addr: peer_addr.clone(),
                 ..PathParams::from_peer(&server2)
             },
         ),
@@ -332,7 +332,7 @@ async fn test_export_policy_ext_community_match() {
     server2
         .client
         .set_policy_assignment(
-            server1.address.to_string(),
+            server1.addr.to_string(),
             Afi::Ipv4 as u32,
             Safi::Unicast as u32,
             "export".to_string(),
@@ -377,7 +377,7 @@ async fn test_export_policy_ext_community_match() {
     .await;
 
     let peers = server1.client.get_peers().await.unwrap();
-    let peer_addr = &peers[0].address;
+    let peer_addr = &peers[0].addr;
 
     let expected = vec![
         expected_route(
@@ -393,14 +393,14 @@ async fn test_export_policy_ext_community_match() {
                         },
                     )),
                 }],
-                peer_address: peer_addr.clone(),
+                peer_addr: peer_addr.clone(),
                 ..PathParams::from_peer(&server2)
             },
         ),
         expected_route(
             "10.3.0.0/24",
             PathParams {
-                peer_address: peer_addr.clone(),
+                peer_addr: peer_addr.clone(),
                 ..PathParams::from_peer(&server2)
             },
         ),
@@ -436,7 +436,7 @@ async fn test_import_policy_rpki_validation() {
         listen_addr: "127.0.0.1:0".to_string(),
         router_id: Ipv4Addr::new(1, 1, 1, 1),
         rpki_caches: vec![RpkiCacheConfig {
-            address: cache.address(),
+            addr: cache.addr(),
             ..Default::default()
         }],
         ..Default::default()
@@ -463,7 +463,7 @@ async fn test_import_policy_rpki_validation() {
         .send_vrps(&[
             Vrp {
                 prefix: IpNetwork::V4(Ipv4Net {
-                    address: Ipv4Addr::new(10, 0, 0, 0),
+                    addr: Ipv4Addr::new(10, 0, 0, 0),
                     prefix_length: 8,
                 }),
                 max_length: 24,
@@ -471,7 +471,7 @@ async fn test_import_policy_rpki_validation() {
             },
             Vrp {
                 prefix: IpNetwork::V4(Ipv4Net {
-                    address: Ipv4Addr::new(172, 16, 0, 0),
+                    addr: Ipv4Addr::new(172, 16, 0, 0),
                     prefix_length: 12,
                 }),
                 max_length: 24,
@@ -484,7 +484,7 @@ async fn test_import_policy_rpki_validation() {
     // Statement 1: rpki-validation=invalid -> reject
     // Statement 2: rpki-validation=valid -> tag with community 65001:1, local-pref 200, accept
     // Statement 3: rpki-validation=not-found -> tag with community 65001:2, accept
-    let peer_addr = server2.address.to_string();
+    let peer_addr = server2.addr.to_string();
     server1
         .client
         .add_policy(
@@ -546,7 +546,7 @@ async fn test_import_policy_rpki_validation() {
             &server2,
             RouteParams::Ip(Box::new(IpRouteParams {
                 prefix: prefix.to_string(),
-                next_hop: server2.address.to_string(),
+                next_hop: server2.addr.to_string(),
                 ..Default::default()
             })),
         )
@@ -667,7 +667,7 @@ async fn test_rpki_state_community_set_policy() {
         .await
         .unwrap();
 
-    let peer_addr = server1.address.to_string();
+    let peer_addr = server1.addr.to_string();
     server2
         .client
         .set_policy_assignment(
@@ -685,7 +685,7 @@ async fn test_rpki_state_community_set_policy() {
         &server1,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: server1.address.to_string(),
+            next_hop: server1.addr.to_string(),
             extended_communities: vec![rpki_valid_ec],
             ..Default::default()
         })),
@@ -699,8 +699,8 @@ async fn test_rpki_state_community_set_policy() {
             "10.0.0.0/24",
             PathParams {
                 as_path: vec![],
-                next_hop: server1.address.to_string(),
-                peer_address: server1.address.to_string(),
+                next_hop: server1.addr.to_string(),
+                peer_addr: server1.addr.to_string(),
                 local_pref: Some(100),
                 rpki_validation: RpkiValidation::RpkiValid as i32,
                 extended_communities: vec![rpki_state_ext_community(RpkiState::Valid)],
@@ -794,14 +794,14 @@ async fn test_import_policy_deny_bgp_ls() {
     let (server1, server2) = setup_two_peered_servers(ls_peer_config()).await;
 
     // server1 rejects BGP-LS on import from server2
-    apply_afi_safi_reject_policy(&server1, &server2.address.to_string(), "import").await;
+    apply_afi_safi_reject_policy(&server1, &server2.addr.to_string(), "import").await;
 
     // server2 originates an IP route and an LS route
     announce_route(
         &server2,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: server2.address.to_string(),
+            next_hop: server2.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -821,13 +821,13 @@ async fn test_import_policy_deny_bgp_ls() {
 
     // IP route should arrive at server1
     let peers = server1.client.get_peers().await.unwrap();
-    let peer_addr = &peers[0].address;
+    let peer_addr = &peers[0].addr;
     poll_rib(&[(
         &server1,
         vec![expected_route(
             "10.0.0.0/24",
             PathParams {
-                peer_address: peer_addr.clone(),
+                peer_addr: peer_addr.clone(),
                 ..PathParams::from_peer(&server2)
             },
         )],
@@ -857,14 +857,14 @@ async fn test_export_policy_deny_bgp_ls() {
     let (server1, server2) = setup_two_peered_servers(ls_peer_config()).await;
 
     // server2 rejects BGP-LS on export to server1
-    apply_afi_safi_reject_policy(&server2, &server1.address.to_string(), "export").await;
+    apply_afi_safi_reject_policy(&server2, &server1.addr.to_string(), "export").await;
 
     // server2 originates an IP route and an LS route
     announce_route(
         &server2,
         RouteParams::Ip(Box::new(IpRouteParams {
             prefix: "10.0.0.0/24".to_string(),
-            next_hop: server2.address.to_string(),
+            next_hop: server2.addr.to_string(),
             ..Default::default()
         })),
     )
@@ -884,13 +884,13 @@ async fn test_export_policy_deny_bgp_ls() {
 
     // IP route should arrive at server1
     let peers = server1.client.get_peers().await.unwrap();
-    let peer_addr = &peers[0].address;
+    let peer_addr = &peers[0].addr;
     poll_rib(&[(
         &server1,
         vec![expected_route(
             "10.0.0.0/24",
             PathParams {
-                peer_address: peer_addr.clone(),
+                peer_addr: peer_addr.clone(),
                 ..PathParams::from_peer(&server2)
             },
         )],
@@ -902,7 +902,7 @@ async fn test_export_policy_deny_bgp_ls() {
         .client
         .list_routes(ListRoutesRequest {
             rib_type: Some(RibType::AdjOut as i32),
-            peer_address: Some(server1.address.to_string()),
+            peer_addr: Some(server1.addr.to_string()),
             afi: Some(16388),
             safi: Some(71),
         })
@@ -975,7 +975,7 @@ async fn test_default_import_policy() {
         setup_hub_spoke_servers(65001, [65002, 65001], PeerConfig::default()).await;
 
     // eBGP spoke needs explicit export policy to send routes (its default is reject-all).
-    apply_export_accept_all(&ebgp_spoke, &hub.address.to_string()).await;
+    apply_export_accept_all(&ebgp_spoke, &hub.addr.to_string()).await;
 
     // Hub rejects one iBGP route and decides nothing on the rest.
     hub.client
@@ -994,13 +994,8 @@ async fn test_default_import_policy() {
         )
         .await
         .unwrap();
-    apply_policy_to_common_families(
-        &hub,
-        &ibgp_spoke.address.to_string(),
-        "import",
-        "reject-one",
-    )
-    .await;
+    apply_policy_to_common_families(&hub, &ibgp_spoke.addr.to_string(), "import", "reject-one")
+        .await;
 
     // Both spokes announce a route
     announce_route(
@@ -1048,8 +1043,8 @@ async fn test_default_import_policy() {
 async fn test_add_policy_same_name() {
     for direction in ["export", "import"] {
         let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
-        let server1_addr = server1.address.to_string();
-        let server2_addr = server2.address.to_string();
+        let server1_addr = server1.addr.to_string();
+        let server2_addr = server2.addr.to_string();
         let (target, peer_addr, reset_type) = if direction == "export" {
             apply_import_accept_all(&server2, &server1_addr).await;
             (&server1, &server2_addr, ResetType::SoftOut)

@@ -100,7 +100,7 @@ async fn connect_flooder(
 ) -> (OwnedWriteHalf, mpsc::UnboundedReceiver<RouteRefreshSubtype>) {
     client
         .add_peer(AddPeerRequest {
-            address: FLOODER_ADDR.to_string(),
+            addr: FLOODER_ADDR.to_string(),
             config: Some(SessionConfig {
                 passive_mode: Some(true),
                 ..Default::default()
@@ -112,7 +112,7 @@ async fn connect_flooder(
     for direction in ["import", "export"] {
         client
             .set_policy_assignment(SetPolicyAssignmentRequest {
-                peer_address: FLOODER_ADDR.to_string(),
+                peer_addr: FLOODER_ADDR.to_string(),
                 afi: 1,
                 safi: 1,
                 direction: direction.to_string(),

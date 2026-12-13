@@ -31,7 +31,7 @@ async fn resolve_peer(
     Ok(peers
         .into_iter()
         .find(|p| p.name == peer)
-        .map(|p| p.address)
+        .map(|p| p.addr)
         .unwrap_or_else(|| peer.to_string()))
 }
 
@@ -63,7 +63,7 @@ pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::
                 peer.asn.to_string()
             };
 
-            let (msg_sent, msg_rcvd) = match client.get_peer(peer.address.clone()).await {
+            let (msg_sent, msg_rcvd) = match client.get_peer(peer.addr.clone()).await {
                 Ok((_, Some(stats))) => (
                     stats.open_sent
                         + stats.keepalive_sent
@@ -132,7 +132,7 @@ pub async fn show_peers(client: &BgpClient) -> Result<(), Box<dyn std::error::Er
             println!(
                 "{:<20} {:<30} {:<10} {:<15} {:<8}",
                 peer.name,
-                peer.address,
+                peer.addr,
                 asn_str,
                 format_state(peer.state()),
                 format_admin_state(peer.admin_state()),
@@ -144,8 +144,8 @@ pub async fn show_peers(client: &BgpClient) -> Result<(), Box<dyn std::error::Er
 }
 
 pub async fn show_peer(client: &BgpClient, peer: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let address = resolve_peer(client, peer).await?;
-    let (peer_opt, stats_opt) = client.get_peer(address.clone()).await?;
+    let addr = resolve_peer(client, peer).await?;
+    let (peer_opt, stats_opt) = client.get_peer(addr.clone()).await?;
 
     match (peer_opt, stats_opt) {
         (Some(peer), Some(stats)) => {
@@ -155,8 +155,8 @@ pub async fn show_peer(client: &BgpClient, peer: &str) -> Result<(), Box<dyn std
                 .and_then(|config| config.interface.as_ref());
             println!("Peer: {}", peer.name);
             match interface {
-                Some(interface) => println!("  Address:        {}%{}", address, interface),
-                None => println!("  Address:        {}", address),
+                Some(interface) => println!("  Address:        {}%{}", addr, interface),
+                None => println!("  Address:        {}", addr),
             }
             println!("  ASN:            {}", peer.asn);
             println!("  State:          {}", format_state(peer.state()));
@@ -216,6 +216,9 @@ pub async fn show_peer(client: &BgpClient, peer: &str) -> Result<(), Box<dyn std
                 if let Some(ttl) = config.ttl_min {
                     println!("  GTSM TTL Min:  {}", ttl);
                 }
+                if let Some(addr) = &config.local_addr {
+                    println!("  Local Address:  {}", addr);
+                }
                 if config.md5_key_file.is_some() {
                     println!("  TCP MD5:        enabled");
                 }
@@ -272,7 +275,7 @@ pub async fn show_peer_rib(
 
     let req = ListRoutesRequest {
         rib_type: Some(rib_type.into()),
-        peer_address: Some(resolve_peer(client, peer).await?),
+        peer_addr: Some(resolve_peer(client, peer).await?),
         afi,
         safi,
     };
@@ -538,9 +541,9 @@ fn format_extended_community(ext: &ExtendedCommunity) -> String {
             let label = ext_subtype_label(ec.sub_type);
             format!("{}{}:{}", label, ec.asn, ec.local_admin)
         }
-        Some(extended_community::Community::Ipv4Address(ec)) => {
+        Some(extended_community::Community::Ipv4Addr(ec)) => {
             let label = ext_subtype_label(ec.sub_type);
-            format!("{}{}:{}", label, ec.address, ec.local_admin)
+            format!("{}{}:{}", label, ec.addr, ec.local_admin)
         }
         Some(extended_community::Community::FourOctetAs(ec)) => {
             let label = ext_subtype_label(ec.sub_type);
@@ -556,7 +559,7 @@ fn format_extended_community(ext: &ExtendedCommunity) -> String {
             format!("encap:{}", ec.tunnel_type)
         }
         Some(extended_community::Community::RouterMac(ec)) => {
-            let mac = &ec.mac_address;
+            let mac = &ec.mac_addr;
             if mac.len() == 6 {
                 format!(
                     "mac:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",

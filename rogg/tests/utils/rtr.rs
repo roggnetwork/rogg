@@ -116,14 +116,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FakeCache<S> {
                     flags,
                     prefix_length: v4.prefix_length,
                     max_length: vrp.max_length,
-                    prefix: v4.address,
+                    prefix: v4.addr,
                     asn: vrp.origin_as,
                 }),
                 IpNetwork::V6(v6) => Message::Ipv6Prefix(Ipv6Prefix {
                     flags,
                     prefix_length: v6.prefix_length,
                     max_length: vrp.max_length,
-                    prefix: v6.address,
+                    prefix: v6.addr,
                     asn: vrp.origin_as,
                 }),
             };
@@ -190,7 +190,7 @@ impl FakeTcpCache {
         }
     }
 
-    pub fn address(&self) -> String {
+    pub fn addr(&self) -> String {
         self.listener.local_addr().unwrap().to_string()
     }
 
@@ -242,7 +242,7 @@ impl FakeTcpCache {
 
 /// FakeSshCache: speaks RTR over SSH using the rpki-rtr subsystem.
 pub struct FakeSshCache {
-    address: String,
+    addr: String,
     client_key_path: String,
     pub cache: FakeCache<ChannelStream<Msg>>,
     channel_rx: tokio::sync::mpsc::Receiver<Channel<Msg>>,
@@ -251,7 +251,7 @@ pub struct FakeSshCache {
 impl FakeSshCache {
     pub async fn listen() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
+        let addr = listener.local_addr().unwrap().to_string();
 
         let server_key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
         let client_key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
@@ -287,15 +287,15 @@ impl FakeSshCache {
         });
 
         FakeSshCache {
-            address,
+            addr,
             client_key_path,
             cache: FakeCache::new(),
             channel_rx,
         }
     }
 
-    pub fn address(&self) -> &str {
-        &self.address
+    pub fn addr(&self) -> &str {
+        &self.addr
     }
 
     pub fn client_key_path(&self) -> &str {

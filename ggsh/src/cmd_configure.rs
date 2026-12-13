@@ -587,7 +587,7 @@ pub fn apply_unset_bmp_server(shell: &mut Shell, addr: &str) -> Result<(), Strin
     let body = bgp_body_mut(shell)?;
     let removed = remove_stmts(
         &mut body.items,
-        |stmt| matches!(stmt, BodyStmt::BmpServer(bmp) if bmp.address == addr),
+        |stmt| matches!(stmt, BodyStmt::BmpServer(bmp) if bmp.addr == addr),
     );
     if !removed {
         return Err(format!("bmp-server {} not found", addr));
@@ -603,7 +603,7 @@ pub fn apply_unset_bmp_server_setting(
     let body = bgp_body_mut(shell)?;
     let bmp = body
         .bmp_servers_mut()
-        .find(|bmp| bmp.address == addr)
+        .find(|bmp| bmp.addr == addr)
         .ok_or_else(|| format!("bmp-server {} not found", addr))?;
     let removed = remove_stmts(&mut bmp.items, |stmt| match (key, stmt) {
         (BmpServerKey::StatisticsTimeout, BmpServerStmt::StatisticsTimeout(_)) => true,
@@ -618,7 +618,7 @@ pub fn apply_unset_rpki_cache(shell: &mut Shell, addr: &str) -> Result<(), Strin
     let body = bgp_body_mut(shell)?;
     let removed = remove_stmts(
         &mut body.items,
-        |stmt| matches!(stmt, BodyStmt::RpkiCache(rpki) if rpki.address == addr),
+        |stmt| matches!(stmt, BodyStmt::RpkiCache(rpki) if rpki.addr == addr),
     );
     if !removed {
         return Err(format!("rpki-cache {} not found", addr));
@@ -634,7 +634,7 @@ pub fn apply_unset_rpki_cache_setting(
     let body = bgp_body_mut(shell)?;
     let rpki = body
         .rpki_caches_mut()
-        .find(|rpki| rpki.address == addr)
+        .find(|rpki| rpki.addr == addr)
         .ok_or_else(|| format!("rpki-cache {} not found", addr))?;
     if !remove_stmts(&mut rpki.items, |stmt| stmt.key() == key) {
         return Err(format!("{} not set on rpki-cache {}", key.as_str(), addr));
@@ -800,15 +800,15 @@ fn bmp_server_mut<'a>(
     body: &'a mut BgpServiceBody,
     addr: &str,
 ) -> Result<&'a mut BmpServerBlock, String> {
-    if !body.bmp_servers().any(|bmp| bmp.address == addr) {
+    if !body.bmp_servers().any(|bmp| bmp.addr == addr) {
         let bmp = BmpServerBlock {
-            address: addr.to_string(),
+            addr: addr.to_string(),
             items: Vec::new(),
         };
         push_block(&mut body.items, BodyStmt::BmpServer(bmp));
     }
     body.bmp_servers_mut()
-        .find(|bmp| bmp.address == addr)
+        .find(|bmp| bmp.addr == addr)
         .ok_or_else(|| format!("bmp-server {} not found", addr))
 }
 
@@ -817,15 +817,15 @@ fn rpki_cache_mut<'a>(
     body: &'a mut BgpServiceBody,
     addr: &str,
 ) -> Result<&'a mut RpkiCacheBlock, String> {
-    if !body.rpki_caches().any(|rpki| rpki.address == addr) {
+    if !body.rpki_caches().any(|rpki| rpki.addr == addr) {
         let rpki = RpkiCacheBlock {
-            address: addr.to_string(),
+            addr: addr.to_string(),
             items: Vec::new(),
         };
         push_block(&mut body.items, BodyStmt::RpkiCache(rpki));
     }
     body.rpki_caches_mut()
-        .find(|rpki| rpki.address == addr)
+        .find(|rpki| rpki.addr == addr)
         .ok_or_else(|| format!("rpki-cache {} not found", addr))
 }
 
@@ -929,12 +929,12 @@ fn flatten(root: &Root) -> Vec<String> {
             }
             BodyStmt::BmpServer(bmp) => {
                 for stmt in stmts(&bmp.items) {
-                    lines.push(format!("bmp-server {} {}", bmp.address, stmt));
+                    lines.push(format!("bmp-server {} {}", bmp.addr, stmt));
                 }
             }
             BodyStmt::RpkiCache(rpki) => {
                 for stmt in stmts(&rpki.items) {
-                    lines.push(format!("rpki-cache {} {}", rpki.address, stmt));
+                    lines.push(format!("rpki-cache {} {}", rpki.addr, stmt));
                 }
             }
             BodyStmt::BgpLs(bgp_ls) => {
@@ -1054,7 +1054,7 @@ mod tests {
             &mut shell,
             ConfigSnapshot {
                 hash: "v2".into(),
-                text: "service bgp {\n  asn 1\n  router-id 1.1.1.1\n  peer edge9 {\n    address 10.0.0.9\n    remote-as 9\n  }\n}\n".into(),
+                text: "service bgp {\n  asn 1\n  router-id 1.1.1.1\n  peer edge9 {\n    addr 10.0.0.9\n    remote-as 9\n  }\n}\n".into(),
             },
         )
         .unwrap();
@@ -1267,7 +1267,7 @@ mod tests {
         .unwrap();
 
         let body = bgp_body_mut(&mut shell).unwrap();
-        assert_eq!(body.bmp_servers().next().unwrap().address, "127.0.0.1:1790");
+        assert_eq!(body.bmp_servers().next().unwrap().addr, "127.0.0.1:1790");
         assert_eq!(
             body.bmp_servers().next().unwrap().statistics_timeout(),
             Some(60)
@@ -1543,7 +1543,7 @@ mod tests {
         lines.sort();
         let expected = vec![
             "asn 65001".to_string(),
-            "peer spine1 address fe80::2%eth0".to_string(),
+            "peer spine1 addr fe80::2%eth0".to_string(),
             "peer spine1 remote-as 65002".to_string(),
             "router-id 1.2.3.4".to_string(),
         ];

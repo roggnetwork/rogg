@@ -698,7 +698,7 @@ mod tests {
             // Lines in any order, comments and blank lines.
             "# top\n\nservice bgp {\n  router-id 1.1.1.1 # id\n\n\n  # our AS\n  asn 1\n}\n",
             // Comments after `{` and `}`, and at the end of a block.
-            "service bgp { # bgp\n  asn 1\n  router-id 1.1.1.1\n  peer p1 {\n    address 10.0.0.1\n    # last\n  } # p1\n}\n",
+            "service bgp { # bgp\n  asn 1\n  router-id 1.1.1.1\n  peer p1 {\n    addr 10.0.0.1\n    # last\n  } # p1\n}\n",
             // Statements on the line of the brace.
             "service bgp { asn 1\n  router-id 1.1.1.1 }",
             // Nested blocks.
@@ -713,8 +713,8 @@ mod tests {
     #[test]
     fn test_remove_leaves_one_blank_line() {
         let head = "service bgp {\n  asn 1\n  router-id 1.1.1.1\n";
-        let p1 = "\n  # upstream\n  peer p1 {\n    address 10.0.0.1\n  }\n";
-        let p2 = "\n  peer p2 {\n    address 10.0.0.2\n  }\n";
+        let p1 = "\n  # upstream\n  peer p1 {\n    addr 10.0.0.1\n  }\n";
+        let p2 = "\n  peer p2 {\n    addr 10.0.0.2\n  }\n";
         let cases = [
             // Between two blocks.
             (format!("{head}{p1}{p2}}}"), format!("{head}{p2}}}")),

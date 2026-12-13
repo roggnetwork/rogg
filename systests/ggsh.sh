@@ -89,11 +89,13 @@ poll_until "peer2 gRPC not ready" 10 "$GGSH --bgp-addr $P2_GRPC show bgp summary
 
 echo "Adding peers..."
 ggsh_configure "$P1_GRPC" \
-    "peer peer2 address 127.0.0.2" \
+    "peer peer2 addr 127.0.0.2" \
+    "peer peer2 local-addr 127.0.0.1" \
     "peer peer2 remote-as 65001" \
     "peer peer2 port 14179"
 ggsh_configure "$P2_GRPC" \
-    "peer peer1 address 127.0.0.1" \
+    "peer peer1 addr 127.0.0.1" \
+    "peer peer1 local-addr 127.0.0.2" \
     "peer peer1 remote-as 65001" \
     "peer peer1 port 14179"
 

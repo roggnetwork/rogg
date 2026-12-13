@@ -175,7 +175,7 @@ impl BmpTask {
                 peer_ip,
                 peer_as,
                 peer_bgp_id,
-                local_address,
+                local_addr,
                 local_port,
                 remote_port,
                 sent_open,
@@ -191,7 +191,7 @@ impl BmpTask {
                     false, // post_policy
                     *use_4byte_asn,
                     Some(SystemTime::now()),
-                    *local_address,
+                    *local_addr,
                     *local_port,
                     *remote_port,
                     sent_open.clone(),

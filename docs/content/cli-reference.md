@@ -66,7 +66,7 @@ ggsh> configure
 ggsh(config)> service bgp
 ggsh(config-bgp)> asn 65000
 ggsh(config-bgp)> router-id 1.1.1.1
-ggsh(config-bgp)> peer upstream1 address 192.168.1.1
+ggsh(config-bgp)> peer upstream1 addr 192.168.1.1
 ggsh(config-bgp)> peer upstream1 remote-as 65001
 ggsh(config-bgp)> peer upstream1 family ipv4 unicast import policy customers
 ggsh(config-bgp)> commit
@@ -98,11 +98,12 @@ originate <prefix> nexthop <addr>
 ### Peer
 
 ```
-peer <name> address <ip>[%<interface>]
+peer <name> addr <ip>[%<interface>]
 peer <name> remote-as <ASN>
 peer <name> port <u16>
 peer <name> md5-key-file <path>
 peer <name> ttl-min <u8>
+peer <name> local-addr <ip>
 peer <name> next-hop-self <bool>
 peer <name> passive <bool>
 peer <name> rr-client <bool>
@@ -191,7 +192,7 @@ echo show bgp routes | ggsh
 ggsh <<EOF
 configure
 service bgp
-peer peer2 address 10.0.0.2
+peer peer2 addr 10.0.0.2
 peer peer2 remote-as 65001
 peer peer2 port 179
 commit

@@ -28,16 +28,7 @@ jobs:
       run: make setup
 
     - name: Run tests
-      run: make test
-
-    - name: Run system tests
-      run: make systest
-
-    - name: Run ggsh system tests
-      run: make systest-ggsh
-
-    - name: Run Linux system tests
-      run: make systest-linux
+      run: make ci
 
   loadtest:
     runs-on: ubuntu-latest

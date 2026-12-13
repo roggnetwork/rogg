@@ -132,11 +132,11 @@ fn route_to_proto(route: Route) -> ProtoRoute {
     let key = match &route.key {
         RouteKey::Prefix(IpNetwork::V4(v4)) => Some(proto::route::Key::Prefix(format!(
             "{}/{}",
-            v4.address, v4.prefix_length
+            v4.addr, v4.prefix_length
         ))),
         RouteKey::Prefix(IpNetwork::V6(v6)) => Some(proto::route::Key::Prefix(format!(
             "{}/{}",
-            v6.address, v6.prefix_length
+            v6.addr, v6.prefix_length
         ))),
         RouteKey::LinkState(nlri) => Some(proto::route::Key::LsNlri(Box::new(
             proto_ls::ls_nlri_to_proto(nlri),
@@ -174,7 +174,7 @@ fn route_to_proto(route: Route) -> ProtoRoute {
                 .collect(),
             next_hop: path.next_hop().global_addr().to_string(),
             link_local_next_hop: path.next_hop().link_local().map(|addr| addr.to_string()),
-            peer_address: path
+            peer_addr: path
                 .source()
                 .peer_ip()
                 .map(|ip| ip.to_string())
@@ -223,7 +223,7 @@ fn route_to_proto(route: Route) -> ProtoRoute {
             remote_path_id: path.remote_path_id,
             aggregator: path.aggregator().map(|agg| proto::Aggregator {
                 asn: agg.asn,
-                ip_address: agg.ip_addr.to_string(),
+                ip_addr: agg.ip_addr.to_string(),
             }),
             rpki_validation: match path.rpki_state {
                 RpkiValidation::NotFound => proto::RpkiValidation::RpkiNotFound,
@@ -321,7 +321,7 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
 
     Ok(PeerConfig {
         name: String::new(),
-        address: String::new(),
+        addr: String::new(),
         port: cfg.port.map(|p| p as u16).unwrap_or(defaults.port),
         idle_hold_time_secs: cfg.idle_hold_time_secs.or(defaults.idle_hold_time_secs),
         damp_peer_oscillations: cfg
@@ -352,6 +352,13 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
         next_hop_self: cfg.next_hop_self.unwrap_or(defaults.next_hop_self),
         graceful_shutdown: cfg.graceful_shutdown.unwrap_or(defaults.graceful_shutdown),
         ttl_min: cfg.ttl_min.map(|v| v as u8).or(defaults.ttl_min),
+        local_addr: match cfg.local_addr {
+            Some(addr) => Some(
+                addr.parse()
+                    .map_err(|_| format!("invalid local_addr: {}", addr))?,
+            ),
+            None => defaults.local_addr,
+        },
         llgr: proto_to_llgr_config(cfg.llgr)?,
         send_rpki_community: cfg
             .send_rpki_community
@@ -484,6 +491,7 @@ fn peer_config_to_proto(config: &PeerConfig) -> ProtoSessionConfig {
         next_hop_self: Some(config.next_hop_self),
         graceful_shutdown: Some(config.graceful_shutdown),
         ttl_min: config.ttl_min.map(|v| v as u32),
+        local_addr: config.local_addr.map(|ip| ip.to_string()),
         llgr,
         send_rpki_community: Some(config.send_rpki_community),
         extended_next_hop: Some(config.extended_next_hop),
@@ -545,16 +553,17 @@ fn reply(result: Result<(), Error>, ok_message: impl FnOnce() -> String) -> (boo
 }
 
 fn parse_peer_addr(addr: &str) -> Result<IpAddr, String> {
-    addr.parse()
+    addr.parse::<IpAddr>()
+        .map(|ip| ip.to_canonical())
         .map_err(|_| format!("invalid peer address: {}", addr))
 }
 
-fn rib_from_proto(rib_type: Option<i32>, peer_address: Option<String>) -> Result<Table, String> {
+fn rib_from_proto(rib_type: Option<i32>, peer_addr: Option<String>) -> Result<Table, String> {
     let rib_type = rib_type
         .and_then(|t| proto::RibType::try_from(t).ok())
         .unwrap_or(proto::RibType::Global);
     let peer = |name: &str| {
-        let addr = peer_address
+        let addr = peer_addr
             .as_deref()
             .ok_or_else(|| format!("peer_address required for {}", name))?;
         parse_peer_addr(addr)
@@ -575,7 +584,7 @@ fn unix_ms(time: SystemTime) -> u64 {
 fn peer_to_proto(peer: GetPeersResponse) -> ProtoPeer {
     ProtoPeer {
         name: peer.name,
-        address: peer.address,
+        addr: peer.addr,
         asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
         state: to_proto_state(peer.state),
         admin_state: to_proto_admin_state(peer.admin_state),
@@ -708,9 +717,9 @@ impl BgpService for BgpGrpcService {
             }
         }
 
-        let addr = parse_peer_addr(&inner.address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&inner.addr).map_err(Status::invalid_argument)?;
         let mut config = proto_to_peer_config(inner.config).map_err(Status::invalid_argument)?;
-        config.address = addr.to_string();
+        config.addr = addr.to_string();
         config.name = inner.name;
         let (success, message) = reply(self.server.add_peer(config).await, || {
             format!("Peer {} added", addr)
@@ -722,8 +731,7 @@ impl BgpService for BgpGrpcService {
         &self,
         request: Request<RemovePeerRequest>,
     ) -> Result<Response<RemovePeerResponse>, Status> {
-        let addr =
-            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&request.into_inner().addr).map_err(Status::invalid_argument)?;
         let (success, message) = reply(self.server.remove_peer(addr).await, || {
             format!("Peer {} removed", addr)
         });
@@ -734,8 +742,7 @@ impl BgpService for BgpGrpcService {
         &self,
         request: Request<DisablePeerRequest>,
     ) -> Result<Response<DisablePeerResponse>, Status> {
-        let addr =
-            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&request.into_inner().addr).map_err(Status::invalid_argument)?;
         self.server.disable_peer(addr).await?;
         Ok(Response::new(DisablePeerResponse {}))
     }
@@ -744,8 +751,7 @@ impl BgpService for BgpGrpcService {
         &self,
         request: Request<EnablePeerRequest>,
     ) -> Result<Response<EnablePeerResponse>, Status> {
-        let addr =
-            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&request.into_inner().addr).map_err(Status::invalid_argument)?;
         self.server.enable_peer(addr).await?;
         Ok(Response::new(EnablePeerResponse {}))
     }
@@ -755,7 +761,7 @@ impl BgpService for BgpGrpcService {
         request: Request<ResetPeerRequest>,
     ) -> Result<Response<ResetPeerResponse>, Status> {
         let req = request.into_inner();
-        let addr = parse_peer_addr(&req.address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&req.addr).map_err(Status::invalid_argument)?;
 
         let reset_type = match proto::ResetType::try_from(req.reset_type) {
             Ok(proto::ResetType::SoftIn) => ResetType::SoftIn,
@@ -802,13 +808,12 @@ impl BgpService for BgpGrpcService {
         &self,
         request: Request<GetPeerRequest>,
     ) -> Result<Response<GetPeerResponse>, Status> {
-        let addr =
-            parse_peer_addr(&request.into_inner().address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&request.into_inner().addr).map_err(Status::invalid_argument)?;
         let peer = self.server.peer(addr).await?;
 
         let proto_peer = ProtoPeer {
             name: peer.name.clone(),
-            address: peer.address.clone(),
+            addr: peer.addr.clone(),
             asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
             state: to_proto_state(peer.state),
             admin_state: to_proto_admin_state(peer.admin_state),
@@ -917,19 +922,19 @@ impl BgpService for BgpGrpcService {
                         message: "Invalid prefix format, expected CIDR".to_string(),
                     }));
                 }
-                let address: IpAddr = parts[0]
+                let addr: IpAddr = parts[0]
                     .parse()
                     .map_err(|_| Status::invalid_argument("Invalid IP address"))?;
                 let prefix_length: u8 = parts[1]
                     .parse()
                     .map_err(|_| Status::invalid_argument("Invalid prefix length"))?;
-                let prefix = match address {
+                let prefix = match addr {
                     IpAddr::V4(ipv4) => IpNetwork::V4(Ipv4Net {
-                        address: ipv4,
+                        addr: ipv4,
                         prefix_length,
                     }),
                     IpAddr::V6(ipv6) => IpNetwork::V6(Ipv6Net {
-                        address: ipv6,
+                        addr: ipv6,
                         prefix_length,
                     }),
                 };
@@ -955,7 +960,7 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<ListRoutesResponse>, Status> {
         let req = request.into_inner();
         let table =
-            rib_from_proto(req.rib_type, req.peer_address).map_err(Status::invalid_argument)?;
+            rib_from_proto(req.rib_type, req.peer_addr).map_err(Status::invalid_argument)?;
         let routes = self
             .server
             .routes(table, AfiSafi::from_raw(req.afi, req.safi))
@@ -971,7 +976,7 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<Self::ListRoutesStreamStream>, Status> {
         let req = request.into_inner();
         let table =
-            rib_from_proto(req.rib_type, req.peer_address).map_err(Status::invalid_argument)?;
+            rib_from_proto(req.rib_type, req.peer_addr).map_err(Status::invalid_argument)?;
         let routes = self
             .server
             .routes_stream(table, AfiSafi::from_raw(req.afi, req.safi))
@@ -1036,7 +1041,7 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<AddBmpServerResponse>, Status> {
         let inner = request.into_inner();
         let addr: SocketAddr = inner
-            .address
+            .addr
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid BMP server address: {}", e)))?;
         let (success, message) = reply(
@@ -1053,7 +1058,7 @@ impl BgpService for BgpGrpcService {
         request: Request<RemoveBmpServerRequest>,
     ) -> Result<Response<RemoveBmpServerResponse>, Status> {
         let addr: SocketAddr =
-            request.into_inner().address.parse().map_err(|e| {
+            request.into_inner().addr.parse().map_err(|e| {
                 Status::invalid_argument(format!("invalid BMP server address: {}", e))
             })?;
         let (success, message) = reply(self.server.remove_bmp_server(addr).await, || {
@@ -1066,8 +1071,8 @@ impl BgpService for BgpGrpcService {
         &self,
         _request: Request<ListBmpServersRequest>,
     ) -> Result<Response<ListBmpServersResponse>, Status> {
-        let addresses = self.server.bmp_servers().await?;
-        Ok(Response::new(ListBmpServersResponse { addresses }))
+        let addrs = self.server.bmp_servers().await?;
+        Ok(Response::new(ListBmpServersResponse { addrs }))
     }
 
     async fn add_rpki_cache(
@@ -1076,7 +1081,7 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<AddRpkiCacheResponse>, Status> {
         let inner = request.into_inner();
         let addr: SocketAddr = inner
-            .address
+            .addr
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid address: {}", e)))?;
 
@@ -1101,7 +1106,7 @@ impl BgpService for BgpGrpcService {
         }
 
         let config = RpkiCacheConfig {
-            address: addr.to_string(),
+            addr: addr.to_string(),
             preference: inner.preference.map(|p| p as u8).unwrap_or(0),
             transport,
             ssh_username: inner.ssh_username,
@@ -1124,7 +1129,7 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<RemoveRpkiCacheResponse>, Status> {
         let addr: SocketAddr = request
             .into_inner()
-            .address
+            .addr
             .parse()
             .map_err(|e| Status::invalid_argument(format!("invalid address: {}", e)))?;
         let (success, message) = reply(self.server.remove_rpki_cache(addr).await, || {
@@ -1142,7 +1147,7 @@ impl BgpService for BgpGrpcService {
         let proto_caches = caches
             .into_iter()
             .map(|cache| RpkiCacheInfo {
-                address: cache.address.to_string(),
+                addr: cache.addr.to_string(),
                 preference: cache.preference as u32,
                 transport: cache.transport_name.to_string(),
                 session_active: cache.session_active,
@@ -1280,10 +1285,7 @@ impl BgpService for BgpGrpcService {
     ) -> Result<Response<SetPolicyAssignmentResponse>, Status> {
         let inner = request.into_inner();
 
-        let peer_addr = inner
-            .peer_address
-            .parse::<IpAddr>()
-            .map_err(|_| Status::invalid_argument("invalid peer address"))?;
+        let peer_addr = parse_peer_addr(&inner.peer_addr).map_err(Status::invalid_argument)?;
 
         let direction = match inner.direction.as_str() {
             "import" => PolicyDirection::Import,
@@ -1318,7 +1320,7 @@ impl BgpService for BgpGrpcService {
         request: Request<SetPeerGracefulShutdownRequest>,
     ) -> Result<Response<SetPeerGracefulShutdownResponse>, Status> {
         let inner = request.into_inner();
-        let addr = parse_peer_addr(&inner.address).map_err(Status::invalid_argument)?;
+        let addr = parse_peer_addr(&inner.addr).map_err(Status::invalid_argument)?;
         self.server
             .set_peer_graceful_shutdown(addr, inner.enabled)
             .await?;
@@ -1350,6 +1352,23 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(config.ttl_min, *expected);
+        }
+    }
+
+    #[test]
+    fn test_proto_to_peer_config_local_addr() {
+        // (input, expected local address, or None for an error)
+        let cases = [
+            (None, Some(None)),
+            (Some("10.0.0.1"), Some(Some("10.0.0.1".parse().unwrap()))),
+            (Some("bogus"), None),
+        ];
+        for (input, expected) in cases {
+            let config = proto_to_peer_config(Some(SessionConfig {
+                local_addr: input.map(String::from),
+                ..Default::default()
+            }));
+            assert_eq!(config.ok().map(|cfg| cfg.local_addr), expected);
         }
     }
 

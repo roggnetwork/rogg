@@ -68,18 +68,15 @@ async fn test_max_prefix_limit() {
 
         // Server2 connects to Server1 with max_prefix limit of 2
         server2
-            .client
-            .add_peer(
-                "127.0.0.1".to_string(),
-                Some(SessionConfig {
-                    port: Some(server1.bgp_port as u32),
+            .add_peer_with_config(
+                &server1,
+                SessionConfig {
                     max_prefix: Some(MaxPrefixSetting { limit: 2, action }),
                     allow_automatic_stop,
                     ..Default::default()
-                }),
+                },
             )
-            .await
-            .expect("Failed to add peer");
+            .await;
 
         // RFC 8212: eBGP peers need explicit accept-all policies
         apply_permit_all_routes(&server1, &server2).await;
@@ -112,8 +109,8 @@ async fn test_max_prefix_limit() {
                     verify_peers(
                         &server2,
                         vec![Peer {
-                            name: server1.address.to_string(),
-                            address: server1.address.to_string(),
+                            name: server1.addr.to_string(),
+                            addr: server1.addr.to_string(),
                             asn: 0, // Cleared on disconnect
                             state: BgpState::Idle.into(),
                             admin_state: AdminState::PrefixLimitExceeded.into(),
@@ -139,7 +136,7 @@ async fn test_max_prefix_limit() {
                 .expect("Failed to remove route");
             server2
                 .client
-                .enable_peer(server1.address.to_string())
+                .enable_peer(server1.addr.to_string())
                 .await
                 .expect("Failed to enable peer");
             poll_until(
@@ -162,7 +159,7 @@ async fn test_max_prefix_limit() {
             // Verify no CEASE notification was sent
             poll_peer_stats(
                 &server2,
-                &server1.address.to_string(),
+                &server1.addr.to_string(),
                 ExpectedStats {
                     notification_sent: Some(0),
                     ..Default::default()
@@ -261,7 +258,7 @@ async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
             .await;
             poll_peer_stats(
                 &server2,
-                &server1.address.to_string(),
+                &server1.addr.to_string(),
                 ExpectedStats {
                     min_update_received: Some(count as u64 + 1),
                     ..Default::default()
@@ -451,10 +448,7 @@ async fn test_remove_peer_sends_cease_notification() {
         assert_metric(
             &server,
             metrics::TCP_CONNECTION_COUNT,
-            &[
-                ("Peer", &peer.address.to_string()),
-                ("Direction", direction),
-            ],
+            &[("Peer", &peer.addr.to_string()), ("Direction", direction)],
             &[],
         )
         .await;
@@ -468,7 +462,7 @@ async fn test_remove_peer_sends_cease_notification() {
 
         server
             .client
-            .remove_peer(peer.address.to_string())
+            .remove_peer(peer.addr.to_string())
             .await
             .unwrap();
 
@@ -523,7 +517,7 @@ async fn test_disable_peer_sends_admin_shutdown() {
 
     server
         .client
-        .disable_peer(peer.address.to_string())
+        .disable_peer(peer.addr.to_string())
         .await
         .expect("Failed to disable peer");
 

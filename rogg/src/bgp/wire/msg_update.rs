@@ -1526,14 +1526,14 @@ mod tests {
     fn test_new_withdraws_fit_max_message_size() {
         let ipv4 = |i: u32| Nlri {
             prefix: IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
+                addr: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
                 prefix_length: 24,
             }),
             path_id: None,
         };
         let ipv6 = |i: u32| Nlri {
             prefix: IpNetwork::V6(Ipv6Net {
-                address: Ipv6Addr::from((0x2001_0db8_u128 << 96) + (u128::from(i) << 80)),
+                addr: Ipv6Addr::from((0x2001_0db8_u128 << 96) + (u128::from(i) << 80)),
                 prefix_length: 48,
             }),
             path_id: Some(i),
@@ -1569,13 +1569,13 @@ mod tests {
     fn test_new_announces_fit_max_message_size() {
         let ipv4 = |i: u32| {
             IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
+                addr: Ipv4Addr::from(0x0a00_0000 + (i << 8)),
                 prefix_length: 24,
             })
         };
         let ipv6 = |i: u32| {
             IpNetwork::V6(Ipv6Net {
-                address: Ipv6Addr::from((0x2001_0db8_u128 << 96) + (u128::from(i) << 80)),
+                addr: Ipv6Addr::from((0x2001_0db8_u128 << 96) + (u128::from(i) << 80)),
                 prefix_length: 48,
             })
         };
@@ -1863,7 +1863,7 @@ mod tests {
             // Verify combined NLRI (traditional 40.0.0.0/8 + MP_REACH 10.0.0.0/8)
             let mut nlri = parsed.nlri_list();
             nlri.sort_by_key(|entry| match &entry.prefix {
-                IpNetwork::V4(v4) => v4.address,
+                IpNetwork::V4(v4) => v4.addr,
                 IpNetwork::V6(_) => Ipv4Addr::new(0, 0, 0, 0),
             });
             assert_eq!(
@@ -1879,7 +1879,7 @@ mod tests {
             // Verify combined withdrawn (traditional 30.0.0.0/8 + MP_UNREACH 20.0.0.0/8)
             let mut withdrawn = parsed.withdrawn_routes();
             withdrawn.sort_by_key(|entry| match &entry.prefix {
-                IpNetwork::V4(v4) => v4.address,
+                IpNetwork::V4(v4) => v4.addr,
                 IpNetwork::V6(_) => Ipv4Addr::new(0, 0, 0, 0),
             });
             assert_eq!(
@@ -2461,7 +2461,7 @@ mod tests {
     fn test_update_message_ipv6_encode_decode() {
         // Create an UPDATE message with IPv6 routes
         let ipv6_prefix = IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         });
 
@@ -2775,16 +2775,16 @@ mod tests {
     fn test_addpath_roundtrip() {
         let ipv4_prefixes = vec![
             IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 0, 0),
+                addr: Ipv4Addr::new(10, 0, 0, 0),
                 prefix_length: 24,
             }),
             IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(192, 168, 1, 0),
+                addr: Ipv4Addr::new(192, 168, 1, 0),
                 prefix_length: 24,
             }),
         ];
         let ipv6_prefixes = vec![IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         })];
 
@@ -2830,14 +2830,14 @@ mod tests {
             (
                 "ipv4",
                 vec![IpNetwork::V4(Ipv4Net {
-                    address: Ipv4Addr::new(10, 0, 0, 0),
+                    addr: Ipv4Addr::new(10, 0, 0, 0),
                     prefix_length: 24,
                 })],
             ),
             (
                 "ipv6",
                 vec![IpNetwork::V6(Ipv6Net {
-                    address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+                    addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
                     prefix_length: 32,
                 })],
             ),
@@ -2863,11 +2863,11 @@ mod tests {
     #[test]
     fn test_nlri_prefixes() {
         let prefix_10 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 8,
         });
         let prefix_20 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(20, 0, 0, 0),
+            addr: Ipv4Addr::new(20, 0, 0, 0),
             prefix_length: 8,
         });
 

@@ -48,7 +48,7 @@ use crate::conf::language_bgp::{
 use crate::net::IpNetwork;
 use crate::telemetry::{EmfSink, JsonSink, Sink, Unit};
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,10 +63,9 @@ pub(crate) struct ValidatedConfig {
 pub(crate) async fn commit_config(
     server: &mut BgpServer,
     body: BgpServiceBody,
-    bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let start = Instant::now();
-    let result = apply_body(server, body, bind_addr).await;
+    let result = apply_body(server, body).await;
     let name = if result.is_ok() {
         metrics::CONFIG_RELOAD_SUCCESS_COUNT
     } else {
@@ -88,27 +87,22 @@ pub(crate) async fn commit_config(
 pub(crate) async fn change_config(
     server: &mut BgpServer,
     edit: impl FnOnce(&mut BgpServiceBody),
-    bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let mut body = server.config_body.clone();
     edit(&mut body);
     if body == server.config_body {
         return Ok(());
     }
-    apply_body(server, body, bind_addr).await
+    apply_body(server, body).await
 }
 
 /// Validate, write and apply a `service bgp` block. A failed validation or
 /// write changes nothing.
-async fn apply_body(
-    server: &mut BgpServer,
-    body: BgpServiceBody,
-    bind_addr: SocketAddr,
-) -> Result<(), Error> {
+async fn apply_body(server: &mut BgpServer, body: BgpServiceBody) -> Result<(), Error> {
     let new_config = BgpConfig::from_body(&body).map_err(Error::InvalidArgument)?;
     let validated = validate_config(&server.config, new_config)?;
     write_config(server, &block_text(&body))?;
-    apply_config(server, validated, body, bind_addr).await;
+    apply_config(server, validated, body).await;
     Ok(())
 }
 
@@ -152,17 +146,12 @@ fn write_config(server: &BgpServer, text: &str) -> Result<(), Error> {
 
 /// Apply a validated config, written as `body`, in memory. Runtime
 /// failures, such as a listener bind, are logged.
-async fn apply_config(
-    server: &mut BgpServer,
-    validated: ValidatedConfig,
-    body: BgpServiceBody,
-    bind_addr: SocketAddr,
-) {
+async fn apply_config(server: &mut BgpServer, validated: ValidatedConfig, body: BgpServiceBody) {
     let ValidatedConfig { config, policy_ctx } = validated;
     server.config_body = body;
     let old_config = server.config.clone();
     server.policy_ctx = policy_ctx;
-    let changed_policy_peers = server.reconfigure_peers(&config, bind_addr).await;
+    let changed_policy_peers = server.reconfigure_peers(&config).await;
     server
         .reconfigure_originate_routes(&old_config, &config)
         .await;
@@ -264,7 +253,6 @@ pub(crate) async fn save_originates(
     server: &mut BgpServer,
     ip_entries: Vec<(IpNetwork, OriginateRoute)>,
     ls_entries: Vec<(LsNlri, OriginateLsRoute)>,
-    bind_addr: SocketAddr,
 ) -> Result<(), Error> {
     let identifier = server.config.bgp_ls.instance_id;
     info!(
@@ -285,7 +273,7 @@ pub(crate) async fn save_originates(
             });
         }
     };
-    change_config(server, edit, bind_addr).await
+    change_config(server, edit).await
 }
 
 /// Remove the `originate` or `originate-ls` entry for a route and save the
@@ -293,7 +281,6 @@ pub(crate) async fn save_originates(
 pub(crate) async fn remove_originate(
     server: &mut BgpServer,
     key: &RouteKey,
-    bind_addr: SocketAddr,
 ) -> Result<bool, Error> {
     let identifier = server.config.bgp_ls.instance_id;
     let mut removed = false;
@@ -305,7 +292,7 @@ pub(crate) async fn remove_originate(
             }
         });
     };
-    change_config(server, edit, bind_addr).await?;
+    change_config(server, edit).await?;
     Ok(removed)
 }
 

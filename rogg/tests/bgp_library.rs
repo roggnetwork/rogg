@@ -51,9 +51,13 @@ async fn test_peer_and_announce() {
     let port1 = bgp1.server_info().await.unwrap().listen_port;
     let port2 = bgp2.server_info().await.unwrap().listen_port;
 
-    for (bgp, peer_ip, asn, port) in [(&bgp1, ip2, 65002, port2), (&bgp2, ip1, 65001, port1)] {
+    for (bgp, local_ip, peer_ip, asn, port) in [
+        (&bgp1, ip1, ip2, 65002, port2),
+        (&bgp2, ip2, ip1, 65001, port1),
+    ] {
         bgp.add_peer(PeerConfig {
             port,
+            local_addr: Some(IpAddr::V4(local_ip)),
             ..PeerConfig::new(IpAddr::V4(peer_ip), asn)
         })
         .await

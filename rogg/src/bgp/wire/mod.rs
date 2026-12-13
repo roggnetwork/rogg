@@ -45,7 +45,7 @@ use std::net::Ipv4Addr;
 pub(crate) fn nlri_v4(a: u8, b: u8, c: u8, d: u8, len: u8, path_id: Option<u32>) -> Nlri {
     Nlri {
         prefix: IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(a, b, c, d),
+            addr: Ipv4Addr::new(a, b, c, d),
             prefix_length: len,
         }),
         path_id,
