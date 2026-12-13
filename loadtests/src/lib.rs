@@ -129,13 +129,9 @@ pub async fn bgp_handshake(
 }
 
 /// Generate sequential test routes starting from a base prefix
-pub fn generate_test_routes(
-    base_address: Ipv4Addr,
-    count: usize,
-    prefix_len: u8,
-) -> Vec<IpNetwork> {
+pub fn generate_test_routes(base_addr: Ipv4Addr, count: usize, prefix_len: u8) -> Vec<IpNetwork> {
     let mut routes = Vec::with_capacity(count);
-    let base = u32::from(base_address);
+    let base = u32::from(base_addr);
 
     // Calculate increment based on prefix length
     // For /24, increment by 256 (2^(32-24))
@@ -144,7 +140,7 @@ pub fn generate_test_routes(
     for i in 0..count {
         let addr = base.wrapping_add((i as u32).wrapping_mul(increment));
         routes.push(IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::from(addr),
+            addr: Ipv4Addr::from(addr),
             prefix_length: prefix_len,
         }));
     }
@@ -296,9 +292,9 @@ pub fn proto_path_to_rib_path(proto_path: &rogg::bgp::grpc::proto::Path) -> Resu
 
     // Parse peer address for source
     let peer_ip: IpAddr = proto_path
-        .peer_address
+        .peer_addr
         .parse()
-        .map_err(|_| format!("Invalid peer_address: {}", proto_path.peer_address))?;
+        .map_err(|_| format!("Invalid peer_address: {}", proto_path.peer_addr))?;
     // For load tests, derive bgp_id from peer_ip
     let bgp_id = match peer_ip {
         IpAddr::V4(v4) => v4,

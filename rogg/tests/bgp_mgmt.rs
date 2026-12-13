@@ -114,21 +114,21 @@ async fn test_add_peer_success() {
     )
     .await;
 
-    let peer_addr = server2.address.to_string();
+    let peer_addr = server2.addr.to_string();
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.address == peer_addr),
+        !conf.peers.iter().any(|p| p.addr == peer_addr),
         "rogg.conf must NOT contain new peer until SaveConfig; got {:?}",
-        conf.peers.iter().map(|p| &p.address).collect::<Vec<_>>()
+        conf.peers.iter().map(|p| &p.addr).collect::<Vec<_>>()
     );
 
     server1.save_config().await.unwrap();
     let conf = server1.read_conf();
     assert!(
-        conf.peers.iter().any(|p| p.address == peer_addr),
+        conf.peers.iter().any(|p| p.addr == peer_addr),
         "rogg.conf peers should include {} after save_config; got {:?}",
         peer_addr,
-        conf.peers.iter().map(|p| &p.address).collect::<Vec<_>>()
+        conf.peers.iter().map(|p| &p.addr).collect::<Vec<_>>()
     );
 }
 
@@ -161,7 +161,7 @@ async fn test_bgp_handle() {
     let server1 = start_test_server(test_config(65001, 1)).await;
     let server2 = start_test_server(test_config(65002, 2)).await;
     let bgp = &server1.bgp;
-    let peer_ip = server2.address;
+    let peer_ip = server2.addr;
     let peer_config = ConfPeerConfig {
         port: server2.bgp_port,
         ..ConfPeerConfig::new(peer_ip, 65002)
@@ -309,21 +309,21 @@ async fn test_remove_peer_not_found() {
 #[tokio::test]
 async fn test_remove_peer_success() {
     let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
-    let peer_addr = server2.address.to_string();
+    let peer_addr = server2.addr.to_string();
 
     let peers = server1.client.get_peers().await.unwrap();
     assert_eq!(peers.len(), 1);
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.address == peer_addr),
+        !conf.peers.iter().any(|p| p.addr == peer_addr),
         "rogg.conf must NOT contain peer until SaveConfig; got {:?}",
-        conf.peers.iter().map(|p| &p.address).collect::<Vec<_>>()
+        conf.peers.iter().map(|p| &p.addr).collect::<Vec<_>>()
     );
 
     server1.save_config().await.unwrap();
     let conf = server1.read_conf();
     assert!(
-        conf.peers.iter().any(|p| p.address == peer_addr),
+        conf.peers.iter().any(|p| p.addr == peer_addr),
         "rogg.conf should contain peer after save"
     );
 
@@ -332,14 +332,14 @@ async fn test_remove_peer_success() {
     assert_eq!(peers.len(), 0);
     let conf = server1.read_conf();
     assert!(
-        conf.peers.iter().any(|p| p.address == peer_addr),
+        conf.peers.iter().any(|p| p.addr == peer_addr),
         "rogg.conf still contains peer until next SaveConfig"
     );
 
     server1.save_config().await.unwrap();
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.address == peer_addr),
+        !conf.peers.iter().any(|p| p.addr == peer_addr),
         "rogg.conf should not contain peer after save"
     );
 }
@@ -364,7 +364,7 @@ async fn test_get_peers_with_peers() {
 
     let peers = server1.client.get_peers().await.unwrap();
     assert_eq!(peers.len(), 1);
-    assert_eq!(peers[0].address, server2.address.to_string());
+    assert_eq!(peers[0].addr, server2.addr.to_string());
     assert_eq!(peers[0].asn, server2.asn);
     assert_eq!(peers[0].state, BgpState::Established as i32);
 }
@@ -389,12 +389,12 @@ async fn test_get_peer_success() {
 
     let (peer_opt, stats_opt) = server1
         .client
-        .get_peer(server2.address.to_string())
+        .get_peer(server2.addr.to_string())
         .await
         .unwrap();
 
     let peer = peer_opt.unwrap();
-    assert_eq!(peer.address, server2.address.to_string());
+    assert_eq!(peer.addr, server2.addr.to_string());
     assert_eq!(peer.asn, server2.asn);
     assert_eq!(peer.state, BgpState::Established as i32);
 
@@ -464,7 +464,7 @@ async fn test_get_peer_stalled_peer_does_not_block_server() {
     .await;
 
     let client = hub.client.clone();
-    let stalled_addr = stalled.address.clone();
+    let stalled_addr = stalled.addr.clone();
     let get_peer = tokio::spawn(async move { client.get_peer(stalled_addr).await });
 
     let msg = build_raw_update(
@@ -595,8 +595,8 @@ async fn test_disable_enable_peer() {
         ..Default::default()
     };
     let (server1, server2) = setup_two_peered_servers(config).await;
-    let peer2 = server2.address.to_string();
-    let peer1 = server1.address.to_string();
+    let peer2 = server2.addr.to_string();
+    let peer1 = server1.addr.to_string();
 
     assert_metric(
         &server1,
@@ -609,7 +609,7 @@ async fn test_disable_enable_peer() {
     // Disable peer
     server1
         .client
-        .disable_peer(server2.address.to_string())
+        .disable_peer(server2.addr.to_string())
         .await
         .unwrap();
 
@@ -662,14 +662,14 @@ async fn test_disable_enable_peer() {
     let saved = conf
         .peers
         .iter()
-        .find(|p| p.address == server2.address.to_string())
+        .find(|p| p.addr == server2.addr.to_string())
         .expect("peer in saved config");
     assert!(saved.admin_down, "rogg.conf must record admin_down = true");
 
     // Enable peer
     server1
         .client
-        .enable_peer(server2.address.to_string())
+        .enable_peer(server2.addr.to_string())
         .await
         .unwrap();
 
@@ -702,7 +702,7 @@ async fn test_disable_enable_peer() {
     let saved = conf
         .peers
         .iter()
-        .find(|p| p.address == server2.address.to_string())
+        .find(|p| p.addr == server2.addr.to_string())
         .expect("peer in saved config");
     assert!(
         !saved.admin_down,
@@ -872,7 +872,7 @@ async fn test_list_routes_impl(use_stream: bool) {
     let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
 
     // Server2 announces routes to Server1 (empty AS_PATH = local routes)
-    let server2_addr = server2.address.to_string();
+    let server2_addr = server2.addr.to_string();
     for i in 0..5 {
         announce_route(
             &server2,
@@ -932,7 +932,7 @@ async fn test_list_routes_impl(use_stream: bool) {
     // Test 2: ADJ_IN - Should only see routes received from server2
     let adj_in_req = ListRoutesRequest {
         rib_type: Some(RibType::AdjIn as i32),
-        peer_address: Some(server2.address.to_string()),
+        peer_addr: Some(server2.addr.to_string()),
         ..Default::default()
     };
     let adj_in_routes = if use_stream {
@@ -972,7 +972,7 @@ async fn test_list_routes_impl(use_stream: bool) {
     // Test 3: ADJ_OUT - Should see routes that server1 would send to server2
     let adj_out_req = ListRoutesRequest {
         rib_type: Some(RibType::AdjOut as i32),
-        peer_address: Some(server2.address.to_string()),
+        peer_addr: Some(server2.addr.to_string()),
         ..Default::default()
     };
     let adj_out_routes = if use_stream {
@@ -996,7 +996,7 @@ async fn test_list_routes_impl(use_stream: bool) {
             expected_route(
                 &format!("10.{}.0.0/24", i),
                 PathParams {
-                    peer_address: "127.0.0.1".to_string(),
+                    peer_addr: "127.0.0.1".to_string(),
                     local_pref: None, // eBGP - no LOCAL_PREF
                     ..PathParams::from_peer(&server1)
                 },
@@ -1085,7 +1085,7 @@ async fn test_get_running_config() {
     assert_eq!(reparsed.hold_time_secs, 90);
     assert_eq!(reparsed.peers.len(), 1);
     let saved = reparsed.peers.first().unwrap();
-    assert_eq!(saved.address, "10.0.0.5");
+    assert_eq!(saved.addr, "10.0.0.5");
     assert_eq!(saved.asn, Some(65099));
 }
 
@@ -1198,10 +1198,10 @@ async fn test_extended_community_roundtrip() {
     // Verify second ext comm (IPv4)
     let second = &returned_ext_comms[1].community;
     match second {
-        Some(Community::Ipv4Address(ec)) => {
+        Some(Community::Ipv4Addr(ec)) => {
             assert!(ec.is_transitive);
             assert_eq!(ec.sub_type, 2);
-            assert_eq!(ec.address, "192.168.1.1");
+            assert_eq!(ec.addr, "192.168.1.1");
             assert_eq!(ec.local_admin, 200);
         }
         _ => panic!("Expected Ipv4Address"),
@@ -1305,7 +1305,7 @@ async fn test_peer_asn_api_fallback() {
 
     // list_peers should report configured asn when down
     let peers = server.client.get_peers().await.unwrap();
-    let peer = peers.iter().find(|p| p.address == "127.0.0.2").unwrap();
+    let peer = peers.iter().find(|p| p.addr == "127.0.0.2").unwrap();
     assert_eq!(peer.asn, 65002, "should show configured asn when down");
     assert_ne!(peer.state, BgpState::Established as i32);
 
@@ -1396,7 +1396,7 @@ async fn test_rpki_add_list_remove() {
     let msg = server
         .client
         .add_rpki_cache(AddRpkiCacheRequest {
-            address: "10.0.0.2:323".to_string(),
+            addr: "10.0.0.2:323".to_string(),
             preference: Some(5),
             ..Default::default()
         })
@@ -1407,7 +1407,7 @@ async fn test_rpki_add_list_remove() {
     // List should show the cache
     let resp = server.client.list_rpki_caches().await.unwrap();
     assert_eq!(resp.caches.len(), 1);
-    assert_eq!(resp.caches[0].address, "10.0.0.2:323");
+    assert_eq!(resp.caches[0].addr, "10.0.0.2:323");
     assert_eq!(resp.caches[0].preference, 5);
     assert_eq!(resp.caches[0].transport, "tcp");
     assert!(resp.caches[0].session_active);
@@ -1434,7 +1434,7 @@ async fn test_rpki_add_ssh_missing_fields() {
     let result = server
         .client
         .add_rpki_cache(AddRpkiCacheRequest {
-            address: "10.0.0.2:22".to_string(),
+            addr: "10.0.0.2:22".to_string(),
             transport: Some("ssh".to_string()),
             ..Default::default()
         })
@@ -1445,7 +1445,7 @@ async fn test_rpki_add_ssh_missing_fields() {
     let result = server
         .client
         .add_rpki_cache(AddRpkiCacheRequest {
-            address: "10.0.0.2:22".to_string(),
+            addr: "10.0.0.2:22".to_string(),
             transport: Some("ssh".to_string()),
             ssh_username: Some("rpki".to_string()),
             ..Default::default()
@@ -1827,15 +1827,12 @@ async fn test_rollback_restores_previous() {
     // Running config matches A.
     let after = server.read_conf();
     assert_eq!(after.bmp_servers.len(), 1);
-    assert_eq!(after.bmp_servers[0].address, conf_a.bmp_servers[0].address);
+    assert_eq!(after.bmp_servers[0].addr, conf_a.bmp_servers[0].addr);
 
     // New `.1` preserves forward history: it's the state we just left (B).
     let new_snap = server.read_snapshot(1);
     assert_eq!(new_snap.bmp_servers.len(), 2);
-    assert_eq!(
-        new_snap.bmp_servers[1].address,
-        conf_b.bmp_servers[1].address
-    );
+    assert_eq!(new_snap.bmp_servers[1].addr, conf_b.bmp_servers[1].addr);
 }
 
 #[tokio::test]
@@ -1870,7 +1867,7 @@ async fn test_apply_failure_no_revert() {
     let after = server.read_conf();
     assert_eq!(after.bmp_servers.len(), 1);
     assert_eq!(
-        after.bmp_servers[0].address, before.bmp_servers[0].address,
+        after.bmp_servers[0].addr, before.bmp_servers[0].addr,
         "failed commit must not mutate rogg.conf"
     );
     assert!(
@@ -2079,7 +2076,7 @@ async fn test_ggsh_set_then_commit_persists() {
     assert_eq!(after.peers.len(), 1, "peer added");
     let added = after.peers.first().unwrap();
     assert_eq!(added.name, "peer1");
-    assert_eq!(added.address, "10.0.0.1");
+    assert_eq!(added.addr, "10.0.0.1");
     assert_eq!(added.asn, Some(65002));
     assert!(added.next_hop_self);
 
@@ -2124,7 +2121,7 @@ async fn test_config_originate_route() {
             prefix,
             PathParams {
                 next_hop: nexthop.to_string(),
-                peer_address: "127.0.0.1".to_string(),
+                peer_addr: "127.0.0.1".to_string(),
                 local_pref: Some(100),
                 ..Default::default()
             },

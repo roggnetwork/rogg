@@ -35,9 +35,9 @@
 //! ```
 
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
-use crate::conf::bgp::{parse_peer_address, Afi, Safi, TransportType};
+use crate::conf::bgp::{parse_peer_addr, Afi, Safi, TransportType};
 use crate::conf::language::{
     expect_close_brace, expect_open_brace, expect_word, finish_statement, parse_err, peek_kind,
     skip_newlines, take_word, ParseError, Token, TokenKind,
@@ -81,6 +81,7 @@ pub enum Setting {
     Port(u16),
     Md5KeyFile(String),
     TtlMin(u8),
+    LocalAddr(IpAddr),
     NextHopSelf(bool),
     Passive(bool),
     RrClient(bool),
@@ -108,7 +109,7 @@ pub struct OriginateRoute {
     pub nexthop: String,
 }
 
-/// `peer <NAME> { address <ADDRESS> ... }` block.
+/// `peer <NAME> { addr <ADDRESS> ... }` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerBlock {
     pub name: String,
@@ -335,7 +336,7 @@ pub struct LargeCommunitySetBlock {
 /// `bmp-server <ADDR> { ... }` block. Mirrors `conf::bgp::BmpConfig`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BmpServerBlock {
-    pub address: String,
+    pub addr: String,
     pub statistics_timeout: Option<u64>,
 }
 
@@ -371,7 +372,7 @@ pub struct PrometheusBlock {
 /// `rpki-cache <ADDR> { ... }` block. Mirrors `conf::bgp::RpkiCacheConfig`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RpkiCacheBlock {
-    pub address: String,
+    pub addr: String,
     pub preference: Option<u8>,
     pub transport: Option<TransportType>,
     pub ssh_username: Option<String>,
@@ -396,11 +397,12 @@ impl fmt::Display for Setting {
             Setting::SysName(v) => write!(f, "sys-name {}", quote_if_needed(v)),
             Setting::SysDescr(v) => write!(f, "sys-descr {}", quote_if_needed(v)),
             Setting::EnhancedRrStaleTtl(v) => write!(f, "enhanced-rr-stale-ttl {}", v),
-            Setting::Address(v) => write!(f, "address {}", v),
+            Setting::Address(v) => write!(f, "addr {}", v),
             Setting::RemoteAs(v) => write!(f, "remote-as {}", v),
             Setting::Port(v) => write!(f, "port {}", v),
             Setting::Md5KeyFile(v) => write!(f, "md5-key-file {}", v),
             Setting::TtlMin(v) => write!(f, "ttl-min {}", v),
+            Setting::LocalAddr(v) => write!(f, "local-addr {}", v),
             Setting::NextHopSelf(v) => write!(f, "next-hop-self {}", v),
             Setting::Passive(v) => write!(f, "passive {}", v),
             Setting::RrClient(v) => write!(f, "rr-client {}", v),
@@ -700,7 +702,7 @@ impl fmt::Display for TelemetryBlock {
 
 impl fmt::Display for BmpServerBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "bmp-server {} {{", self.address)?;
+        writeln!(f, "bmp-server {} {{", self.addr)?;
         if let Some(v) = self.statistics_timeout {
             writeln!(f, "  statistics-timeout {}", v)?;
         }
@@ -710,7 +712,7 @@ impl fmt::Display for BmpServerBlock {
 
 impl fmt::Display for RpkiCacheBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "rpki-cache {} {{", self.address)?;
+        writeln!(f, "rpki-cache {} {{", self.addr)?;
         if let Some(v) = self.preference {
             writeln!(f, "  preference {}", v)?;
         }
@@ -890,11 +892,12 @@ impl Setting {
             "sys-name" => Setting::SysName(parse_value(key, value)?),
             "sys-descr" => Setting::SysDescr(parse_value(key, value)?),
             "enhanced-rr-stale-ttl" => Setting::EnhancedRrStaleTtl(parse_value(key, value)?),
-            "address" => Setting::Address(parse_value(key, value)?),
+            "addr" => Setting::Address(parse_value(key, value)?),
             "remote-as" => Setting::RemoteAs(parse_value(key, value)?),
             "port" => Setting::Port(parse_value(key, value)?),
             "md5-key-file" => Setting::Md5KeyFile(parse_value(key, value)?),
             "ttl-min" => Setting::TtlMin(parse_value(key, value)?),
+            "local-addr" => Setting::LocalAddr(parse_value(key, value)?),
             "next-hop-self" => Setting::NextHopSelf(parse_value(key, value)?),
             "passive" => Setting::Passive(parse_value(key, value)?),
             "rr-client" => Setting::RrClient(parse_value(key, value)?),
@@ -1033,22 +1036,22 @@ pub(crate) fn parse_bgp_body(
                     .push(parse_large_community_set_block(name, tokens, pos)?);
             }
             "bmp-server" => {
-                let address = expect_word(tokens, pos)
+                let addr = expect_word(tokens, pos)
                     .map_err(|_| parse_err(line, "bmp-server requires an address"))?
                     .0;
                 skip_newlines(tokens, pos);
                 expect_open_brace(tokens, pos)?;
                 body.bmp_servers
-                    .push(parse_bmp_server_block(address, tokens, pos)?);
+                    .push(parse_bmp_server_block(addr, tokens, pos)?);
             }
             "rpki-cache" => {
-                let address = expect_word(tokens, pos)
+                let addr = expect_word(tokens, pos)
                     .map_err(|_| parse_err(line, "rpki-cache requires an address"))?
                     .0;
                 skip_newlines(tokens, pos);
                 expect_open_brace(tokens, pos)?;
                 body.rpki_caches
-                    .push(parse_rpki_cache_block(address, tokens, pos)?);
+                    .push(parse_rpki_cache_block(addr, tokens, pos)?);
             }
             "bgp-ls" => {
                 if body.bgp_ls.is_some() {
@@ -1765,12 +1768,12 @@ where
 }
 
 fn parse_bmp_server_block(
-    address: String,
+    addr: String,
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<BmpServerBlock, ParseError> {
     let mut block = BmpServerBlock {
-        address,
+        addr,
         statistics_timeout: None,
     };
     loop {
@@ -1984,12 +1987,12 @@ fn parse_prometheus_block(
 }
 
 fn parse_rpki_cache_block(
-    address: String,
+    addr: String,
     tokens: &[Token],
     pos: &mut usize,
 ) -> Result<RpkiCacheBlock, ParseError> {
     let mut block = RpkiCacheBlock {
-        address,
+        addr,
         ..RpkiCacheBlock::default()
     };
     loop {
@@ -2066,7 +2069,7 @@ impl ValueKind {
             ValueKind::Asn => token.parse::<u32>().is_ok(),
             ValueKind::Ipv4 => token.parse::<std::net::Ipv4Addr>().is_ok(),
             ValueKind::IpAddr => token.parse::<std::net::IpAddr>().is_ok(),
-            ValueKind::PeerAddr => parse_peer_address(token).is_ok(),
+            ValueKind::PeerAddr => parse_peer_addr(token).is_ok(),
             ValueKind::AddrPort => token.parse::<std::net::SocketAddr>().is_ok(),
             ValueKind::Prefix => token.contains('/'),
             ValueKind::Afi => matches!(token, "ipv4" | "ipv6" | "ls"),
@@ -2176,6 +2179,7 @@ pub enum PeerKey {
     Port,
     Md5KeyFile,
     TtlMin,
+    LocalAddr,
     NextHopSelf,
     Passive,
     RrClient,
@@ -2201,6 +2205,7 @@ impl PeerKey {
             PeerKey::Port,
             PeerKey::Md5KeyFile,
             PeerKey::TtlMin,
+            PeerKey::LocalAddr,
             PeerKey::NextHopSelf,
             PeerKey::Passive,
             PeerKey::RrClient,
@@ -2223,9 +2228,10 @@ impl PeerKey {
         match self {
             PeerKey::RemoteAs => "remote-as",
             PeerKey::Port => "port",
-            PeerKey::Address => "address",
+            PeerKey::Address => "addr",
             PeerKey::Md5KeyFile => "md5-key-file",
             PeerKey::TtlMin => "ttl-min",
+            PeerKey::LocalAddr => "local-addr",
             PeerKey::NextHopSelf => "next-hop-self",
             PeerKey::Passive => "passive",
             PeerKey::RrClient => "rr-client",
@@ -2251,6 +2257,7 @@ impl PeerKey {
             PeerKey::Address => ValueKind::PeerAddr,
             PeerKey::Md5KeyFile => ValueKind::String,
             PeerKey::TtlMin => ValueKind::U8,
+            PeerKey::LocalAddr => ValueKind::IpAddr,
             PeerKey::NextHopSelf => ValueKind::Bool,
             PeerKey::Passive => ValueKind::Bool,
             PeerKey::RrClient => ValueKind::Bool,
@@ -2276,6 +2283,7 @@ impl PeerKey {
             PeerKey::Address => "Peer IP address, with %<interface> for link-local",
             PeerKey::Md5KeyFile => "Path to TCP MD5 key file",
             PeerKey::TtlMin => "Minimum incoming TTL (RFC 5082)",
+            PeerKey::LocalAddr => "Source IP of connections to the peer",
             PeerKey::NextHopSelf => "Set self as next-hop on advertisements",
             PeerKey::Passive => "Passive mode (do not initiate connections)",
             PeerKey::RrClient => "Treat peer as a route-reflector client",
@@ -2528,7 +2536,7 @@ service bgp {
   router-id 1.1.1.1
 
   peer peer1 {
-    address fe80::ade0%peer1-us3
+    addr fe80::ade0%peer1-us3
     remote-as 4242423914
     md5-key-file /etc/bgp/peer1.key
     next-hop-self true
@@ -2537,7 +2545,7 @@ service bgp {
   }
 
   peer upstream {
-    address 10.0.0.1
+    addr 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
@@ -2697,7 +2705,7 @@ service bgp {
   hold-time 90
 
   peer peer1 {
-    address fe80::ade0%peer1-us3
+    addr fe80::ade0%peer1-us3
     remote-as 4242423914
     next-hop-self true
     md5-key-file /etc/bgp/peer1.key
@@ -2756,6 +2764,11 @@ service bgp {
             ),
             ("port", Some("179"), Setting::Port(179)),
             ("ttl-min", Some("254"), Setting::TtlMin(254)),
+            (
+                "local-addr",
+                Some("2001:db8::1"),
+                Setting::LocalAddr("2001:db8::1".parse().unwrap()),
+            ),
             ("hold-time", Some("90"), Setting::HoldTime(90)),
             ("next-hop-self", Some("true"), Setting::NextHopSelf(true)),
             ("passive", Some("false"), Setting::Passive(false)),
@@ -2772,7 +2785,7 @@ service bgp {
                 Setting::GracefulShutdown(true),
             ),
             (
-                "address",
+                "addr",
                 Some("fe80::1%eth0"),
                 Setting::Address("fe80::1%eth0".to_string()),
             ),
@@ -2855,7 +2868,7 @@ service bgp {
   router-id 1.1.1.1
 
   peer peer1 {
-    address fe80::ade0%peer1-us3
+    addr fe80::ade0%peer1-us3
     remote-as 4242423914
     md5-key-file /etc/bgp/peer1.key
     next-hop-self true
@@ -2864,7 +2877,7 @@ service bgp {
   }
 
   peer upstream {
-    address 10.0.0.1
+    addr 10.0.0.1
     remote-as 65000
     passive true
     rr-client true
@@ -3144,9 +3157,9 @@ service bgp {
         let root = parse(input).unwrap();
         let Service::Bgp(body) = &root.services[0];
         assert_eq!(body.bmp_servers.len(), 2);
-        assert_eq!(body.bmp_servers[0].address, "127.0.0.1:1790");
+        assert_eq!(body.bmp_servers[0].addr, "127.0.0.1:1790");
         assert_eq!(body.bmp_servers[0].statistics_timeout, Some(60));
-        assert_eq!(body.bmp_servers[1].address, "[::1]:1790");
+        assert_eq!(body.bmp_servers[1].addr, "[::1]:1790");
         assert_eq!(body.bmp_servers[1].statistics_timeout, None);
     }
 
@@ -3178,7 +3191,7 @@ service bgp {
         assert_eq!(body.rpki_caches.len(), 2);
 
         let first = &body.rpki_caches[0];
-        assert_eq!(first.address, "127.0.0.1:323");
+        assert_eq!(first.addr, "127.0.0.1:323");
         assert_eq!(first.preference, Some(1));
         assert_eq!(first.transport, Some(TransportType::Tcp));
         assert_eq!(first.refresh_interval, Some(3600));
@@ -3541,7 +3554,7 @@ service bgp {
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("BmpServerKey::{:?} parse failed: {:?}", key, err));
             let Service::Bgp(body) = &root.services[0];
-            assert_eq!(body.bmp_servers[0].address, "127.0.0.1:1790");
+            assert_eq!(body.bmp_servers[0].addr, "127.0.0.1:1790");
         }
     }
 
@@ -3557,7 +3570,7 @@ service bgp {
             let root = parse(&input)
                 .unwrap_or_else(|err| panic!("RpkiCacheKey::{:?} parse failed: {:?}", key, err));
             let Service::Bgp(body) = &root.services[0];
-            assert_eq!(body.rpki_caches[0].address, "127.0.0.1:323");
+            assert_eq!(body.rpki_caches[0].addr, "127.0.0.1:323");
         }
     }
 

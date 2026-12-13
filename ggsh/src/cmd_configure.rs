@@ -527,7 +527,7 @@ pub fn apply_unset_prefix_list_entry(
 pub fn apply_unset_bmp_server(shell: &mut Shell, addr: &str) -> Result<(), String> {
     let body = bgp_body_mut(shell)?;
     let before = body.bmp_servers.len();
-    body.bmp_servers.retain(|b| b.address != addr);
+    body.bmp_servers.retain(|b| b.addr != addr);
     if body.bmp_servers.len() == before {
         return Err(format!("bmp-server {} not found", addr));
     }
@@ -543,7 +543,7 @@ pub fn apply_unset_bmp_server_setting(
     let bmp = body
         .bmp_servers
         .iter_mut()
-        .find(|b| b.address == addr)
+        .find(|b| b.addr == addr)
         .ok_or_else(|| format!("bmp-server {} not found", addr))?;
     let was_set = match key {
         BmpServerKey::StatisticsTimeout => bmp.statistics_timeout.take().is_some(),
@@ -557,7 +557,7 @@ pub fn apply_unset_bmp_server_setting(
 pub fn apply_unset_rpki_cache(shell: &mut Shell, addr: &str) -> Result<(), String> {
     let body = bgp_body_mut(shell)?;
     let before = body.rpki_caches.len();
-    body.rpki_caches.retain(|r| r.address != addr);
+    body.rpki_caches.retain(|r| r.addr != addr);
     if body.rpki_caches.len() == before {
         return Err(format!("rpki-cache {} not found", addr));
     }
@@ -573,7 +573,7 @@ pub fn apply_unset_rpki_cache_setting(
     let rpki = body
         .rpki_caches
         .iter_mut()
-        .find(|r| r.address == addr)
+        .find(|r| r.addr == addr)
         .ok_or_else(|| format!("rpki-cache {} not found", addr))?;
     let was_set = match key {
         RpkiCacheKey::Preference => rpki.preference.take().is_some(),
@@ -750,30 +750,30 @@ fn prefix_list_mut<'a>(body: &'a mut BgpServiceBody, name: &str) -> &'a mut Pref
 }
 
 fn bmp_server_mut<'a>(body: &'a mut BgpServiceBody, addr: &str) -> &'a mut BmpServerBlock {
-    let exists = body.bmp_servers.iter().any(|b| b.address == addr);
+    let exists = body.bmp_servers.iter().any(|b| b.addr == addr);
     if !exists {
         body.bmp_servers.push(BmpServerBlock {
-            address: addr.to_string(),
+            addr: addr.to_string(),
             statistics_timeout: None,
         });
     }
     body.bmp_servers
         .iter_mut()
-        .find(|b| b.address == addr)
+        .find(|b| b.addr == addr)
         .expect("just inserted")
 }
 
 fn rpki_cache_mut<'a>(body: &'a mut BgpServiceBody, addr: &str) -> &'a mut RpkiCacheBlock {
-    let exists = body.rpki_caches.iter().any(|r| r.address == addr);
+    let exists = body.rpki_caches.iter().any(|r| r.addr == addr);
     if !exists {
         body.rpki_caches.push(RpkiCacheBlock {
-            address: addr.to_string(),
+            addr: addr.to_string(),
             ..RpkiCacheBlock::default()
         });
     }
     body.rpki_caches
         .iter_mut()
-        .find(|r| r.address == addr)
+        .find(|r| r.addr == addr)
         .expect("just inserted")
 }
 
@@ -820,6 +820,7 @@ fn setting_matches_peer_key(setting: &Setting, key: PeerKey) -> bool {
             | (PeerKey::Port, Setting::Port(_))
             | (PeerKey::Md5KeyFile, Setting::Md5KeyFile(_))
             | (PeerKey::TtlMin, Setting::TtlMin(_))
+            | (PeerKey::LocalAddr, Setting::LocalAddr(_))
             | (PeerKey::NextHopSelf, Setting::NextHopSelf(_))
             | (PeerKey::Passive, Setting::Passive(_))
             | (PeerKey::RrClient, Setting::RrClient(_))
@@ -897,49 +898,43 @@ fn flatten(root: &Root) -> Vec<String> {
         }
         for bmp in &body.bmp_servers {
             if let Some(v) = bmp.statistics_timeout {
-                lines.push(format!(
-                    "bmp-server {} statistics-timeout {}",
-                    bmp.address, v
-                ));
+                lines.push(format!("bmp-server {} statistics-timeout {}", bmp.addr, v));
             }
         }
         for rpki in &body.rpki_caches {
             if let Some(v) = rpki.preference {
-                lines.push(format!("rpki-cache {} preference {}", rpki.address, v));
+                lines.push(format!("rpki-cache {} preference {}", rpki.addr, v));
             }
             if let Some(v) = &rpki.transport {
                 lines.push(format!(
                     "rpki-cache {} transport {}",
-                    rpki.address,
+                    rpki.addr,
                     v.as_config_str()
                 ));
             }
             if let Some(v) = &rpki.ssh_username {
-                lines.push(format!("rpki-cache {} ssh-username {}", rpki.address, v));
+                lines.push(format!("rpki-cache {} ssh-username {}", rpki.addr, v));
             }
             if let Some(v) = &rpki.ssh_private_key_file {
                 lines.push(format!(
                     "rpki-cache {} ssh-private-key-file {}",
-                    rpki.address, v
+                    rpki.addr, v
                 ));
             }
             if let Some(v) = &rpki.ssh_known_hosts_file {
                 lines.push(format!(
                     "rpki-cache {} ssh-known-hosts-file {}",
-                    rpki.address, v
+                    rpki.addr, v
                 ));
             }
             if let Some(v) = rpki.retry_interval {
-                lines.push(format!("rpki-cache {} retry-interval {}", rpki.address, v));
+                lines.push(format!("rpki-cache {} retry-interval {}", rpki.addr, v));
             }
             if let Some(v) = rpki.refresh_interval {
-                lines.push(format!(
-                    "rpki-cache {} refresh-interval {}",
-                    rpki.address, v
-                ));
+                lines.push(format!("rpki-cache {} refresh-interval {}", rpki.addr, v));
             }
             if let Some(v) = rpki.expire_interval {
-                lines.push(format!("rpki-cache {} expire-interval {}", rpki.address, v));
+                lines.push(format!("rpki-cache {} expire-interval {}", rpki.addr, v));
             }
         }
         if let Some(bgp_ls) = &body.bgp_ls {
@@ -1264,7 +1259,7 @@ mod tests {
         .unwrap();
 
         let body = bgp_body_mut(&mut shell).unwrap();
-        assert_eq!(body.bmp_servers[0].address, "127.0.0.1:1790");
+        assert_eq!(body.bmp_servers[0].addr, "127.0.0.1:1790");
         assert_eq!(body.bmp_servers[0].statistics_timeout, Some(60));
     }
 
@@ -1526,7 +1521,7 @@ mod tests {
         lines.sort();
         let expected = vec![
             "asn 65001".to_string(),
-            "peer spine1 address fe80::2%eth0".to_string(),
+            "peer spine1 addr fe80::2%eth0".to_string(),
             "peer spine1 remote-as 65002".to_string(),
             "router-id 1.2.3.4".to_string(),
         ];

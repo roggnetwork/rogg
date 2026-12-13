@@ -13,9 +13,7 @@
 // limitations under the License.
 
 use super::msg::{Message, MessageType};
-use super::utils::{
-    encode_ip_address, InformationTlv, PeerDistinguisher, PeerHeader, PeerUpInfoType,
-};
+use super::utils::{encode_ip_addr, InformationTlv, PeerDistinguisher, PeerHeader, PeerUpInfoType};
 use crate::bgp::wire::msg::Message as BgpMessage;
 use crate::bgp::wire::msg_open::OpenMessage;
 use std::net::IpAddr;
@@ -24,7 +22,7 @@ use std::time::SystemTime;
 #[derive(Clone, Debug)]
 pub struct PeerUpMessage {
     pub peer_header: PeerHeader,
-    pub local_address: IpAddr,
+    pub local_addr: IpAddr,
     pub local_port: u16,
     pub remote_port: u16,
     pub sent_open_message: OpenMessage,
@@ -36,13 +34,13 @@ impl PeerUpMessage {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         peer_distinguisher: PeerDistinguisher,
-        peer_address: IpAddr,
+        peer_addr: IpAddr,
         peer_as: u32,
         peer_bgp_id: u32,
         post_policy: bool,
         use_4byte_asn: bool,
         timestamp: Option<SystemTime>,
-        local_address: IpAddr,
+        local_addr: IpAddr,
         local_port: u16,
         remote_port: u16,
         sent_open: OpenMessage,
@@ -58,14 +56,14 @@ impl PeerUpMessage {
         Self {
             peer_header: PeerHeader::new(
                 peer_distinguisher,
-                peer_address,
+                peer_addr,
                 peer_as,
                 peer_bgp_id,
                 post_policy,
                 use_4byte_asn,
                 timestamp,
             ),
-            local_address,
+            local_addr,
             local_port,
             remote_port,
             sent_open_message: sent_open,
@@ -87,7 +85,7 @@ impl Message for PeerUpMessage {
         bytes.extend_from_slice(&self.peer_header.to_bytes());
 
         // Local Address (16 bytes, IPv4-mapped if IPv4)
-        bytes.extend_from_slice(&encode_ip_address(self.local_address));
+        bytes.extend_from_slice(&encode_ip_addr(self.local_addr));
 
         // Local Port (2 bytes)
         bytes.extend_from_slice(&self.local_port.to_be_bytes());

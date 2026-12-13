@@ -47,7 +47,7 @@ async fn test_incoming_dropped_in_openconfirm() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: peer.port(),
             ..Default::default()
         })
@@ -84,7 +84,7 @@ async fn test_third_connection_dropped_during_collision() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(2, 2, 2, 2), 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: peer.port(),
             ..Default::default()
         })
@@ -123,7 +123,7 @@ async fn test_collision_connect_state() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: peer.port(),
             delay_open_time_secs: Some(2),
             ..Default::default()
@@ -186,7 +186,7 @@ async fn test_collision_while_dialing() {
     config.connect_retry_secs = 20;
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: listen_addr.port(),
             ..Default::default()
         })
@@ -240,7 +240,7 @@ async fn test_collision_resolution() {
         let mut config = bgp_config(65001, "127.0.0.1:0", server_bgp_id, 300);
         config
             .insert_peer(PeerConfig {
-                address: "127.0.0.3".to_string(),
+                addr: "127.0.0.3".to_string(),
                 port: peer.port(),
                 ..Default::default()
             })
@@ -291,7 +291,7 @@ async fn test_collision_candidate_promotion_on_primary_disconnect() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: peer.port(),
             ..Default::default()
         })
@@ -329,7 +329,7 @@ async fn test_reconnect_after_winner_drops() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: peer.port(),
             idle_hold_time_secs: Some(0),
             ..Default::default()
@@ -383,7 +383,7 @@ async fn test_active_active_stable_after_convergence() {
 
     let stats_before = server1
         .client
-        .get_peer(server2.address.to_string())
+        .get_peer(server2.addr.to_string())
         .await
         .unwrap()
         .1
@@ -402,7 +402,7 @@ async fn test_active_active_stable_after_convergence() {
     // No NOTIFICATION exchanged after convergence
     let stats_after = server1
         .client
-        .get_peer(server2.address.to_string())
+        .get_peer(server2.addr.to_string())
         .await
         .unwrap()
         .1
@@ -424,7 +424,7 @@ async fn test_idle_peer_refuses_inbound() {
     let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.1".to_string(),
+            addr: "127.0.0.1".to_string(),
             admin_down: true,
             ..Default::default()
         })
@@ -453,7 +453,7 @@ async fn setup_collision(
     let mut config = bgp_config(65001, "127.0.0.1:0", server_bgp_id, 300);
     config
         .insert_peer(PeerConfig {
-            address: "127.0.0.3".to_string(),
+            addr: "127.0.0.3".to_string(),
             port: peer.port(),
             asn: expected_asn,
             idle_hold_time_secs: Some(0),
@@ -656,7 +656,7 @@ async fn test_collision_delay_open() {
         let mut config = bgp_config(65001, "127.0.0.1:0", server_bgp_id, 300);
         config
             .insert_peer(PeerConfig {
-                address: "127.0.0.3".to_string(),
+                addr: "127.0.0.3".to_string(),
                 port: peer.port(),
                 delay_open_time_secs: Some(2),
                 ..Default::default()

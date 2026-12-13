@@ -31,7 +31,7 @@ use crate::conf::bgp::{LlgrConfig, PeerConfig};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Error};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use std::time::{Duration, Instant};
@@ -284,7 +284,6 @@ pub struct LocalConfig {
     pub asn: u32,
     pub bgp_id: std::net::Ipv4Addr,
     pub hold_time: u16,
-    pub addr: SocketAddr,
     pub cluster_id: std::net::Ipv4Addr,
     /// Resolved LLGR config (server + peer merged). None = disabled.
     pub llgr: Option<LlgrConfig>,
@@ -1130,7 +1129,6 @@ impl Peer {
 #[cfg(test)]
 pub mod test_helpers {
     use super::*;
-    use crate::net::ipv4;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
@@ -1156,12 +1154,10 @@ pub mod test_helpers {
         let (_peer_tx, peer_rx) = mpsc::unbounded_channel();
 
         // Create peer directly for testing
-        let local_ip = ipv4(127, 0, 0, 1);
         let local_config = LocalConfig {
             asn: 65000,
             bgp_id: std::net::Ipv4Addr::new(1, 1, 1, 1),
             hold_time: 180,
-            addr: SocketAddr::new(local_ip, 0),
             cluster_id: std::net::Ipv4Addr::new(1, 1, 1, 1),
             llgr: None,
         };

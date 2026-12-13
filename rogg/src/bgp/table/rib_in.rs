@@ -148,7 +148,7 @@ mod tests {
         let v4 = AfiSafi::new(Afi::Ipv4, Safi::Unicast);
         let key = |octet: u8| {
             prefix_key(IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, octet, 0),
+                addr: Ipv4Addr::new(10, 0, octet, 0),
                 prefix_length: 24,
             }))
         };
@@ -223,7 +223,7 @@ mod tests {
 
         let prefix1 = create_test_prefix();
         let prefix2 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 0, 0),
+            addr: Ipv4Addr::new(10, 1, 0, 0),
             prefix_length: 24,
         });
 
@@ -255,12 +255,12 @@ mod tests {
     fn test_exceeds_limit() {
         let ipv4 = |octet: u8| {
             prefix_key(IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, octet, 0, 0),
+                addr: Ipv4Addr::new(10, octet, 0, 0),
                 prefix_length: 24,
             }))
         };
         let ipv6 = prefix_key(IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         }));
         let mut rib_in = AdjRibIn::new();
@@ -315,7 +315,7 @@ mod tests {
         let mut rib_in = AdjRibIn::new();
         let prefix1 = create_test_prefix();
         let prefix2 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 0, 0),
+            addr: Ipv4Addr::new(10, 1, 0, 0),
             prefix_length: 24,
         });
 
@@ -356,7 +356,7 @@ mod tests {
 
         let ipv4_prefix = create_test_prefix();
         let ipv6_prefix = IpNetwork::V6(crate::net::Ipv6Net {
-            address: std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+            addr: std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
             prefix_length: 64,
         });
 

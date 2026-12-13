@@ -198,14 +198,14 @@ mod tests {
 
     fn v4(a: u8, b: u8, c: u8, d: u8, len: u8) -> IpNetwork {
         IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(a, b, c, d),
+            addr: Ipv4Addr::new(a, b, c, d),
             prefix_length: len,
         })
     }
 
     fn v6(addr: u128, len: u8) -> IpNetwork {
         IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::from(addr),
+            addr: Ipv6Addr::from(addr),
             prefix_length: len,
         })
     }

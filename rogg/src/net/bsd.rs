@@ -13,10 +13,10 @@
 // limitations under the License.
 
 pub use super::utils::set_ttl_max;
-use super::utils::{setsockopt, TTL_MAX};
+use super::utils::{setsockopt, socket_is_ipv6, TTL_MAX};
 use std::io;
 use std::mem;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::unix::io::RawFd;
 use std::ptr::{addr_of, addr_of_mut};
 use tracing::warn;
@@ -29,16 +29,15 @@ const IP_MINTTL: libc::c_int = 66;
 /// Sets outgoing TTL to 255 and enforces a minimum inbound TTL for IPv4.
 /// IPv6 inbound hop-count filtering is not available on this platform
 /// (FreeBSD lacks IPV6_MINHOPCOUNT); only the outgoing hop count is set.
+/// An IPv6 socket rejects IPv4 options, so a v4-mapped peer is handled like
+/// an IPv6 one: the IPv6 hop count also sets its IPv4 TTL.
 pub fn apply_gtsm(fd: RawFd, addr: IpAddr, min_ttl: u8) -> io::Result<()> {
-    match addr {
-        IpAddr::V4(_) => {
-            setsockopt(fd, libc::IPPROTO_IP, libc::IP_TTL, TTL_MAX)?;
-            setsockopt(fd, libc::IPPROTO_IP, IP_MINTTL, min_ttl as libc::c_int)?;
-        }
-        IpAddr::V6(_) => {
-            warn!("IPv6 GTSM inbound filtering is not supported on this platform");
-            setsockopt(fd, libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS, TTL_MAX)?;
-        }
+    if addr.is_ipv4() && !socket_is_ipv6(fd)? {
+        setsockopt(fd, libc::IPPROTO_IP, libc::IP_TTL, TTL_MAX)?;
+        setsockopt(fd, libc::IPPROTO_IP, IP_MINTTL, min_ttl as libc::c_int)?;
+    } else {
+        warn!("IPv6 GTSM inbound filtering is not supported on this platform");
+        setsockopt(fd, libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS, TTL_MAX)?;
     }
     Ok(())
 }
@@ -204,7 +203,7 @@ fn addr_ext_size(addr: IpAddr) -> usize {
 
 // Append SA identity + src/dst address selectors and patches
 // the total length into the SadbMsg header at offset 4.
-unsafe fn push_sa_and_addresses(buf: &mut Vec<u8>, src: IpAddr, dst: IpAddr) {
+unsafe fn push_sa_and_addrs(buf: &mut Vec<u8>, src: IpAddr, dst: IpAddr) {
     push_struct(
         buf,
         SadbSa {
@@ -286,7 +285,7 @@ fn build_sadb_add_buf(src: IpAddr, dst: IpAddr, key: &[u8]) -> Vec<u8> {
         );
         buf.extend_from_slice(key);
         pad_to_8(&mut buf);
-        push_sa_and_addresses(&mut buf, src, dst);
+        push_sa_and_addrs(&mut buf, src, dst);
     }
     buf
 }
@@ -309,7 +308,7 @@ fn build_sadb_del_buf(src: IpAddr, dst: IpAddr) -> Vec<u8> {
                 pid: libc::getpid() as u32,
             },
         );
-        push_sa_and_addresses(&mut buf, src, dst);
+        push_sa_and_addrs(&mut buf, src, dst);
     }
     buf
 }
@@ -341,6 +340,25 @@ fn get_local_addr(fd: RawFd) -> io::Result<IpAddr> {
             "unsupported address family",
         )),
     }
+}
+
+/// Local address of the SADB entries for `peer_addr`. SADB entries need an
+/// exact address of the peer's family, so for a wildcard socket (a listener
+/// on `0.0.0.0` or `[::]`) we use the source address the kernel picks to reach
+/// the peer.
+fn sadb_local_addr(fd: RawFd, peer_addr: IpAddr) -> io::Result<IpAddr> {
+    let local_addr = get_local_addr(fd)?.to_canonical();
+    if !local_addr.is_unspecified() && local_addr.is_ipv4() == peer_addr.is_ipv4() {
+        return Ok(local_addr);
+    }
+    let unspecified = match peer_addr {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    // Connecting a UDP socket sends nothing; it only selects the route.
+    let probe = UdpSocket::bind(SocketAddr::new(unspecified, 0))?;
+    probe.connect(SocketAddr::new(peer_addr, 179))?;
+    Ok(probe.local_addr()?.ip())
 }
 
 // Send an SADB message via a PF_KEY socket and read the kernel's reply.
@@ -416,8 +434,7 @@ pub fn apply_tcp_md5(fd: RawFd, peer_addr: IpAddr, key: &[u8]) -> io::Result<()>
         ));
     }
 
-    // Get local address from the socket (required - FreeBSD doesn't accept 0.0.0.0)
-    let local_addr = get_local_addr(fd)?;
+    let local_addr = sadb_local_addr(fd, peer_addr)?;
 
     // Register the key in SADB in both directions.
     sadb_add(local_addr, peer_addr, key)?;
@@ -442,7 +459,7 @@ fn sadb_del(src: IpAddr, dst: IpAddr) -> io::Result<()> {
 /// Deletes both directions registered by apply_tcp_md5. ESRCH (entry not found)
 /// is silently ignored since the entry may have already been removed.
 pub fn remove_tcp_md5(fd: RawFd, peer_addr: IpAddr) -> io::Result<()> {
-    let local_addr = get_local_addr(fd)?;
+    let local_addr = sadb_local_addr(fd, peer_addr)?;
     for (src, dst) in [(local_addr, peer_addr), (peer_addr, local_addr)] {
         if let Err(e) = sadb_del(src, dst) {
             if e.raw_os_error() != Some(libc::ESRCH) {
@@ -456,6 +473,7 @@ pub fn remove_tcp_md5(fd: RawFd, peer_addr: IpAddr) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::create_tcp_listener;
     use crate::net::utils::getsockopt_int;
     use std::net::TcpListener;
     use std::os::unix::io::AsRawFd;
@@ -557,6 +575,22 @@ mod tests {
         let listener = TcpListener::bind("[::1]:0").unwrap();
         let addr = get_local_addr(listener.as_raw_fd()).unwrap();
         assert_eq!(addr, IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1)));
+    }
+
+    #[tokio::test]
+    async fn test_sadb_local_addr_resolves_wildcard_to_peer_family() {
+        let cases = [
+            ("127.0.0.1:0", "127.0.0.1", "127.0.0.1"),
+            ("0.0.0.0:0", "127.0.0.1", "127.0.0.1"),
+            ("[::]:0", "127.0.0.1", "127.0.0.1"),
+            ("[::]:0", "::1", "::1"),
+            ("[::1]:0", "::1", "::1"),
+        ];
+        for (listen, peer, want) in cases {
+            let listener = create_tcp_listener(listen.parse().unwrap()).unwrap();
+            let got = sadb_local_addr(listener.as_raw_fd(), peer.parse().unwrap()).unwrap();
+            assert_eq!(got, want.parse::<IpAddr>().unwrap(), "{listen} -> {peer}");
+        }
     }
 
     #[test]

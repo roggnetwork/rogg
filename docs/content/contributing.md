@@ -22,7 +22,8 @@ make                       # release build
 
 ```bash
 make lint    # clippy, warnings are errors
-make test    # lint, build rogg-bgpd + ggsh, then all tests with cargo-nextest (same as CI)
+make test    # lint, all tests with cargo-nextest, then the system tests
+make ci      # make test + Linux system tests (needs sudo), same as CI
 cargo test -p rogg --test bgp_collision   # one integration test file
 ```
 
@@ -62,7 +63,7 @@ make setup
 Then run any command in the VM from your checkout on the Mac:
 
 ```bash
-limactl shell --workdir "$PWD" rogg make test
+limactl shell --workdir "$PWD" rogg make ci
 ```
 
 ### Fast builds in the VM

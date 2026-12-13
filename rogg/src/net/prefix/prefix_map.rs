@@ -146,7 +146,7 @@ mod tests {
 
     fn ipv4net(a: u8, b: u8, c: u8, d: u8, len: u8) -> Ipv4Net {
         Ipv4Net {
-            address: Ipv4Addr::new(a, b, c, d),
+            addr: Ipv4Addr::new(a, b, c, d),
             prefix_length: len,
         }
     }

@@ -109,7 +109,7 @@ pub struct TestServer {
     pub bgp: Server,
     pub bgp_port: u16,
     pub asn: u32,
-    pub address: std::net::IpAddr, // IP address the server is bound to (no port)
+    pub addr: std::net::IpAddr, // IP address the server is bound to (no port)
     pub config: BgpConfig,
     /// Captures every metric this server emits.
     pub metrics: CaptureSink,
@@ -225,8 +225,8 @@ impl TestServer {
     /// ASN is only known after OPEN exchange, so it's 0 for non-Established states.
     pub fn to_peer(&self, state: BgpState) -> Peer {
         Peer {
-            name: self.address.to_string(),
-            address: self.address.to_string(),
+            name: self.addr.to_string(),
+            addr: self.addr.to_string(),
             asn: if state == BgpState::Established {
                 self.asn
             } else {
@@ -247,11 +247,19 @@ impl TestServer {
     }
 
     /// Add a peer to this server with custom session config.
-    /// Port is always set from the peer's BGP port.
+    /// Port is always set from the peer's BGP port. Unless set, the local
+    /// address is this server's listen address, which the peer expects.
     pub async fn add_peer_with_config(&self, peer: &TestServer, mut config: SessionConfig) {
         config.port = Some(peer.bgp_port as u32);
+        let local = self.addr.to_canonical();
+        if config.local_addr.is_none()
+            && !local.is_unspecified()
+            && local.is_ipv4() == peer.addr.to_canonical().is_ipv4()
+        {
+            config.local_addr = Some(local.to_string());
+        }
         self.client
-            .add_peer(peer.address.to_string(), Some(config))
+            .add_peer(peer.addr.to_string(), Some(config))
             .await
             .unwrap();
     }
@@ -259,7 +267,7 @@ impl TestServer {
     /// Remove a peer from this server
     pub async fn remove_peer(&self, peer: &TestServer) {
         self.client
-            .remove_peer(peer.address.to_string())
+            .remove_peer(peer.addr.to_string())
             .await
             .unwrap();
     }
@@ -340,7 +348,7 @@ pub fn session_config_with_gr_timer(restart_time_secs: u32) -> SessionConfig {
 pub struct PathParams {
     pub as_path: Vec<AsPathSegment>,
     pub next_hop: String,
-    pub peer_address: String,
+    pub peer_addr: String,
     pub origin: Option<Origin>,
     pub local_pref: Option<u32>,
     pub med: Option<u32>,
@@ -371,8 +379,8 @@ impl PathParams {
     /// next_hop rewritten to peer address, AS prepended, local_pref 100.
     pub fn from_peer(peer: &TestServer) -> Self {
         PathParams {
-            next_hop: peer.address.to_string(),
-            peer_address: peer.address.to_string(),
+            next_hop: peer.addr.to_string(),
+            peer_addr: peer.addr.to_string(),
             as_path: vec![as_sequence(vec![peer.asn])],
             local_pref: Some(100),
             ..Default::default()
@@ -428,7 +436,7 @@ pub fn build_path(params: PathParams) -> Path {
         origin: params.origin.unwrap_or(Origin::Igp).into(),
         as_path: params.as_path,
         next_hop: params.next_hop,
-        peer_address: params.peer_address,
+        peer_addr: params.peer_addr,
         local_pref: params.local_pref,
         med: params.med,
         atomic_aggregate: params.atomic_aggregate,
@@ -481,7 +489,7 @@ fn assert_path_ids_present(routes: &[Route]) {
                 path.local_path_id.is_some(),
                 "path for key {:?} from peer {} missing local_path_id",
                 route.key,
-                path.peer_address
+                path.peer_addr
             );
         }
     }
@@ -716,7 +724,7 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
         bgp,
         bgp_port,
         asn,
-        address: bind_ip,
+        addr: bind_ip,
         config: loaded_config,
         metrics,
         runtime: Some(runtime),
@@ -728,10 +736,10 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
 /// starting the test server. Uses defaults for everything else; for tests
 /// that need extra fields (GR, LLGR, port, ...), build the PeerConfig
 /// inline and call `config.insert_peer(...)` directly.
-pub fn add_passive_peer(config: &mut BgpConfig, address: &str) {
+pub fn add_passive_peer(config: &mut BgpConfig, addr: &str) {
     config
         .insert_peer(rogg::conf::bgp::PeerConfig {
-            address: address.to_string(),
+            addr: addr.to_string(),
             passive_mode: true,
             ..Default::default()
         })
@@ -790,12 +798,12 @@ pub async fn peer_servers_with_config(
         apply_permit_all_routes(server1, server2).await;
     }
 
-    let peer_addr = server2.address.to_string();
+    let peer_addr = server2.addr.to_string();
     poll_until(
         || async {
             server1.client.get_peers().await.is_ok_and(|peers| {
                 peers.iter().any(|peer| {
-                    peer.address == peer_addr && peer.state == BgpState::Established as i32
+                    peer.addr == peer_addr && peer.state == BgpState::Established as i32
                 })
             })
         },
@@ -1056,7 +1064,7 @@ pub async fn has_adj_out_route(server: &TestServer, peer: &TestServer, prefix: &
         .client
         .list_routes(ListRoutesRequest {
             rib_type: Some(RibType::AdjOut as i32),
-            peer_address: Some(peer.address.to_string()),
+            peer_addr: Some(peer.addr.to_string()),
             ..Default::default()
         })
         .await
@@ -1085,7 +1093,7 @@ pub async fn poll_route_exists(server: &TestServer, expected: Route) {
         },
         &format!(
             "Timeout waiting for route {:?} on server {}",
-            expected.key, server.address
+            expected.key, server.addr
         ),
     )
     .await;
@@ -1186,7 +1194,7 @@ pub async fn wait_convergence(
                 }
             }
             for (server, peer, expected) in stats_expectations {
-                let Ok((_, stats)) = server.client.get_peer(peer.address.to_string()).await else {
+                let Ok((_, stats)) = server.client.get_peer(peer.addr.to_string()).await else {
                     return false;
                 };
                 let Some(s) = stats else {
@@ -1484,28 +1492,12 @@ pub async fn chain_servers<const N: usize>(
     // Active-active: both sides call add_peer() on each other
     // Chain: s0 <-> s1 <-> s2 <-> ...
     for i in 0..servers.len() - 1 {
-        let curr_port = servers[i].bgp_port;
-        let curr_address = servers[i].address.to_string();
-        let next_port = servers[i + 1].bgp_port;
-        let next_address = servers[i + 1].address.to_string();
-
-        // Server i adds server i+1
-        let mut cfg = session_config.clone();
-        cfg.port = Some(next_port as u32);
         servers[i]
-            .client
-            .add_peer(next_address, Some(cfg))
-            .await
-            .unwrap_or_else(|_| panic!("Failed to add peer {} to server {}", i + 1, i));
-
-        // Server i+1 adds server i
-        let mut cfg = session_config.clone();
-        cfg.port = Some(curr_port as u32);
+            .add_peer_with_config(&servers[i + 1], session_config.clone())
+            .await;
         servers[i + 1]
-            .client
-            .add_peer(curr_address, Some(cfg))
-            .await
-            .unwrap_or_else(|_| panic!("Failed to add peer {} to server {}", i, i + 1));
+            .add_peer_with_config(&servers[i], session_config.clone())
+            .await;
 
         // RFC 8212: eBGP peers need explicit accept-all policies
         if servers[i].asn != servers[i + 1].asn {
@@ -1600,8 +1592,8 @@ pub async fn create_asn_chain<const N: usize>(
 ///     RouteParams::Ip(Box::new(IpRouteParams { prefix: "10.0.0.0/24".to_string(), next_hop: "192.168.1.1".to_string(), ..Default::default() })),
 ///     PathParams {
 ///         as_path: vec![as_sequence(vec![65001])],
-///         next_hop: s1.address.to_string(),
-///         peer_address: s1.address.to_string(),
+///         next_hop: s1.addr.to_string(),
+///         peer_addr: s1.addr.to_string(),
 ///         local_pref: Some(100),
 ///         origin: Some(Origin::Igp),
 ///         ..Default::default()
@@ -1616,7 +1608,7 @@ pub async fn create_asn_chain<const N: usize>(
 ///     PathParams {
 ///         as_path: vec![],
 ///         next_hop: "192.168.1.1".to_string(),
-///         peer_address: s1.address.to_string(),
+///         peer_addr: s1.addr.to_string(),
 ///         local_pref: Some(100),
 ///         origin: Some(Origin::Igp),
 ///         ..Default::default()
@@ -1630,8 +1622,8 @@ pub async fn create_asn_chain<const N: usize>(
 ///     RouteParams::Ip(Box::new(IpRouteParams { prefix: "10.1.0.0/24".to_string(), ..Default::default() })),
 ///     PathParams {
 ///         as_path: vec![as_sequence(vec![65001])],
-///         next_hop: s1.address.to_string(),
-///         peer_address: s1.address.to_string(),
+///         next_hop: s1.addr.to_string(),
+///         peer_addr: s1.addr.to_string(),
 ///         local_pref: Some(100),
 ///         origin: Some(Origin::Igp),
 ///         ..Default::default()
@@ -1711,28 +1703,12 @@ pub async fn mesh_servers<const N: usize>(
     // Active-active: both sides call add_peer() on each other
     for i in 0..servers.len() {
         for j in (i + 1)..servers.len() {
-            let i_port = servers[i].bgp_port;
-            let i_address = servers[i].address.to_string();
-            let j_port = servers[j].bgp_port;
-            let j_address = servers[j].address.to_string();
-
-            // Server i adds server j
-            let mut cfg = session_config.clone();
-            cfg.port = Some(j_port as u32);
             servers[i]
-                .client
-                .add_peer(j_address, Some(cfg))
-                .await
-                .unwrap_or_else(|_| panic!("Failed to add peer {} to server {}", j, i));
-
-            // Server j adds server i
-            let mut cfg = session_config.clone();
-            cfg.port = Some(i_port as u32);
+                .add_peer_with_config(&servers[j], session_config.clone())
+                .await;
             servers[j]
-                .client
-                .add_peer(i_address, Some(cfg))
-                .await
-                .unwrap_or_else(|_| panic!("Failed to add peer {} to server {}", i, j));
+                .add_peer_with_config(&servers[i], session_config.clone())
+                .await;
 
             // RFC 8212: eBGP peers need explicit accept-all policies
             if servers[i].asn != servers[j].asn {
@@ -1793,20 +1769,11 @@ pub async fn hub_spoke_servers<const N: usize>(
     };
 
     for spoke in &spokes {
-        let mut cfg = session_config.clone();
-        cfg.port = Some(spoke.bgp_port as u32);
-        hub.client
-            .add_peer(spoke.address.to_string(), Some(cfg))
-            .await
-            .unwrap_or_else(|e| panic!("hub failed to add spoke: {}", e));
-
-        let mut cfg = session_config.clone();
-        cfg.port = Some(hub.bgp_port as u32);
+        hub.add_peer_with_config(spoke, session_config.clone())
+            .await;
         spoke
-            .client
-            .add_peer(hub.address.to_string(), Some(cfg))
-            .await
-            .unwrap_or_else(|e| panic!("spoke failed to add hub: {}", e));
+            .add_peer_with_config(&hub, session_config.clone())
+            .await;
     }
 
     poll_until(
@@ -1919,8 +1886,8 @@ pub async fn verify_peers(server: &TestServer, mut expected_peers: Vec<Peer>) ->
     };
 
     // Sort both by address for consistent comparison
-    peers.sort_by(|a, b| a.address.cmp(&b.address));
-    expected_peers.sort_by(|a, b| a.address.cmp(&b.address));
+    peers.sort_by(|a, b| a.addr.cmp(&b.addr));
+    expected_peers.sort_by(|a, b| a.addr.cmp(&b.addr));
 
     if peers.len() != expected_peers.len() {
         eprintln!(
@@ -1932,15 +1899,15 @@ pub async fn verify_peers(server: &TestServer, mut expected_peers: Vec<Peer>) ->
     }
 
     for (i, (actual, expected)) in peers.iter().zip(expected_peers.iter()).enumerate() {
-        if actual.address != expected.address
+        if actual.addr != expected.addr
             || actual.asn != expected.asn
             || actual.state != expected.state
             || actual.admin_state != expected.admin_state
         {
             eprintln!(
                 "verify_peers mismatch at peer {}:\n  actual:   addr={} asn={} state={} admin={}\n  expected: addr={} asn={} state={} admin={}",
-                i, actual.address, actual.asn, actual.state, actual.admin_state,
-                expected.address, expected.asn, expected.state, expected.admin_state,
+                i, actual.addr, actual.asn, actual.state, actual.admin_state,
+                expected.addr, expected.asn, expected.state, expected.admin_state,
             );
             return false;
         }
@@ -1979,7 +1946,7 @@ pub async fn poll_peer_established(server: &TestServer, peer_addr: &str) {
             server.client.get_peers().await.is_ok_and(|peers| {
                 peers
                     .iter()
-                    .any(|p| p.address == addr && p.state == BgpState::Established as i32)
+                    .any(|p| p.addr == addr && p.state == BgpState::Established as i32)
             })
         },
         &format!("Timeout waiting for peer {addr} to establish"),
@@ -1995,7 +1962,7 @@ pub async fn poll_peer_not_established(server: &TestServer, peer_addr: &str) {
             server.client.get_peers().await.is_ok_and(|peers| {
                 peers
                     .iter()
-                    .any(|p| p.address == addr && p.state != BgpState::Established as i32)
+                    .any(|p| p.addr == addr && p.state != BgpState::Established as i32)
             })
         },
         &format!("Timeout waiting for peer {addr} to leave Established"),
@@ -2028,8 +1995,8 @@ fn fake_peer_addrs(local_ip: Option<&str>, peer: &TestServer) -> (SocketAddr, So
     let local_ip: Option<IpAddr> = local_ip.map(|ip| ip.parse().unwrap());
     // An IPv4 socket can't dial a v4-mapped server address, so use plain IPv4.
     let peer_ip = match local_ip {
-        Some(IpAddr::V4(_)) => peer.address.to_canonical(),
-        _ => peer.address,
+        Some(IpAddr::V4(_)) => peer.addr.to_canonical(),
+        _ => peer.addr,
     };
     let peer_addr = SocketAddr::new(peer_ip, peer.bgp_port);
     let local_ip = match local_ip {
@@ -2046,7 +2013,7 @@ fn fake_peer_addrs(local_ip: Option<&str>, peer: &TestServer) -> (SocketAddr, So
 /// Use a long hold timer (e.g., 300s) to avoid needing KEEPALIVE management.
 pub struct FakePeer {
     pub stream: Option<TcpStream>,
-    pub address: String,
+    pub addr: String,
     pub asn: u32,
     pub listener: Option<TcpListener>,
     /// Whether this peer advertised 4-byte ASN capability
@@ -2083,10 +2050,10 @@ impl FakePeer {
         socket.bind(local_addr).unwrap();
         let stream = socket.connect(peer_addr).await.unwrap();
 
-        let address = stream.local_addr().unwrap().ip().to_string();
+        let addr = stream.local_addr().unwrap().ip().to_string();
         FakePeer {
             stream: Some(stream),
-            address,
+            addr,
             asn: 0,
             listener: None,
             supports_4byte_asn: false,
@@ -2120,10 +2087,10 @@ impl FakePeer {
         apply_gtsm(socket.as_raw_fd(), peer_addr.ip(), min_ttl).expect("apply_gtsm failed");
 
         let stream = socket.connect(peer_addr).await.unwrap();
-        let address = stream.local_addr().unwrap().ip().to_string();
+        let addr = stream.local_addr().unwrap().ip().to_string();
         FakePeer {
             stream: Some(stream),
-            address,
+            addr,
             asn: 0,
             listener: None,
             supports_4byte_asn: false,
@@ -2161,10 +2128,10 @@ impl FakePeer {
     /// Create a FakePeer. Call accept() to accept the connection.
     pub async fn new(bind_addr: &str, local_asn: u32) -> Self {
         let listener = TcpListener::bind(bind_addr).await.unwrap();
-        let address = listener.local_addr().unwrap().ip().to_string();
+        let addr = listener.local_addr().unwrap().ip().to_string();
         FakePeer {
             stream: None,
-            address,
+            addr,
             asn: local_asn,
             listener: Some(listener),
             supports_4byte_asn: false,
@@ -2187,7 +2154,7 @@ impl FakePeer {
         let listener = socket.listen(16).unwrap();
         FakePeer {
             stream: None,
-            address: addr.ip().to_string(),
+            addr: addr.ip().to_string(),
             asn: local_asn,
             listener: Some(listener),
             supports_4byte_asn: false,
@@ -2359,8 +2326,8 @@ impl FakePeer {
 
     pub fn to_peer(&self, state: BgpState) -> Peer {
         Peer {
-            name: self.address.clone(),
-            address: self.address.clone(),
+            name: self.addr.clone(),
+            addr: self.addr.clone(),
             asn: self.asn,
             state: state.into(),
             admin_state: AdminState::Up.into(),
@@ -2703,8 +2670,8 @@ impl FakePeer {
         use std::net::SocketAddr;
         use tokio::net::TcpSocket;
 
-        let local_addr: SocketAddr = format!("{}:0", self.address).parse().unwrap();
-        let server_addr: SocketAddr = format!("{}:{}", server.address, server.bgp_port)
+        let local_addr: SocketAddr = format!("{}:0", self.addr).parse().unwrap();
+        let server_addr: SocketAddr = format!("{}:{}", server.addr, server.bgp_port)
             .parse()
             .unwrap();
 
@@ -2718,7 +2685,7 @@ impl FakePeer {
     pub async fn connect_again(&self, server: &TestServer) -> FakePeer {
         FakePeer {
             stream: Some(self.connect_to(server).await),
-            address: self.address.clone(),
+            addr: self.addr.clone(),
             asn: self.asn,
             listener: None,
             supports_4byte_asn: self.supports_4byte_asn,
@@ -2782,7 +2749,7 @@ pub async fn fake_announce_prefix(
     prefix_nlri: &[u8],
     prefix_str: &str,
 ) {
-    let next_hop: Ipv4Addr = fake.address.parse().unwrap();
+    let next_hop: Ipv4Addr = fake.addr.parse().unwrap();
     let update = build_raw_update(
         &[],
         &[
@@ -3326,19 +3293,19 @@ pub async fn apply_export_accept_all(server: &TestServer, peer_addr: &str) {
 
 /// Add a FakePeer at `address` to `hub` (IPv4 and IPv6 unicast, 4-octet ASN,
 /// export accept-all) and complete the handshake.
-pub async fn connect_fake_peer(hub: &TestServer, address: &str, asn: u32) -> FakePeer {
-    let fake = FakePeer::new(&format!("{address}:0"), asn).await;
+pub async fn connect_fake_peer(hub: &TestServer, addr: &str, asn: u32) -> FakePeer {
+    let fake = FakePeer::new(&format!("{addr}:0"), asn).await;
     handshake_fake_peer(hub, fake).await
 }
 
 /// Add an unconnected listening `fake` to `hub` and complete the handshake,
 /// as `connect_fake_peer` does.
 pub async fn handshake_fake_peer(hub: &TestServer, mut fake: FakePeer) -> FakePeer {
-    let (address, asn) = (fake.address.clone(), fake.asn);
-    let address = address.as_str();
+    let (addr, asn) = (fake.addr.clone(), fake.asn);
+    let addr = addr.as_str();
     hub.client
         .add_peer(
-            address.to_string(),
+            addr.to_string(),
             Some(SessionConfig {
                 port: Some(fake.port() as u32),
                 afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
@@ -3347,10 +3314,10 @@ pub async fn handshake_fake_peer(hub: &TestServer, mut fake: FakePeer) -> FakePe
         )
         .await
         .unwrap();
-    apply_export_accept_all(hub, address).await;
+    apply_export_accept_all(hub, addr).await;
     fake.accept_and_handshake(
         asn,
-        address.parse().unwrap(),
+        addr.parse().unwrap(),
         Some(vec![
             build_multiprotocol_capability_ipv4_unicast(),
             build_multiprotocol_capability_ipv6_unicast(),
@@ -3369,8 +3336,8 @@ pub async fn apply_permit_all(server: &TestServer, peer_addr: &str) {
 
 /// Apply accept-all import and export policies on both sides of a peering.
 pub async fn apply_permit_all_routes(server1: &TestServer, server2: &TestServer) {
-    apply_permit_all(server1, &server2.address.to_string()).await;
-    apply_permit_all(server2, &server1.address.to_string()).await;
+    apply_permit_all(server1, &server2.addr.to_string()).await;
+    apply_permit_all(server2, &server1.addr.to_string()).await;
 }
 
 /// Attach `policy_name` to the peer's IPv4-unicast, IPv6-unicast, and BGP-LS

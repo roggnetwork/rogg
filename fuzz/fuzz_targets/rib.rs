@@ -78,7 +78,7 @@ type Identity = (Option<u8>, Option<u32>, PathAttrs);
 fn prefix(index: u8) -> RouteKey {
     let v4 = |a, b, len| {
         IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, a, b, 0),
+            addr: Ipv4Addr::new(10, a, b, 0),
             prefix_length: len,
         })
     };
@@ -88,11 +88,11 @@ fn prefix(index: u8) -> RouteKey {
         2 => v4(1, 1, 24),
         3 => v4(2, 0, 24),
         4 => IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         }),
         _ => IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0),
             prefix_length: 48,
         }),
     })

@@ -86,7 +86,7 @@ pub(crate) async fn verify_peers_established(client: &mut BgpClient, description
     for peer in &peers {
         tracing::info!(
             "  Peer: {} (AS{}, state={})",
-            peer.address,
+            peer.addr,
             peer.asn,
             peer.state
         );
@@ -118,7 +118,7 @@ pub(crate) async fn establish_upstream_peers(
         // Add peer via gRPC first (passive mode - we initiate connection)
         client
             .add_peer(AddPeerRequest {
-                address: bind_addr.ip().to_string(),
+                addr: bind_addr.ip().to_string(),
                 config: Some(SessionConfig {
                     passive_mode: Some(true),
                     ..Default::default()
@@ -144,7 +144,7 @@ pub(crate) async fn establish_upstream_peers(
                 // Upstream: accept all imports, reject all exports
                 client
                     .set_policy_assignment(SetPolicyAssignmentRequest {
-                        peer_address: bind_addr.ip().to_string(),
+                        peer_addr: bind_addr.ip().to_string(),
                         afi: 1,
                         safi: 1,
                         direction: "import".to_string(),
@@ -155,7 +155,7 @@ pub(crate) async fn establish_upstream_peers(
                     .expect("Failed to set import policy");
                 client
                     .set_policy_assignment(SetPolicyAssignmentRequest {
-                        peer_address: bind_addr.ip().to_string(),
+                        peer_addr: bind_addr.ip().to_string(),
                         afi: 1,
                         safi: 1,
                         direction: "export".to_string(),

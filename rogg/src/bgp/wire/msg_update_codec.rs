@@ -1164,13 +1164,13 @@ pub(super) fn write_nlri_list(nlri_list: &[Nlri]) -> Vec<u8> {
         match &nlri.prefix {
             IpNetwork::V4(net) => {
                 bytes.push(net.prefix_length);
-                let octets = net.address.octets();
+                let octets = net.addr.octets();
                 let num_octets = net.prefix_length.div_ceil(8) as usize;
                 bytes.extend_from_slice(&octets[..num_octets]);
             }
             IpNetwork::V6(net) => {
                 bytes.push(net.prefix_length);
-                let octets = net.address.octets();
+                let octets = net.addr.octets();
                 let num_octets = net.prefix_length.div_ceil(8) as usize;
                 bytes.extend_from_slice(&octets[..num_octets]);
             }
@@ -1806,7 +1806,7 @@ mod tests {
     }
 
     #[test]
-    fn test_read_path_attribute_next_hop_invalid_address() {
+    fn test_read_path_attribute_next_hop_invalid_addr() {
         let test_cases = vec![
             ("0.0.0.0", [0x00, 0x00, 0x00, 0x00]),
             ("255.255.255.255", [0xff, 0xff, 0xff, 0xff]),
@@ -2149,7 +2149,7 @@ mod tests {
     fn test_validate_nlri_afi_mismatch() {
         let ipv6_route = Nlri {
             prefix: IpNetwork::V6(Ipv6Net {
-                address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+                addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
                 prefix_length: 64,
             }),
             path_id: None,
@@ -2255,7 +2255,7 @@ mod tests {
             next_hop: NextHopAddr::Ipv6WithLinkLocal(global, link_local),
             nlri: vec![Nlri {
                 prefix: IpNetwork::V6(Ipv6Net {
-                    address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+                    addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
                     prefix_length: 32,
                 }),
                 path_id: None,
@@ -2529,7 +2529,7 @@ mod tests {
                 DEFAULT_FORMAT,
                 vec![Nlri {
                     prefix: IpNetwork::V6(Ipv6Net {
-                        address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                        addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                         prefix_length: 32,
                     }),
                     path_id: None,
@@ -2542,7 +2542,7 @@ mod tests {
                 ADDPATH_FORMAT,
                 vec![Nlri {
                     prefix: IpNetwork::V6(Ipv6Net {
-                        address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                        addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                         prefix_length: 32,
                     }),
                     path_id: Some(100),
@@ -2630,7 +2630,7 @@ mod tests {
                 DEFAULT_FORMAT,
                 vec![Nlri {
                     prefix: IpNetwork::V6(Ipv6Net {
-                        address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                        addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                         prefix_length: 32,
                     }),
                     path_id: None,
@@ -2647,7 +2647,7 @@ mod tests {
                 ADDPATH_FORMAT,
                 vec![Nlri {
                     prefix: IpNetwork::V6(Ipv6Net {
-                        address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                        addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                         prefix_length: 32,
                     }),
                     path_id: Some(7),

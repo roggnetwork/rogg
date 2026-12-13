@@ -232,18 +232,17 @@ pub struct PolicyInfoResponse {
 }
 
 impl BgpServer {
-    pub(crate) async fn handle_mgmt_op(&mut self, req: MgmtOp, bind_addr: SocketAddr) {
+    pub(crate) async fn handle_mgmt_op(&mut self, req: MgmtOp) {
         match req {
             MgmtOp::AddPeer {
                 addr,
                 config,
                 response,
             } => {
-                self.handle_add_peer(addr, config, response, bind_addr)
-                    .await;
+                self.handle_add_peer(addr, config, response).await;
             }
             MgmtOp::RemovePeer { addr, response } => {
-                self.handle_remove_peer(addr, response, bind_addr).await;
+                self.handle_remove_peer(addr, response).await;
             }
             MgmtOp::DisablePeer { addr, response } => {
                 self.handle_disable_peer(addr, response).await;
@@ -315,12 +314,11 @@ impl BgpServer {
                 statistics_timeout,
                 response,
             } => {
-                self.handle_add_bmp_server(addr, statistics_timeout, response, bind_addr)
+                self.handle_add_bmp_server(addr, statistics_timeout, response)
                     .await;
             }
             MgmtOp::RemoveBmpServer { addr, response } => {
-                self.handle_remove_bmp_server(addr, response, bind_addr)
-                    .await;
+                self.handle_remove_bmp_server(addr, response).await;
             }
             MgmtOp::GetBmpServers { response } => {
                 self.handle_get_bmp_servers(response);
@@ -380,12 +378,10 @@ impl BgpServer {
                 self.handle_set_peer_graceful_shutdown(addr, enabled, response);
             }
             MgmtOp::AddRpkiCache { config, response } => {
-                self.handle_add_rpki_cache(config, response, bind_addr)
-                    .await;
+                self.handle_add_rpki_cache(config, response).await;
             }
             MgmtOp::RemoveRpkiCache { addr, response } => {
-                self.handle_remove_rpki_cache(addr, response, bind_addr)
-                    .await;
+                self.handle_remove_rpki_cache(addr, response).await;
             }
             MgmtOp::GetRpkiCaches { response } => {
                 self.handle_get_rpki_caches(response).await;
@@ -405,7 +401,7 @@ impl BgpServer {
                 session_uuid,
                 response,
             } => {
-                self.handle_commit_config(text, session_uuid, response, bind_addr)
+                self.handle_commit_config(text, session_uuid, response)
                     .await;
             }
             MgmtOp::SaveConfig {
@@ -419,7 +415,7 @@ impl BgpServer {
                 session_uuid,
                 response,
             } => {
-                self.handle_rollback_config(index, session_uuid, response, bind_addr)
+                self.handle_rollback_config(index, session_uuid, response)
                     .await;
             }
             MgmtOp::ListConfigSnapshots { response } => {
@@ -483,7 +479,6 @@ impl BgpServer {
         index: u32,
         session_uuid: String,
         response: oneshot::Sender<Result<(), Error>>,
-        bind_addr: SocketAddr,
     ) {
         if let Err(e) = self.verify_session_uuid(&session_uuid) {
             let _ = response.send(Err(e));
@@ -513,7 +508,7 @@ impl BgpServer {
                 return;
             }
         };
-        let _ = response.send(commit_config(self, new_config, bind_addr).await);
+        let _ = response.send(commit_config(self, new_config).await);
     }
 
     async fn handle_commit_config(
@@ -521,7 +516,6 @@ impl BgpServer {
         text: String,
         session_uuid: String,
         response: oneshot::Sender<Result<(), Error>>,
-        bind_addr: SocketAddr,
     ) {
         if let Err(e) = self.verify_session_uuid(&session_uuid) {
             let _ = response.send(Err(e));
@@ -537,7 +531,7 @@ impl BgpServer {
                 return;
             }
         };
-        let _ = response.send(commit_config(self, new_config, bind_addr).await);
+        let _ = response.send(commit_config(self, new_config).await);
     }
 
     async fn handle_add_peer(
@@ -545,7 +539,6 @@ impl BgpServer {
         peer_ip: IpAddr,
         mut config: PeerConfig,
         response: oneshot::Sender<Result<(), Error>>,
-        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -561,7 +554,7 @@ impl BgpServer {
             return;
         }
 
-        config.address = peer_ip.to_string();
+        config.addr = peer_ip.to_string();
         if let Err(e) = config.validate() {
             let _ = response.send(Err(Error::InvalidArgument(e)));
             return;
@@ -572,7 +565,7 @@ impl BgpServer {
             let _ = response.send(Err(Error::InvalidArgument(e)));
             return;
         }
-        self.spawn_and_start_peer(peer_ip, config, bind_addr);
+        self.spawn_and_start_peer(peer_ip, config);
         let _ = response.send(Ok(()));
     }
 
@@ -580,7 +573,6 @@ impl BgpServer {
         &mut self,
         peer_ip: IpAddr,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -877,7 +869,7 @@ impl BgpServer {
         let cfg = self.config.find_peer(addr);
         GetPeersResponse {
             name: cfg.map(|c| c.name.clone()).unwrap_or_default(),
-            address: addr.to_string(),
+            addr: addr.to_string(),
             asn: entry.conn.asn.or_else(|| cfg.and_then(|c| c.asn)),
             state: entry.conn.state,
             admin_state: entry.admin_state,
@@ -911,7 +903,7 @@ impl BgpServer {
         let (asn, state) = (entry.conn.asn, entry.conn.state);
         let mut reply = GetPeerResponse {
             name: cfg.name.clone(),
-            address: peer_ip.to_string(),
+            addr: peer_ip.to_string(),
             asn: asn.or(cfg.asn),
             state,
             admin_state: entry.admin_state,
@@ -961,7 +953,6 @@ impl BgpServer {
         addr: SocketAddr,
         statistics_timeout: Option<u64>,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -978,7 +969,7 @@ impl BgpServer {
             return;
         }
         self.config.bmp_servers.push(BmpConfig {
-            address: addr.to_string(),
+            addr: addr.to_string(),
             statistics_timeout,
         });
         self.spawn_single_bmp_task(addr, statistics_timeout);
@@ -989,7 +980,6 @@ impl BgpServer {
         &mut self,
         addr: SocketAddr,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1007,7 +997,7 @@ impl BgpServer {
         }
         self.config
             .bmp_servers
-            .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
+            .retain(|c| c.addr.parse::<SocketAddr>().ok() != Some(addr));
         self.stop_single_bmp_task(addr);
         let _ = response.send(Ok(()));
     }
@@ -1046,7 +1036,6 @@ impl BgpServer {
         &mut self,
         config: RpkiCacheConfig,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1055,12 +1044,12 @@ impl BgpServer {
                 return;
             }
         };
-        let addr: SocketAddr = match config.address.parse() {
+        let addr: SocketAddr = match config.addr.parse() {
             Ok(a) => a,
             Err(e) => {
                 let _ = response.send(Err(Error::InvalidArgument(format!(
                     "invalid RPKI cache address '{}': {}",
-                    config.address, e
+                    config.addr, e
                 ))));
                 return;
             }
@@ -1069,7 +1058,7 @@ impl BgpServer {
             .config
             .rpki_caches
             .iter()
-            .any(|c| c.address.parse::<SocketAddr>().ok() == Some(addr))
+            .any(|c| c.addr.parse::<SocketAddr>().ok() == Some(addr))
         {
             let _ = response.send(Err(Error::AlreadyExists(format!(
                 "RPKI cache {} already exists",
@@ -1089,7 +1078,6 @@ impl BgpServer {
         &mut self,
         addr: SocketAddr,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1101,7 +1089,7 @@ impl BgpServer {
         let before = self.config.rpki_caches.len();
         self.config
             .rpki_caches
-            .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
+            .retain(|c| c.addr.parse::<SocketAddr>().ok() != Some(addr));
         if self.config.rpki_caches.len() == before {
             let _ = response.send(Err(Error::NotFound(format!(
                 "RPKI cache {} not found",
@@ -1583,7 +1571,7 @@ impl BgpServer {
         if let Some(peer) = assigned_to {
             let _ = response.send(Err(Error::FailedPrecondition(format!(
                 "cannot remove policy: assigned to peer {}",
-                peer.address
+                peer.addr
             ))));
             return;
         }
@@ -1822,7 +1810,7 @@ pub(super) fn send_initial_bmp_state(
                 peer_ip: *peer_ip,
                 peer_as: asn,
                 peer_bgp_id: bgp_id,
-                local_address: conn_info.local_address,
+                local_addr: conn_info.local_addr,
                 local_port: conn_info.local_port,
                 remote_port: conn_info.remote_port,
                 sent_open: conn_info.sent_open.clone(),
