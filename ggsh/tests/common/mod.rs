@@ -20,88 +20,55 @@
 #![allow(dead_code)]
 
 use std::env;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use rogg::bgp::grpc::BgpClient;
 use rogg::conf::bgp::BgpConfig;
-use rogg::conf::fs::{DaemonKind, StatusFile};
 use rogg::conf::testutil::TempDir;
-use uuid::Uuid;
 
 /// Subprocess-based ggsh harness. Each `Rogg` owns one `rogg-bgpd` child
-/// plus a tempdir scoped to it: rogg.conf, runtime status file, history --
+/// plus a tempdir scoped to it: rogg.conf, gRPC socket, history --
 /// all live under the tempdir so parallel tests cannot trample each other.
 pub struct Rogg {
     daemon: Child,
     _tempdir: TempDir,
     config_path: PathBuf,
-    runtime_dir: PathBuf,
+    grpc_socket: PathBuf,
     state_dir: PathBuf,
     pub client: BgpClient,
 }
 
-/// EX-lock guard for imperative gRPC writes (commit/save/rollback).
-/// The daemon verifies caller-supplied `uuid` against the lock file's
-/// content; the guard's `Drop` releases the flock and removes the file
-/// so the next test or session starts clean.
-pub struct Session {
-    pub uuid: Uuid,
-    _lock: File,
-    config_path: PathBuf,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(rogg::conf::fs::lock_path_for(&self.config_path));
-    }
-}
-
 impl Rogg {
-    /// Spawn `rogg-bgpd` against a freshly seeded `rogg.conf`. The seed
-    /// must contain `grpc-listen-addr 127.0.0.1:0` so the kernel picks
-    /// a free port -- the harness reads the bound port from the
-    /// daemon's runtime status file.
+    /// Spawn `rogg-bgpd` against a freshly seeded `rogg.conf`, serving
+    /// gRPC on a socket in the tempdir.
     pub async fn new(seed_conf: &str) -> Self {
         let tempdir = TempDir::new().expect("create harness tempdir");
         let config_path = tempdir.path().join("rogg.conf");
-        std::fs::write(&config_path, seed_conf).expect("write seed rogg.conf");
+        fs::write(&config_path, seed_conf).expect("write seed rogg.conf");
 
-        let runtime_dir = tempdir.path().join("runtime");
+        let grpc_socket = tempdir.path().join("rogg-bgpd.sock");
         let state_dir = tempdir.path().join("state");
-        for dir in [&runtime_dir, &state_dir] {
-            std::fs::create_dir_all(dir).expect("create harness scratch dir");
-        }
+        fs::create_dir_all(&state_dir).expect("create harness scratch dir");
 
         let bgpd_bin = bgpd_bin_path();
         let mut daemon = Command::new(&bgpd_bin)
             .arg("--config")
             .arg(&config_path)
-            .arg("--runtime-dir")
-            .arg(&runtime_dir)
+            .arg("--grpc-socket")
+            .arg(&grpc_socket)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap_or_else(|e| panic!("spawn {}: {}", bgpd_bin.display(), e));
 
-        let url = match wait_for_status(&runtime_dir, &mut daemon, Duration::from_secs(10)) {
-            Ok(s) => format!("http://{}", s.grpc_addr),
-            Err(e) => {
-                let _ = daemon.kill();
-                panic!(
-                    "daemon never published status under {}: {}",
-                    runtime_dir.display(),
-                    e
-                );
-            }
-        };
-
-        let client = match wait_for_grpc(&url, Duration::from_secs(10)).await {
+        let url = format!("unix:{}", grpc_socket.display());
+        let client = match wait_for_grpc(&url, &mut daemon, Duration::from_secs(10)).await {
             Ok(c) => c,
             Err(e) => {
                 let _ = daemon.kill();
@@ -113,7 +80,7 @@ impl Rogg {
             daemon,
             _tempdir: tempdir,
             config_path,
-            runtime_dir,
+            grpc_socket,
             state_dir,
             client,
         }
@@ -123,33 +90,17 @@ impl Rogg {
         &self.config_path
     }
 
-    pub fn runtime_dir(&self) -> &Path {
-        &self.runtime_dir
+    pub fn grpc_socket(&self) -> &Path {
+        &self.grpc_socket
     }
 
-    /// Acquire the EX session lock for an imperative gRPC mutation. The
-    /// returned guard cleans up on drop.
-    pub fn session(&self) -> Session {
-        let uuid = rogg::conf::fs::make_session_uuid();
-        let lock = rogg::conf::fs::acquire_exclusive_lock(&self.config_path, uuid)
-            .expect("acquire EX lock");
-        Session {
-            uuid,
-            _lock: lock,
-            config_path: self.config_path.clone(),
-        }
-    }
-
-    /// Pre-built `Command` with `--config` and `--runtime-dir` set.
-    /// `--bgp-addr` is intentionally omitted so the run exercises the
-    /// runtime-status autodiscovery path. `XDG_STATE_HOME` is scoped to
-    /// the tempdir so each test gets its own ggsh history file.
-    fn ggsh_command(&self) -> Command {
+    /// Pre-built `Command` pointed at the daemon's socket.
+    /// `XDG_STATE_HOME` is scoped to the tempdir so each test gets its own
+    /// ggsh history file.
+    pub fn ggsh_command(&self) -> Command {
         let mut cmd = Command::new(ggsh_bin_path());
-        cmd.arg("--config")
-            .arg(&self.config_path)
-            .arg("--runtime-dir")
-            .arg(&self.runtime_dir)
+        cmd.arg("--bgp-addr")
+            .arg(format!("unix:{}", self.grpc_socket.display()))
             .env("XDG_STATE_HOME", &self.state_dir);
         cmd
     }
@@ -231,7 +182,7 @@ impl Rogg {
                 std::ptr::null_mut(),
             )
         };
-        assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+        assert_eq!(rc, 0, "openpty: {}", io::Error::last_os_error());
 
         let pty = unsafe { File::from_raw_fd(pty_fd) };
         let tty = unsafe { OwnedFd::from_raw_fd(tty_fd) };
@@ -248,10 +199,10 @@ impl Rogg {
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
+                    return Err(io::Error::last_os_error());
                 }
                 if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
+                    return Err(io::Error::last_os_error());
                 }
                 Ok(())
             });
@@ -318,20 +269,23 @@ impl Rogg {
         child
     }
 
-    /// Daemon's view via `GetRunningConfig`, parsed back into `BgpConfig`.
+    /// Stop the daemon with SIGTERM and wait for it to exit.
+    pub fn stop(&mut self) -> ExitStatus {
+        // SAFETY: kill(2) on our own child's pid.
+        let rc = unsafe { libc::kill(self.daemon.id() as libc::pid_t, libc::SIGTERM) };
+        assert_eq!(rc, 0, "kill: {}", io::Error::last_os_error());
+        self.daemon.wait().expect("wait daemon")
+    }
+
+    /// Daemon's view via `GetConfig`, parsed back into `BgpConfig`.
     pub async fn running_config(&self) -> BgpConfig {
-        let text = self
-            .client
-            .get_running_config()
-            .await
-            .expect("get_running_config");
-        BgpConfig::from_conf_str(&text).expect("parse running config")
+        let config = self.client.get_config().await.expect("get_config");
+        BgpConfig::from_conf_str(&config.text).expect("parse running config")
     }
 
     /// On-disk `rogg.conf`, parsed.
     pub fn read_rogg_conf(&self) -> BgpConfig {
-        let text = std::fs::read_to_string(&self.config_path).expect("read rogg.conf");
-        BgpConfig::from_conf_str(&text).expect("parse rogg.conf")
+        BgpConfig::from_conf_file(&self.config_path).expect("parse rogg.conf")
     }
 }
 
@@ -374,32 +328,19 @@ fn bin_path(env_var: &str, name: &str) -> PathBuf {
     );
 }
 
-/// Poll for the daemon's runtime status file. Aborts early if the
-/// process exited (so test failures point at the daemon's stderr
-/// rather than a 10-second hang).
-/// Poll the daemon's runtime dir for the rogg-bgpd status file.
-fn wait_for_status(
-    dir: &Path,
+/// Wait until the daemon answers gRPC at `url`. Fails early if the daemon
+/// exited.
+async fn wait_for_grpc(
+    url: &str,
     daemon: &mut Child,
     timeout: Duration,
-) -> Result<StatusFile, String> {
+) -> Result<BgpClient, String> {
     let deadline = Instant::now() + timeout;
+    let mut last_err = "no attempt".to_string();
     while Instant::now() < deadline {
         if let Some(status) = daemon.try_wait().ok().flatten() {
             return Err(format!("daemon exited early: {}", status));
         }
-        if let Ok(parsed) = rogg::conf::fs::read_status(dir, DaemonKind::Bgp) {
-            return Ok(parsed);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Err("status file never appeared".into())
-}
-
-async fn wait_for_grpc(url: &str, timeout: Duration) -> Result<BgpClient, String> {
-    let deadline = Instant::now() + timeout;
-    let mut last_err = "no attempt".to_string();
-    while Instant::now() < deadline {
         match BgpClient::connect(url.to_string()).await {
             Ok(client) => match client.get_server_info().await {
                 Ok(_) => return Ok(client),

@@ -39,8 +39,8 @@ poll_until() {
 # Drive ggsh through configure mode to apply BGP service settings on a
 # running daemon. Each `cmd` arg is one line inside `service bgp`.
 ggsh_configure() {
-    local grpc=$1 conf=$2
-    shift 2
+    local grpc=$1
+    shift
     {
         echo configure
         echo service bgp
@@ -48,7 +48,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
+    } | "$GGSH" --bgp-addr "$grpc" >/dev/null
 }
 
 start_peers() {
@@ -60,7 +60,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr ${p1_ip}:${p1_port}
-  grpc-listen-addr ${p1_grpc#http://}
 }
 CONF
 
@@ -69,16 +68,15 @@ service bgp {
   asn 65001
   router-id 2.2.2.2
   listen-addr ${p2_ip}:${p2_port}
-  grpc-listen-addr ${p2_grpc#http://}
 }
 CONF
 
     echo "Starting peer1 (ASN 65001, $p1_ip:$p1_port, router-id 1.1.1.1)..."
-    "$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+    "$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
     PEER1_PID=$!
 
     echo "Starting peer2 (ASN 65001, $p2_ip:$p2_port, router-id 2.2.2.2)..."
-    "$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+    "$BGPD" --config "$TMPDIR/peer2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
     PEER2_PID=$!
 
     echo "Waiting for gRPC..."
@@ -88,17 +86,17 @@ CONF
 
 test_basic_peering() {
     echo "=== Basic peering ==="
-    local p1_grpc=http://127.0.0.1:50051
-    local p2_grpc=http://127.0.0.2:50052
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
     start_peers "$p1_grpc" "$p2_grpc" 11179 11179
 
     echo "Adding peers..."
-    ggsh_configure "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$p1_grpc" \
         "peer peer2 addr 127.0.0.2" \
         "peer peer2 local-addr 127.0.0.1" \
         "peer peer2 remote-as 65001" \
         "peer peer2 port 11179"
-    ggsh_configure "$p2_grpc" "$TMPDIR/peer2.conf" \
+    ggsh_configure "$p2_grpc" \
         "peer peer1 addr 127.0.0.1" \
         "peer peer1 local-addr 127.0.0.2" \
         "peer peer1 remote-as 65001" \
@@ -110,7 +108,7 @@ test_basic_peering() {
     echo "  established"
 
     echo "Announcing 10.99.0.0/24 from peer1..."
-    ggsh_configure "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$p1_grpc" \
         "originate 10.99.0.0/24 nexthop 192.168.1.1"
 
     echo "Waiting for route to propagate to peer2..."
@@ -119,7 +117,7 @@ test_basic_peering() {
     echo "  propagated"
 
     echo "Withdrawing 10.99.0.0/24 from peer1..."
-    ggsh_configure "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$p1_grpc" \
         "unset originate 10.99.0.0/24"
 
     echo "Waiting for route withdrawal on peer2..."
@@ -132,8 +130,8 @@ test_basic_peering() {
 
 test_tcp_md5() {
     echo "=== TCP MD5 ==="
-    local p1_grpc=http://127.0.0.1:50061
-    local p2_grpc=http://127.0.0.2:50062
+    local p1_grpc=unix:$TMPDIR/peer1.sock
+    local p2_grpc=unix:$TMPDIR/peer2.sock
     local key_file
     key_file=$(mktemp)
     chmod 600 "$key_file"
@@ -142,13 +140,13 @@ test_tcp_md5() {
     start_peers "$p1_grpc" "$p2_grpc" 12179 12179
 
     echo "Adding peers with MD5 key..."
-    ggsh_configure "$p1_grpc" "$TMPDIR/peer1.conf" \
+    ggsh_configure "$p1_grpc" \
         "peer peer2 addr 127.0.0.2" \
         "peer peer2 local-addr 127.0.0.1" \
         "peer peer2 remote-as 65001" \
         "peer peer2 port 12179" \
         "peer peer2 md5-key-file $key_file"
-    ggsh_configure "$p2_grpc" "$TMPDIR/peer2.conf" \
+    ggsh_configure "$p2_grpc" \
         "peer peer1 addr 127.0.0.1" \
         "peer peer1 local-addr 127.0.0.2" \
         "peer peer1 remote-as 65001" \

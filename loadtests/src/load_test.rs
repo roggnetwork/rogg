@@ -469,7 +469,6 @@ async fn test_route_convergence() {
                         safi: 1,
                         direction: "export".to_string(),
                         policy_names: vec!["accept-all".to_string()],
-                        default_action: None,
                     })
                     .await
                     .expect("Failed to set downstream export policy");

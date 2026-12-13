@@ -19,13 +19,13 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{BgpState, SessionConfig};
 use rogg::conf::bgp::{PrometheusConfig, TelemetryConfig};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// Reserve a free port by binding to :0 and dropping the listener.
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind to free port");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind to free port");
     listener.local_addr().expect("local addr").port()
 }
 
@@ -186,7 +186,7 @@ async fn test_prometheus_reconfigure() {
     let mut new_config = server.read_conf();
     new_config.telemetry = Some(prometheus_telemetry(port_b));
     server
-        .commit_config(new_config.to_conf_str())
+        .apply_config(new_config.to_conf_str().unwrap())
         .await
         .expect("commit listen change");
     assert_metric(&server, "ConfigReloadSuccessCount", &[], &[]).await;
@@ -203,13 +203,44 @@ async fn test_prometheus_reconfigure() {
     let mut new_config = server.read_conf();
     new_config.telemetry = None;
     server
-        .commit_config(new_config.to_conf_str())
+        .apply_config(new_config.to_conf_str().unwrap())
         .await
         .expect("commit telemetry removal");
 
     poll_until(
         || async { scrape(port_b, "/metrics").await.is_none() },
         "Timeout waiting for listener to stop",
+    )
+    .await;
+}
+
+/// A listen address that can't be bound doesn't fail the commit. The next
+/// commit retries the bind.
+#[tokio::test]
+async fn test_prometheus_bind_failure_retries_on_commit() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    let taken = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = taken.local_addr().expect("local addr").port();
+
+    let mut new_config = server.read_conf();
+    new_config.telemetry = Some(prometheus_telemetry(port));
+    server
+        .apply_config(new_config.to_conf_str().unwrap())
+        .await
+        .expect("commit with taken port");
+    assert!(server.read_conf().telemetry.is_some());
+
+    // Commit until the failed listener task has finished and the retry binds.
+    drop(taken);
+    poll_until(
+        || async {
+            server
+                .apply_config(new_config.to_conf_str().unwrap())
+                .await
+                .expect("commit again");
+            scrape(port, "/metrics").await.is_some()
+        },
+        "Timeout waiting for listener after retry",
     )
     .await;
 }

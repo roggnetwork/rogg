@@ -19,24 +19,38 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddLsRouteRequest,
-    AddRouteRequest, AddRpkiCacheRequest, AdminState, AfiSafi as ProtoAfiSafi, BgpState,
-    GracefulRestartConfig, ListRoutesRequest, LlgrConfig as ProtoLlgrConfig, LsAttribute, LsNlri,
-    LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId, Origin, RemoveRouteRequest,
-    RibType, Route, SessionConfig,
+    AddPathSendMode as ProtoAddPathSendMode, AddRouteRequest, AddRpkiCacheRequest, AdminState,
+    AfiSafi as ProtoAfiSafi, AsPathSegment, AsPathSegmentType, BgpState, GracefulRestartConfig,
+    LargeCommunity, ListRoutesRequest, LlgrConfig as ProtoLlgrConfig, LsAttribute, LsNlri,
+    LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId,
+    MaxPrefixAction as ProtoMaxPrefixAction, MaxPrefixSetting as ProtoMaxPrefixSetting, Origin,
+    RemoveRouteRequest, RibType, Route, SessionConfig,
 };
 use rogg::bgp::metrics;
 use rogg::bgp::peer::BgpState as FsmState;
+use rogg::bgp::policy::DEFAULT_DENY_ALL;
 use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::{Error as ApiError, Table};
-use rogg::conf::bgp::{Afi, AfiSafiConfig, BgpConfig, PeerConfig as ConfPeerConfig, Safi};
-use rogg::conf::language_bgp::OriginateRoute;
+use rogg::conf::bgp::{
+    AddPathSend, Afi, AfiSafi, AfiSafiConfig, BgpConfig, BmpConfig, LlgrConfig, MaxPrefixAction,
+    MaxPrefixSetting, PeerConfig as ConfPeerConfig, PrefixMatchConfig, Safi,
+};
+use rogg::conf::fs::prev_path_for;
+use rogg::conf::language::{lines, Root, Service};
+use rogg::conf::language_bgp::{
+    BgpServiceBody, BodyStmt, FamilyBlock, FamilyDirective, LsLinkBlock, LsNlriKind, LsNodeBlock,
+    LsPrefixBlock, OriginateLsBlock, OriginateLsRoute, OriginateRoute, PeerBlock, PeerStmt,
+    PolicyBlock, PolicyRule, PrefixListBlock, PrefixListEntry, Setting,
+};
 use rogg::telemetry::CaptureSink;
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::net::TcpSocket;
 use tokio::time::timeout;
+use tonic::Code;
 
 #[tokio::test]
 async fn test_add_peer_failure() {
@@ -117,17 +131,8 @@ async fn test_add_peer_success() {
     let peer_addr = server2.addr.to_string();
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.addr == peer_addr),
-        "rogg.conf must NOT contain new peer until SaveConfig; got {:?}",
-        conf.peers.iter().map(|p| &p.addr).collect::<Vec<_>>()
-    );
-
-    server1.save_config().await.unwrap();
-    let conf = server1.read_conf();
-    assert!(
         conf.peers.iter().any(|p| p.addr == peer_addr),
-        "rogg.conf peers should include {} after save_config; got {:?}",
-        peer_addr,
+        "AddPeer saves the peer to rogg.conf; got {:?}",
         conf.peers.iter().map(|p| &p.addr).collect::<Vec<_>>()
     );
 }
@@ -148,12 +153,8 @@ async fn test_server_without_config_file() {
     )
     .await;
 
-    let err = server1
-        .client
-        .save_config(uuid::Uuid::new_v4())
-        .await
-        .unwrap_err();
-    assert!(err.message().contains("without a config file"));
+    // Changes stay in memory: no file is written.
+    assert!(!server1.rogg_conf_exists());
 }
 
 #[tokio::test]
@@ -196,7 +197,7 @@ async fn test_bgp_handle() {
             })
             .await
             .unwrap_err(),
-            ApiError::InvalidArgument("unsupported family: ipv4 multicast".into()),
+            ApiError::InvalidArgument("peer 192.0.2.1: unsupported family: ipv4 multicast".into()),
         ),
         (
             bgp.add_peer(ConfPeerConfig {
@@ -218,14 +219,6 @@ async fn test_bgp_handle() {
         (
             bgp.routes(Table::AdjIn(unknown), None).await.unwrap_err(),
             ApiError::PeerNotFound(unknown),
-        ),
-        (
-            bgp.save_config(uuid::Uuid::new_v4().to_string())
-                .await
-                .unwrap_err(),
-            ApiError::FailedPrecondition(
-                "no active configure session (lock file missing or empty)".into(),
-            ),
         ),
     ];
     for (got, want) in errors {
@@ -315,16 +308,8 @@ async fn test_remove_peer_success() {
     assert_eq!(peers.len(), 1);
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.addr == peer_addr),
-        "rogg.conf must NOT contain peer until SaveConfig; got {:?}",
-        conf.peers.iter().map(|p| &p.addr).collect::<Vec<_>>()
-    );
-
-    server1.save_config().await.unwrap();
-    let conf = server1.read_conf();
-    assert!(
         conf.peers.iter().any(|p| p.addr == peer_addr),
-        "rogg.conf should contain peer after save"
+        "rogg.conf contains the added peer"
     );
 
     server1.remove_peer(&server2).await;
@@ -332,15 +317,8 @@ async fn test_remove_peer_success() {
     assert_eq!(peers.len(), 0);
     let conf = server1.read_conf();
     assert!(
-        conf.peers.iter().any(|p| p.addr == peer_addr),
-        "rogg.conf still contains peer until next SaveConfig"
-    );
-
-    server1.save_config().await.unwrap();
-    let conf = server1.read_conf();
-    assert!(
         !conf.peers.iter().any(|p| p.addr == peer_addr),
-        "rogg.conf should not contain peer after save"
+        "RemovePeer removes the peer from rogg.conf"
     );
 }
 
@@ -605,6 +583,9 @@ async fn test_disable_enable_peer() {
         &[],
     )
     .await;
+    let established_at = server1.client.get_peers().await.unwrap()[0]
+        .established_at_ms
+        .expect("established_at_ms on an Established peer");
 
     // Disable peer
     server1
@@ -620,6 +601,7 @@ async fn test_disable_enable_peer() {
             peers.len() == 1
                 && peers[0].state == BgpState::Idle as i32
                 && peers[0].admin_state == AdminState::Down as i32
+                && peers[0].established_at_ms.is_none()
         },
         "Peer should be Idle with admin_state Down",
     )
@@ -656,8 +638,7 @@ async fn test_disable_enable_peer() {
     )
     .await;
 
-    // Disable persists across SaveConfig: rogg.conf records admin_down = true.
-    server1.save_config().await.unwrap();
+    // Disable is saved: rogg.conf records admin_down = true.
     let conf = server1.read_conf();
     let saved = conf
         .peers
@@ -690,14 +671,14 @@ async fn test_disable_enable_peer() {
             peers1.len() == 1
                 && peers1[0].state == BgpState::Established as i32
                 && peers1[0].admin_state == AdminState::Up as i32
+                && peers1[0].established_at_ms > Some(established_at)
         },
         "Peer should be Established with admin_state Up",
         Duration::from_secs(30),
     )
     .await;
 
-    // Enable persists too: rogg.conf clears admin_down.
-    server1.save_config().await.unwrap();
+    // Enable is saved too: rogg.conf clears admin_down.
     let conf = server1.read_conf();
     let saved = conf
         .peers
@@ -1031,10 +1012,9 @@ async fn test_list_peers_stream() {
 }
 
 #[tokio::test]
-async fn test_get_running_config() {
-    // Verifies the GetRunningConfig RPC renders the daemon's current state
-    // (server-level settings + live peers from self.peers) as parseable
-    // rogg.conf text.
+async fn test_get_config() {
+    // GetConfig returns the running `service bgp` block, as written to
+    // rogg.conf.
     let server = start_test_server(bgp_config(
         65042,
         "127.0.0.1:0",
@@ -1056,7 +1036,8 @@ async fn test_get_running_config() {
         .await
         .unwrap();
 
-    let text = server.client.get_running_config().await.unwrap();
+    let text = server.client.get_config().await.unwrap().text;
+    assert_eq!(text, fs::read_to_string(server.config_path()).unwrap());
 
     // Server-level fields + peer block (address is the block header).
     assert!(text.contains("service bgp {"), "missing service: {}", text);
@@ -1341,11 +1322,12 @@ async fn test_add_peer_invalid_ttl_min() {
     }
 }
 
+/// Session settings of a peer added through the API are kept in the
+/// running config and in rogg.conf.
 #[tokio::test]
-async fn test_add_peer_with_llgr() {
+async fn test_add_peer_saves_session_settings() {
     let server = start_test_server(test_config(65001, 1)).await;
 
-    // Add passive peer with GR + LLGR via gRPC
     server
         .client
         .add_peer(
@@ -1361,13 +1343,18 @@ async fn test_add_peer_with_llgr() {
                     stale_time_secs: Some(3600),
                     afi_safis: vec![ProtoAfiSafi { afi: 1, safi: 1 }],
                 }),
+                max_prefix: Some(ProtoMaxPrefixSetting {
+                    limit: 1000,
+                    action: ProtoMaxPrefixAction::Discard as i32,
+                }),
+                add_path_send: Some(ProtoAddPathSendMode::AddPathSendAll as i32),
+                add_path_receive: Some(true),
                 ..Default::default()
             }),
         )
         .await
         .unwrap();
 
-    // Verify get_peer returns the LLGR config
     let (peer, _) = server
         .client
         .get_peer("127.0.0.2".to_string())
@@ -1378,8 +1365,27 @@ async fn test_add_peer_with_llgr() {
     assert_eq!(llgr.enabled, Some(true));
     assert_eq!(llgr.stale_time_secs, Some(3600));
     assert_eq!(llgr.afi_safis.len(), 1);
-    assert_eq!(llgr.afi_safis[0].afi, 1);
-    assert_eq!(llgr.afi_safis[0].safi, 1);
+
+    let saved = server.read_conf();
+    let saved_peer = saved.find_peer("127.0.0.2".parse().unwrap()).unwrap();
+    assert_eq!(saved_peer.graceful_restart.restart_time, 90);
+    assert_eq!(
+        saved_peer.llgr,
+        Some(LlgrConfig {
+            enabled: true,
+            stale_time: Some(3600),
+            afi_safis: Some(vec![AfiSafi::new(Afi::Ipv4, Safi::Unicast)]),
+        })
+    );
+    assert_eq!(
+        saved_peer.max_prefix,
+        Some(MaxPrefixSetting {
+            limit: 1000,
+            action: MaxPrefixAction::Discard,
+        })
+    );
+    assert_eq!(saved_peer.add_path_send, AddPathSend::All);
+    assert!(saved_peer.add_path_receive);
 }
 
 /// gRPC: Add, list, and remove RPKI caches.
@@ -1715,357 +1721,613 @@ async fn test_list_routes_family_filter() {
     assert!(matches!(&ls_only[0].key, Some(route::Key::LsNlri(_))));
 }
 
-// ---------------------------------------------------------------------------
-// Snapshot rotation / rollback / fail-hard
-// ---------------------------------------------------------------------------
-
-/// Number of snapshots kept on disk; mirrors `core::server::config::SNAPSHOT_COUNT`.
-const SNAPSHOT_COUNT: u32 = 10;
-
-/// Drive a fresh commit by adding one more BMP server; each call produces a
-/// distinct config diff so snapshot rotation can be observed.
+/// Drive a fresh config change by adding one more BMP server.
 async fn commit_once(server: &TestServer, port: u16) {
-    // Imperative AddBmpServer no longer persists; pair it with SaveConfig so
-    // each call exercises the same rotate-snapshot + atomic-write pipeline as
-    // before.
     server
         .client
         .add_bmp_server(format!("127.0.0.1:{}", port), None)
         .await
         .expect("add bmp server");
-    server.save_config().await.expect("save config");
 }
 
+/// Each write keeps the file it replaced as rogg.conf.prev.
 #[tokio::test]
-async fn test_first_commit_rotates_startup_state() {
-    // rogg-bgpd reads rogg.conf at startup, so the file already exists when the
-    // first commit lands. The first commit therefore rotates the startup
-    // state into rogg.1.conf.
+async fn test_config_write_keeps_prev() {
     let server = start_test_server(test_config(65001, 1)).await;
+    commit_once(&server, 11200).await;
+    assert!(server.read_prev_conf().bmp_servers.is_empty());
+    commit_once(&server, 11201).await;
+    assert_eq!(server.read_prev_conf().bmp_servers.len(), 1);
+    assert_eq!(server.read_conf().bmp_servers.len(), 2);
+}
 
-    assert!(!server.snapshot_exists(1), "no snapshot before any commit");
-
-    commit_once(&server, 11100).await;
-    assert!(
-        server.snapshot_exists(1),
-        "first commit rotates the startup-loaded rogg.conf into rogg.1.conf"
+/// An applied config keeps its order and comments, also when a single call
+/// rewrites it.
+#[tokio::test]
+async fn test_config_keeps_comments_and_order() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    let text = server.client.get_config().await.unwrap().text;
+    let router_id = text
+        .lines()
+        .find(|line| line.starts_with("  router-id "))
+        .unwrap();
+    let written = text.replacen(&format!("{}\n", router_id), "", 1).replacen(
+        "  asn ",
+        &format!("{}\n  # our AS\n  asn ", router_id),
+        1,
     );
+    server.apply_config(written).await.unwrap();
+
+    commit_once(&server, 11250).await;
+    let saved = fs::read_to_string(server.config_path()).unwrap();
+    let want = format!("{}\n  # our AS\n  asn 65001\n", router_id);
+    assert!(saved.contains(&want), "{}", saved);
+    assert_eq!(server.client.get_config().await.unwrap().text, saved);
+    assert_eq!(server.read_conf().bmp_servers.len(), 1);
+}
+
+/// ApplyConfig with an expected hash applies only if the config still has
+/// that hash. Any change, imperative calls included, changes it.
+#[tokio::test]
+async fn test_apply_config_expected_hash() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    let start = server.client.get_config().await.unwrap();
+
+    commit_once(&server, 11300).await;
+    let current = server.client.get_config().await.unwrap();
+    assert_ne!(current.hash, start.hash);
+
+    let mut candidate = server.read_conf();
+    candidate.bmp_servers.clear();
+    let err = server
+        .client
+        .apply_config(candidate.to_conf_str().unwrap(), Some(start.hash))
+        .await
+        .expect_err("stale expected hash");
+    assert_eq!(err.code(), Code::Aborted, "{}", err.message());
+    assert_eq!(server.client.get_config().await.unwrap(), current);
+    assert_eq!(server.read_conf().bmp_servers.len(), 1);
+
+    let hash = server
+        .client
+        .apply_config(candidate.to_conf_str().unwrap(), Some(current.hash))
+        .await
+        .unwrap();
+    let after = server.client.get_config().await.unwrap();
+    assert_eq!(after.hash, hash);
+    assert!(server.read_conf().bmp_servers.is_empty());
 }
 
 #[tokio::test]
-async fn test_commit_rotates_snapshots() {
+async fn test_commit_validation_failure_changes_nothing() {
     let server = start_test_server(test_config(65001, 1)).await;
 
-    // Each commit rotates: startup file -> .1 on first commit, .1 -> .2 on
-    // second commit, etc. After SNAPSHOT_COUNT+1 commits the oldest is
-    // dropped and we have exactly SNAPSHOT_COUNT snapshots.
-    let total = SNAPSHOT_COUNT + 1;
-    for i in 0..total {
-        commit_once(&server, 11200 + i as u16).await;
-    }
-
-    for i in 1..=SNAPSHOT_COUNT {
-        assert!(
-            server.snapshot_exists(i),
-            "snapshot {} should exist after {} commits",
-            i,
-            total
-        );
-    }
-    assert!(
-        !server.snapshot_exists(SNAPSHOT_COUNT + 1),
-        "snapshot {} should not exist (oldest dropped)",
-        SNAPSHOT_COUNT + 1
-    );
-
-    // .1 reflects the state just before the most recent commit: total-1 BMP
-    // servers (the most recent commit added the Nth).
-    let snap1 = server.read_snapshot(1);
-    assert_eq!(
-        snap1.bmp_servers.len(),
-        (total - 1) as usize,
-        ".1 should reflect the prior state"
-    );
-    let current = server.read_conf();
-    assert_eq!(current.bmp_servers.len(), total as usize);
-}
-
-#[tokio::test]
-async fn test_list_snapshots() {
-    let server = start_test_server(test_config(65001, 1)).await;
-
-    // Four commits -> four snapshots (each commit rotates the prior file).
-    for i in 0..4 {
-        commit_once(&server, 11300 + i as u16).await;
-    }
-    let snapshots = server.client.list_config_snapshots().await.unwrap();
-    assert_eq!(snapshots.len(), 4);
-    let indices: Vec<u32> = snapshots.iter().map(|s| s.index).collect();
-    assert_eq!(indices, vec![1, 2, 3, 4]);
-    for snap in &snapshots {
-        assert!(snap.size_bytes > 0, "snapshot {} has size", snap.index);
-        assert!(snap.mtime_unix > 0, "snapshot {} has mtime", snap.index);
-    }
-}
-
-#[tokio::test]
-async fn test_rollback_restores_previous() {
-    let server = start_test_server(test_config(65001, 1)).await;
-
-    // Commit A: 1 BMP server.
-    commit_once(&server, 11400).await;
-    let conf_a = server.read_conf();
-
-    // Commit B: 2 BMP servers. `rogg.1.conf` now holds A.
-    commit_once(&server, 11401).await;
-    let conf_b = server.read_conf();
-    assert_eq!(conf_b.bmp_servers.len(), 2);
-
-    // Roll back to A.
-    server.rollback_config(1).await.unwrap();
-
-    // Running config matches A.
-    let after = server.read_conf();
-    assert_eq!(after.bmp_servers.len(), 1);
-    assert_eq!(after.bmp_servers[0].addr, conf_a.bmp_servers[0].addr);
-
-    // New `.1` preserves forward history: it's the state we just left (B).
-    let new_snap = server.read_snapshot(1);
-    assert_eq!(new_snap.bmp_servers.len(), 2);
-    assert_eq!(new_snap.bmp_servers[1].addr, conf_b.bmp_servers[1].addr);
-}
-
-#[tokio::test]
-async fn test_apply_failure_no_revert() {
-    let server = start_test_server(test_config(65001, 1)).await;
-
-    // Establish a known-good state with one BMP server. First commit
-    // rotates the startup file into rogg.1.conf.
+    // Establish a known-good state with one BMP server.
     commit_once(&server, 11500).await;
     let before = server.read_conf();
     assert_eq!(before.bmp_servers.len(), 1);
-    assert!(server.snapshot_exists(1));
-    assert!(!server.snapshot_exists(2), "only one rotation so far");
+    let prev = fs::read_to_string(prev_path_for(&server.config_path())).unwrap();
 
-    // Bad BMP address: peer validator and `reject_unsupported_changes` pass;
-    // apply fails inside `reconfigure_bmp_servers` when it parses the address.
+    // Bad BMP address fails validation.
     let bad_candidate = format!(
         "router-id {}\nasn 65001\nlisten-addr \"{}\"\nbmp-server \"not-a-valid-address\" {{}}\n",
         before.router_id, before.listen_addr
     );
-    let result = server.commit_config(bad_candidate).await;
+    let result = server.apply_config(bad_candidate).await;
     assert!(result.is_err(), "commit with bad BMP address must fail");
 
-    // ASN change parses fine but is rejected at apply time.
+    // ASN change parses fine but fails validation.
     let mut asn_change = before.clone();
     asn_change.asn = 65099;
-    let result = server.commit_config(asn_change.to_conf_str()).await;
+    let result = server.apply_config(asn_change.to_conf_str().unwrap()).await;
     assert!(result.is_err(), "commit with changed asn must fail");
     assert_metric(&server, "ConfigReloadFailureCount", &[], &[]).await;
 
-    // rogg.conf unchanged; no snapshot rotation triggered by the failure.
+    // rogg.conf and rogg.conf.prev unchanged.
     let after = server.read_conf();
     assert_eq!(after.bmp_servers.len(), 1);
     assert_eq!(
         after.bmp_servers[0].addr, before.bmp_servers[0].addr,
         "failed commit must not mutate rogg.conf"
     );
-    assert!(
-        !server.snapshot_exists(2),
-        "failed commit must not rotate snapshots"
+    assert_eq!(
+        fs::read_to_string(prev_path_for(&server.config_path())).unwrap(),
+        prev
     );
 }
 
 #[tokio::test]
-async fn test_save_config_rotates_snapshot() {
-    // Calling save twice rotates the prior rogg.conf into rogg.1.conf,
-    // exercising the same persist pipeline as commit but without going
-    // through reconfigure.
+async fn test_commit_write_failure_changes_nothing() {
     let server = start_test_server(test_config(65001, 1)).await;
+    let before_text = server.client.get_config().await.unwrap();
+    let before_file = server.read_conf();
 
-    server.save_config().await.expect("first save");
-    assert!(
-        server.snapshot_exists(1),
-        "save rotates startup file into .1"
-    );
+    // A directory where the temp file goes makes the write fail.
+    let tmp = server.config_path().with_extension("conf.tmp");
+    fs::create_dir(&tmp).unwrap();
 
-    let conf = server.read_conf();
-    assert_eq!(conf.asn, 65001);
+    let mut candidate = before_file.clone();
+    candidate.bmp_servers.push(BmpConfig {
+        addr: "127.0.0.1:11600".to_string(),
+        statistics_timeout: None,
+    });
+    let result = server.apply_config(candidate.to_conf_str().unwrap()).await;
+    assert!(result.is_err(), "commit must fail when the write fails");
+    assert_metric(&server, "ConfigReloadFailureCount", &[], &[]).await;
 
-    server.save_config().await.expect("second save");
-    assert!(server.snapshot_exists(2), "second save shifts .1 -> .2");
+    assert!(server.client.get_bmp_servers().await.unwrap().is_empty());
+    assert_eq!(server.client.get_config().await.unwrap(), before_text);
+    assert!(server.read_conf().bmp_servers.is_empty());
 }
 
-/// Opens the lock file with EX flock held for as long as the returned
-/// File lives. Optionally writes `uuid` into the file content.
-/// Mirrors what `ggsh configure` does.
-fn hold_exclusive_lock_with_uuid(server: &TestServer, uuid: Option<uuid::Uuid>) -> std::fs::File {
-    use std::io::Write;
-    let lock_path = server.lock_path();
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(true)
-        .open(&lock_path)
-        .expect("open lock file");
-    file.lock().expect("acquire EX flock");
-    if let Some(uuid) = uuid {
-        write!(file, "{}", uuid).expect("write UUID");
-        file.flush().expect("flush");
+/// A commit that changes only a policy's prefix set applies it to an
+/// established session, on import and on export.
+#[tokio::test]
+async fn test_commit_policy_change_takes_effect() {
+    for direction in ["import", "export"] {
+        let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+        // The policy lives on the receiver for import, the sender for export.
+        let (policy_server, policy_peer) = match direction {
+            "import" => (&server1, server2.addr.to_string()),
+            _ => (&server2, server1.addr.to_string()),
+        };
+        apply_export_prefix_reject_policy(
+            policy_server,
+            &policy_peer,
+            "blocked",
+            vec![("10.1.0.0/24", None)],
+        )
+        .await;
+        if direction == "import" {
+            apply_policy_to_common_families(policy_server, &policy_peer, "import", "blocked").await;
+        }
+
+        for (prefix, next_hop) in [
+            ("10.0.0.0/24", "192.168.1.1"),
+            ("10.1.0.0/24", "192.168.1.2"),
+        ] {
+            announce_route(
+                &server2,
+                RouteParams::Ip(Box::new(IpRouteParams {
+                    prefix: prefix.to_string(),
+                    next_hop: next_hop.to_string(),
+                    ..Default::default()
+                })),
+            )
+            .await;
+        }
+        let received = || async {
+            server1
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|route| match &route.key {
+                    Some(route::Key::Prefix(prefix)) => Some(prefix.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        poll_until(
+            || async { received().await == vec!["10.0.0.0/24".to_string()] },
+            &format!("{}: only the unblocked route arrives", direction),
+        )
+        .await;
+
+        let text = policy_server.client.get_config().await.unwrap().text;
+        let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
+        candidate.defined_sets.prefix_sets[0]
+            .prefixes
+            .push(PrefixMatchConfig {
+                prefix: "10.0.0.0/24".to_string(),
+                masklength_range: None,
+            });
+        policy_server
+            .apply_config(candidate.to_conf_str().unwrap())
+            .await
+            .expect("commit");
+
+        poll_until(
+            || async { received().await.is_empty() },
+            &format!("{}: committed policy blocks both routes", direction),
+        )
+        .await;
     }
-    file
 }
 
+/// Graceful shutdown and policy assignment change by commit without a
+/// session reset.
 #[tokio::test]
-async fn test_add_peer_blocked_by_session_lock_then_resumes() {
-    let server = start_test_server(test_config(65001, 1)).await;
-    let cfg = SessionConfig {
-        port: Some(179),
+async fn test_commit_live_peer_changes_keep_session() {
+    struct TestCase {
+        desc: &'static str,
+        change: fn(&mut ConfPeerConfig),
+    }
+    let cases = [
+        TestCase {
+            desc: "graceful shutdown",
+            change: |peer| peer.graceful_shutdown = true,
+        },
+        TestCase {
+            desc: "export policy",
+            change: |peer| {
+                for family in &mut peer.afi_safis {
+                    family.export_policy = vec![DEFAULT_DENY_ALL.to_string()];
+                }
+            },
+        },
+    ];
+
+    for TestCase { desc, change } in cases {
+        let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+        let established_at = |server: &TestServer| {
+            let client = server.client.clone();
+            async move { client.get_peers().await.unwrap()[0].established_at_ms }
+        };
+        let before = (
+            established_at(&server1).await,
+            established_at(&server2).await,
+        );
+        assert!(
+            before.0.is_some() && before.1.is_some(),
+            "{desc}: not established"
+        );
+
+        let text = server2.client.get_config().await.unwrap().text;
+        let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
+        change(candidate.find_peer_mut(server1.addr).unwrap());
+        server2
+            .apply_config(candidate.to_conf_str().unwrap())
+            .await
+            .expect("commit");
+
+        poll_while(
+            || async {
+                (
+                    established_at(&server1).await,
+                    established_at(&server2).await,
+                ) == before
+            },
+            Duration::from_secs(2),
+            &format!("{desc}: session was reset"),
+        )
+        .await;
+    }
+}
+
+/// Committing admin-down stops the session, committing it back starts it.
+#[tokio::test]
+async fn test_commit_admin_down() {
+    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+
+    for (admin_down, state, admin_state) in [
+        (true, BgpState::Idle, AdminState::Down),
+        (false, BgpState::Established, AdminState::Up),
+    ] {
+        let text = server1.client.get_config().await.unwrap().text;
+        let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
+        candidate.find_peer_mut(server2.addr).unwrap().admin_down = admin_down;
+        server1
+            .apply_config(candidate.to_conf_str().unwrap())
+            .await
+            .expect("commit");
+
+        poll_until_with_timeout(
+            || async {
+                let peers = server1.client.get_peers().await.unwrap();
+                peers.len() == 1
+                    && peers[0].state == state as i32
+                    && peers[0].admin_state == admin_state as i32
+            },
+            &format!("admin_down {}: peer reaches {:?}", admin_down, state),
+            Duration::from_secs(30),
+        )
+        .await;
+    }
+}
+
+/// Every call that changes config saves it, so a restart from rogg.conf
+/// keeps the change.
+#[tokio::test]
+async fn test_config_calls_save_to_rogg_conf() {
+    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+    let peer = server2.addr.to_string();
+    let client = &server1.client;
+
+    client
+        .add_bmp_server("127.0.0.1:11700".to_string(), None)
+        .await
+        .unwrap();
+    client
+        .add_rpki_cache(AddRpkiCacheRequest {
+            addr: "10.0.0.2:323".to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    apply_export_prefix_reject_policy(&server1, &peer, "blocked", vec![("10.1.0.0/24", None)])
+        .await;
+    client
+        .set_peer_graceful_shutdown(peer.clone(), true)
+        .await
+        .unwrap();
+
+    let saved = BgpConfig::from_conf_file(&server1.config_path()).unwrap();
+    assert_eq!(saved.bmp_servers[0].addr, "127.0.0.1:11700");
+    assert_eq!(saved.rpki_caches[0].addr, "10.0.0.2:323");
+    assert!(saved
+        .defined_sets
+        .prefix_sets
+        .iter()
+        .any(|set| set.name == "blocked"));
+    assert!(saved
+        .policy_definitions
+        .iter()
+        .any(|policy| policy.name == "blocked"));
+    let saved_peer = saved.find_peer(server2.addr).unwrap();
+    assert!(saved_peer.graceful_shutdown);
+    assert_eq!(
+        saved_peer.export_policy_for(Afi::Ipv4, Safi::Unicast),
+        ["blocked".to_string()]
+    );
+
+    client
+        .remove_bmp_server("127.0.0.1:11700".to_string())
+        .await
+        .unwrap();
+    client
+        .remove_rpki_cache("10.0.0.2:323".to_string())
+        .await
+        .unwrap();
+    let saved = BgpConfig::from_conf_file(&server1.config_path()).unwrap();
+    assert!(saved.bmp_servers.is_empty());
+    assert!(saved.rpki_caches.is_empty());
+}
+
+/// IP and BGP-LS routes added or removed through the API stay that way
+/// after a restart from rogg.conf.
+#[tokio::test]
+async fn test_added_routes_survive_restart() {
+    let mut config = test_config(65001, 1);
+    config.originate = vec![OriginateRoute {
+        prefix: "10.0.0.0/24".to_string(),
+        nexthop: "192.168.1.1".to_string(),
+        ..Default::default()
+    }];
+    config.bgp_ls.instance_id = 5;
+    config.originate_ls = vec![OriginateLsRoute {
+        nlri_type: LsNlriKind::Node,
+        protocol: 4,
+        nexthop: "0.0.0.0".parse().unwrap(),
+        link_local: None,
+        local_node: LsNodeBlock {
+            as_number: Some(65009),
+            igp_router_id: Some(vec![10, 0, 0, 9]),
+            ..Default::default()
+        },
+        remote_node: LsNodeBlock::default(),
+        link: LsLinkBlock::default(),
+        prefix: LsPrefixBlock::default(),
+        attribute: None,
+    }];
+    let server = start_test_server(config).await;
+    let ip_route = |prefix: &str| AddIpRouteRequest {
+        prefix: prefix.to_string(),
+        next_hop: "192.168.1.1".to_string(),
         ..Default::default()
     };
-
-    {
-        let _held = hold_exclusive_lock_with_uuid(&server, None);
-        let err = server
-            .client
-            .add_peer("10.0.0.99".to_string(), Some(cfg.clone()))
-            .await
-            .expect_err("add_peer rejected while EX held");
-        assert!(
-            err.message().contains("config locked"),
-            "got: {}",
-            err.message()
-        );
-    }
+    let add = |ip: AddIpRouteRequest| AddRouteRequest {
+        route: Some(add_route_request::Route::Ip(Box::new(ip))),
+    };
 
     server
         .client
-        .add_peer("10.0.0.99".to_string(), Some(cfg))
+        .add_route(add(AddIpRouteRequest {
+            origin: Origin::Egp as i32,
+            as_path: vec![
+                AsPathSegment {
+                    segment_type: AsPathSegmentType::AsSequence as i32,
+                    asns: vec![65010, 65020],
+                },
+                AsPathSegment {
+                    segment_type: AsPathSegmentType::AsSet as i32,
+                    asns: vec![65030, 65040],
+                },
+            ],
+            local_pref: Some(200),
+            med: Some(50),
+            atomic_aggregate: true,
+            communities: vec![65000 << 16 | 100],
+            large_communities: vec![LargeCommunity {
+                global_admin: 65000,
+                local_data_1: 1,
+                local_data_2: 2,
+            }],
+            originator_id: Some("1.1.1.1".to_string()),
+            cluster_list: vec!["2.2.2.2".to_string()],
+            ..ip_route("10.1.0.0/24")
+        }))
         .await
-        .expect("add_peer succeeds after lock released");
-}
-
-#[tokio::test]
-async fn test_save_and_commit_uuid_check() {
-    let server = start_test_server(test_config(65001, 1)).await;
-    let real = rogg::conf::fs::make_session_uuid();
-    let other = rogg::conf::fs::make_session_uuid();
-    let text = || server.read_conf().to_conf_str();
-
-    // No session: any UUID rejected.
-    let save_err = server.client.save_config(other).await.unwrap_err();
-    assert!(
-        save_err.message().contains("no active configure session"),
-        "save no-session: got {}",
-        save_err.message()
-    );
-    let commit_err = server
+        .unwrap();
+    let added = server
         .client
-        .commit_config(text(), other)
+        .add_route_stream(vec![
+            add(ip_route("10.2.0.0/24")),
+            add(ip_route("10.3.0.0/24")),
+        ])
         .await
-        .unwrap_err();
-    assert!(
-        commit_err.message().contains("no active configure session"),
-        "commit no-session: got {}",
-        commit_err.message()
+        .unwrap();
+    assert_eq!(added, 2);
+    // Adding a prefix again replaces its entry.
+    server
+        .client
+        .add_route(add(AddIpRouteRequest {
+            med: Some(10),
+            ..ip_route("10.3.0.0/24")
+        }))
+        .await
+        .unwrap();
+    // Removing a configured originate removes its entry.
+    server
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::Prefix("10.0.0.0/24".to_string())),
+        })
+        .await
+        .unwrap();
+
+    let add_ls =
+        |as_number: u32, router_id: &[u8], attribute: Option<LsAttribute>| AddRouteRequest {
+            route: Some(add_route_request::Route::Ls(Box::new(AddLsRouteRequest {
+                nlri: Some(make_ls_node_nlri(as_number, router_id)),
+                attribute,
+                next_hop: None,
+            }))),
+        };
+    for request in [
+        add_ls(65001, &[10, 0, 0, 1], Some(make_ls_attr("router1"))),
+        add_ls(65002, &[10, 0, 0, 2], None),
+        add_ls(65002, &[10, 0, 0, 2], Some(make_ls_attr("router2"))),
+    ] {
+        server.client.add_route(request).await.unwrap();
+    }
+    // The configured entry has Identifier 5; the key sent here has 0.
+    server
+        .client
+        .remove_route(RemoveRouteRequest {
+            key: Some(remove_route_request::Key::LsNlri(Box::new(
+                make_ls_node_nlri(65009, &[10, 0, 0, 9]),
+            ))),
+        })
+        .await
+        .unwrap();
+
+    let saved = server.read_conf().to_conf_str().unwrap();
+    let lines: Vec<&str> = saved
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("originate "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" \
+             med 50 local-pref 200 atomic-aggregate community 65000:100 large-community 65000:1:2 \
+             originator-id 1.1.1.1 cluster-list 2.2.2.2",
+            "originate 10.2.0.0/24 nexthop 192.168.1.1",
+            "originate 10.3.0.0/24 nexthop 192.168.1.1 med 10",
+        ]
+    );
+    let ls_entry = |as_number: u32, router_id: &str, name: &str| {
+        format!(
+            "originate-ls node {{\n  protocol direct\n  local-node {{\n    as {as_number}\n    \
+             igp-router-id {router_id}\n  }}\n  attribute {{\n    node-name {name}\n    \
+             local-ipv4-router-id 10.0.0.1\n  }}\n}}"
+        )
+    };
+    let saved_ls: Vec<String> = server
+        .read_conf()
+        .originate_ls
+        .iter()
+        .map(|route| OriginateLsBlock::from(route).to_string())
+        .collect();
+    assert_eq!(
+        saved_ls,
+        [
+            ls_entry(65001, "0x0a000001", "router1"),
+            ls_entry(65002, "0x0a000002", "router2"),
+        ]
     );
 
-    // Session held with `real`: wrong UUID rejected.
-    let _held = hold_exclusive_lock_with_uuid(&server, Some(real));
-    let save_err = server.client.save_config(other).await.unwrap_err();
-    assert!(
-        save_err.message().contains("session UUID mismatch"),
-        "save mismatch: got {}",
-        save_err.message()
-    );
-    let commit_err = server
-        .client
-        .commit_config(text(), other)
-        .await
-        .unwrap_err();
-    assert!(
-        commit_err.message().contains("session UUID mismatch"),
-        "commit mismatch: got {}",
-        commit_err.message()
-    );
+    let routes = |server: &TestServer| {
+        let client = server.client.clone();
+        async move {
+            let mut routes = client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .unwrap();
+            for path in routes.iter_mut().flat_map(|route| route.paths.iter_mut()) {
+                path.local_path_id = None;
+            }
+            routes.sort_by_key(|route| format!("{:?}", route.key));
+            routes
+        }
+    };
+    let before = routes(&server).await;
+    assert_eq!(before.len(), 5);
+    for route in &before {
+        if let Some(route::Key::LsNlri(nlri)) = &route.key {
+            assert_eq!(nlri.identifier, 5);
+        }
+    }
+    let restarted = start_test_server(server.read_conf()).await;
+    assert_eq!(routes(&restarted).await, before);
 }
 
 /// Validates that the brace-format text produced by ggsh's per-block AST
-/// (via `Display`) round-trips through the daemon's `commit_config` and lands
+/// (via `Display`) round-trips through the daemon's ApplyConfig and lands
 /// in both `self.config` and on-disk `rogg.conf`. The candidate is built
 /// directly from `rogg::conf::language_bgp` types to mirror what the
 /// `apply_set_*` functions in `ggsh/src/cmd_configure.rs` produce.
 #[tokio::test]
 async fn test_ggsh_set_then_commit_persists() {
-    use rogg::conf::language::{Root, Service};
-    use rogg::conf::language_bgp::{
-        BgpServiceBody, FamilyBlock, FamilyDirective, PeerBlock, PolicyBlock, PolicyRule,
-        PrefixListBlock, Setting,
-    };
-
     let server = start_test_server(test_config(65001, 1)).await;
     let starting = server.read_conf();
     let asn = starting.asn;
     let router_id = starting.router_id;
     let listen_addr = starting.listen_addr.clone();
 
+    let peer = PeerBlock {
+        name: "peer1".to_string(),
+        items: lines([
+            PeerStmt::Setting(Setting::Address("10.0.0.1".to_string())),
+            PeerStmt::Setting(Setting::RemoteAs(65002)),
+            PeerStmt::Setting(Setting::NextHopSelf(true)),
+            PeerStmt::Family(FamilyBlock {
+                afi: Afi::Ipv4,
+                safi: Safi::Unicast,
+                items: lines([FamilyDirective::ExportPolicy("mine-only".to_string())]),
+            }),
+        ]),
+    };
+    let policy = PolicyBlock {
+        name: "mine-only".to_string(),
+        items: lines([
+            PolicyRule::Match {
+                set_name: "my-prefixes".to_string(),
+                action: "accept".to_string(),
+            },
+            PolicyRule::Default {
+                action: "reject".to_string(),
+            },
+        ]),
+    };
+    let prefix_list = PrefixListBlock {
+        name: "my-prefixes".to_string(),
+        items: lines([PrefixListEntry {
+            prefix: "172.23.211.0/27".to_string(),
+            range: None,
+        }]),
+    };
     let body = BgpServiceBody {
-        settings: vec![
-            Setting::Asn(asn),
-            Setting::RouterId(router_id),
-            Setting::ListenAddr(listen_addr.clone()),
-            Setting::SysName("test-bgpgg-127.0.0.1".to_string()),
-            Setting::SysDescr("test bgpgg router".to_string()),
-        ],
-        peers: vec![PeerBlock {
-            name: "peer1".to_string(),
-            settings: vec![
-                Setting::Address("10.0.0.1".to_string()),
-                Setting::RemoteAs(65002),
-                Setting::NextHopSelf(true),
-            ],
-            families: vec![FamilyBlock {
-                afi: rogg::conf::bgp::Afi::Ipv4,
-                safi: rogg::conf::bgp::Safi::Unicast,
-                directives: vec![FamilyDirective::ExportPolicy("mine-only".to_string())],
-            }],
-        }],
-        policies: vec![PolicyBlock {
-            name: "mine-only".to_string(),
-            rules: vec![
-                PolicyRule::Match {
-                    set_name: "my-prefixes".to_string(),
-                    action: "accept".to_string(),
-                },
-                PolicyRule::Default {
-                    action: "reject".to_string(),
-                },
-            ],
-        }],
-        prefix_lists: vec![PrefixListBlock {
-            name: "my-prefixes".to_string(),
-            prefixes: vec![rogg::conf::language_bgp::PrefixListEntry {
-                prefix: "172.23.211.0/27".to_string(),
-                range: None,
-            }],
-        }],
-        neighbor_sets: Vec::new(),
-        as_path_sets: Vec::new(),
-        community_sets: Vec::new(),
-        ext_community_sets: Vec::new(),
-        large_community_sets: Vec::new(),
-        bmp_servers: Vec::new(),
-        rpki_caches: Vec::new(),
-        bgp_ls: None,
-        telemetry: None,
+        items: lines([
+            BodyStmt::Setting(Setting::Asn(asn)),
+            BodyStmt::Setting(Setting::RouterId(router_id)),
+            BodyStmt::Setting(Setting::ListenAddr(listen_addr.clone())),
+            BodyStmt::Setting(Setting::SysName("test-bgpgg-127.0.0.1".to_string())),
+            BodyStmt::Setting(Setting::SysDescr("test bgpgg router".to_string())),
+            BodyStmt::Peer(peer),
+            BodyStmt::Policy(policy),
+            BodyStmt::PrefixList(prefix_list),
+        ]),
     };
     let candidate = Root {
-        services: vec![Service::Bgp(body)],
+        items: lines([Service::Bgp(body)]),
     };
 
     server
-        .commit_config(candidate.to_string())
+        .apply_config(candidate.to_string())
         .await
         .expect("commit succeeds");
 
@@ -2108,11 +2370,12 @@ async fn test_config_originate_route() {
     let originate = |prefix: &str, nexthop: &str| OriginateRoute {
         prefix: prefix.to_string(),
         nexthop: nexthop.to_string(),
+        ..Default::default()
     };
     let commit = |entries: Vec<OriginateRoute>| async {
         let mut cfg = server.read_conf();
         cfg.originate = entries;
-        server.commit_config(cfg.to_conf_str()).await
+        server.apply_config(cfg.to_conf_str().unwrap()).await
     };
     // Locally-originated routes carry an empty AS_PATH, IGP origin, default
     // local-pref 100, and the synthetic LOCAL_ROUTE_SOURCE_STR peer address.

@@ -308,6 +308,38 @@ report separately.
 - Event metrics are emitted when the event happens. Gauges are emitted
   every 60 seconds.
 
+## Config
+
+Config changes only through ggsh, gRPC or the library, never by editing
+`rogg.conf` while the daemon runs. Every change is saved to `rogg.conf`, so
+it survives a restart. What's saved is what the router was told: peers,
+policies, sets, BMP, RPKI and announced routes. What it learned, such as
+routes and sessions, isn't saved.
+
+A change is checked in full before anything happens. If it's valid, it's
+written to the file and then applied. If it isn't, nothing changes. The
+previous file is kept as `rogg.conf.prev`.
+
+`ggsh configure` edits a copy of the config. If someone else changed the
+config in the meantime, `commit` doesn't overwrite their change: ggsh
+redoes your commands on the new config, shows the diff and asks you to
+commit again.
+
+The daemon rewrites only its own `service` block. The rest of the file, and
+the order and `#` comments in the block, stay as written.
+
+Changing a peer resets its session only when it has to. `admin-down`,
+`graceful-shutdown`, policies and the peer's name apply to the running
+session.
+
+`asn`, `router-id` and `listen-addr` can't change at runtime, since they
+affect every session. To change them, stop the daemon, edit `rogg.conf` and
+start it again.
+
+gRPC is served only on a local socket, so its file permissions decide who
+can change the config. ggsh finds the socket without any setup. To manage a
+remote router, forward its socket over SSH.
+
 ## Library API
 
 rogg is meant to be used from Rust programs as well as through the daemons.

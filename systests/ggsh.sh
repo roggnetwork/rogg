@@ -11,8 +11,8 @@ BGPD="${BGPD:-$RELEASE_DIR/rogg-bgpd}"
 GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 
 ggsh_configure() {
-    local grpc=$1 conf=$2
-    shift 2
+    local grpc=$1
+    shift
     {
         echo configure
         echo service bgp
@@ -20,7 +20,7 @@ ggsh_configure() {
         echo commit
         echo exit
         echo exit
-    } | "$GGSH" --bgp-addr "$grpc" --config "$conf" >/dev/null
+    } | "$GGSH" --bgp-addr "$grpc" >/dev/null
 }
 
 PEER1_PID=
@@ -50,8 +50,8 @@ poll_until() {
     return 1
 }
 
-P1_GRPC=http://127.0.0.1:50081
-P2_GRPC=http://127.0.0.2:50082
+P1_GRPC=unix:$TMPDIR/peer1.sock
+P2_GRPC=unix:$TMPDIR/peer2.sock
 
 # Short connect-retry: loser of TCP collision otherwise waits 30s
 # (BGP default), racing the script's 30s poll below.
@@ -60,7 +60,6 @@ service bgp {
   asn 65001
   router-id 1.1.1.1
   listen-addr 127.0.0.1:14179
-  grpc-listen-addr 127.0.0.1:50081
   connect-retry 1
 }
 EOF
@@ -70,17 +69,16 @@ service bgp {
   asn 65001
   router-id 2.2.2.2
   listen-addr 127.0.0.2:14179
-  grpc-listen-addr 127.0.0.2:50082
   connect-retry 1
 }
 EOF
 
 echo "Starting peer1 (ASN 65001, 127.0.0.1:14179, router-id 1.1.1.1)..."
-"$BGPD" --config "$TMPDIR/peer1.conf" --runtime-dir "$TMPDIR/peer1-run" &
+"$BGPD" --config "$TMPDIR/peer1.conf" --grpc-socket "$TMPDIR/peer1.sock" &
 PEER1_PID=$!
 
 echo "Starting peer2 (ASN 65001, 127.0.0.2:14179, router-id 2.2.2.2)..."
-"$BGPD" --config "$TMPDIR/peer2.conf" --runtime-dir "$TMPDIR/peer2-run" &
+"$BGPD" --config "$TMPDIR/peer2.conf" --grpc-socket "$TMPDIR/peer2.sock" &
 PEER2_PID=$!
 
 echo "Waiting for gRPC..."
@@ -88,12 +86,12 @@ poll_until "peer1 gRPC not ready" 10 "$GGSH --bgp-addr $P1_GRPC show bgp summary
 poll_until "peer2 gRPC not ready" 10 "$GGSH --bgp-addr $P2_GRPC show bgp summary"
 
 echo "Adding peers..."
-ggsh_configure "$P1_GRPC" "$TMPDIR/peer1.conf" \
+ggsh_configure "$P1_GRPC" \
     "peer peer2 addr 127.0.0.2" \
     "peer peer2 local-addr 127.0.0.1" \
     "peer peer2 remote-as 65001" \
     "peer peer2 port 14179"
-ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
+ggsh_configure "$P2_GRPC" \
     "peer peer1 addr 127.0.0.1" \
     "peer peer1 local-addr 127.0.0.2" \
     "peer peer1 remote-as 65001" \
@@ -104,7 +102,7 @@ poll_until "Peering failed to establish" 30 \
     "$GGSH --bgp-addr $P1_GRPC show bgp summary | grep -q Established"
 
 echo "Announcing 10.99.0.0/24 from peer2..."
-ggsh_configure "$P2_GRPC" "$TMPDIR/peer2.conf" \
+ggsh_configure "$P2_GRPC" \
     "originate 10.99.0.0/24 nexthop 192.168.1.1"
 
 echo "Waiting for route to propagate..."
@@ -142,7 +140,7 @@ echo "$OUTPUT" | grep -q "65001" || { echo "FAIL: expected ASN in peer detail"; 
 echo "  ok"
 
 echo "=== ggsh one-shot: show version ==="
-OUTPUT=$("$GGSH" --runtime-dir "$TMPDIR/peer1-run" show version)
+OUTPUT=$("$GGSH" --bgp-addr "unix:$TMPDIR/peer1.sock" show version)
 echo "$OUTPUT"
 echo "$OUTPUT" | grep -q "ggsh" || { echo "FAIL: expected ggsh in version"; exit 1; }
 echo "  ok"

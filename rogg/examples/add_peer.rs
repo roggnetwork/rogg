@@ -54,7 +54,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         AfiSafi::new(Afi::Ipv4, Safi::Unicast),
         PolicyDirection::Export,
         vec!["permit-all".into()],
-        None,
     )
     .await?;
 

@@ -16,7 +16,8 @@ pub(crate) mod config;
 mod handle;
 pub(crate) mod metrics;
 pub use config::build_telemetry_sink;
-pub use handle::{Error, Server, ServerInfo};
+use config::{originated_routes, validate_values};
+pub use handle::{ConfigSnapshot, Error, Server, ServerInfo};
 pub(crate) mod ops;
 pub(crate) mod ops_mgmt;
 pub(crate) mod prometheus;
@@ -31,17 +32,19 @@ use crate::bgp::policy::{AfiSafiPolicies, Policy, PolicyContext};
 use crate::bgp::rpki::manager::{RpkiOp, RtrCacheConfig, RtrManager, RtrTransport, SshTransport};
 use crate::bgp::rpki::vrp::VrpTable;
 use crate::bgp::table::rib_loc::LocRibConfig;
-use crate::bgp::table::{PathAttrs, Rib, RouteKey, RouteSource};
+use crate::bgp::table::{PathAttrs, Rib, RouteKey};
 use crate::bgp::types::PeerDownReason;
 use crate::bgp::wire::msg::{Message, MessageFormat, PRE_OPEN_FORMAT};
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::bgp::wire::msg_open::OpenMessage;
-use crate::bgp::wire::msg_update::{NextHopAddr, Origin, UpdateMessage};
+use crate::bgp::wire::msg_update::{NextHopAddr, UpdateMessage};
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::conf::bgp::{
     get_peer_llgr, BgpConfig, BmpConfig, PeerConfig, RpkiCacheConfig, TransportType,
 };
-use crate::conf::language_bgp::OriginateRoute;
+use crate::conf::fs::read_service_block;
+use crate::conf::language::parse;
+use crate::conf::language_bgp::BgpServiceBody;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::net::apply_gtsm;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -63,34 +66,11 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-
-/// PathAttrs for a configured `originate` entry. Locally-sourced, IGP origin,
-/// empty AS_PATH, default local-pref 100. Used by both startup-time
-/// initialization and runtime commit.
-fn originate_path_attrs(next_hop: NextHopAddr) -> PathAttrs {
-    PathAttrs {
-        origin: Origin::IGP,
-        as_path: vec![],
-        next_hop,
-        source: RouteSource::Local,
-        local_pref: Some(100),
-        med: None,
-        atomic_aggregate: false,
-        aggregator: None,
-        communities: vec![],
-        extended_communities: vec![],
-        large_communities: vec![],
-        unknown_attrs: vec![],
-        originator_id: None,
-        cluster_list: vec![],
-        ls_attr: None,
-    }
-}
 
 /// Parse a CIDR prefix and forwarding next-hop address into runtime types.
 pub(crate) fn parse_prefix_and_nexthop(
@@ -170,6 +150,8 @@ pub struct GetPeersResponse {
     pub admin_state: AdminState,
     pub import_policies: Vec<String>,
     pub export_policies: Vec<String>,
+    /// When the session reached Established.
+    pub established_at: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +163,8 @@ pub struct GetPeerResponse {
     pub admin_state: AdminState,
     pub import_policies: Vec<String>,
     pub export_policies: Vec<String>,
+    /// When the session reached Established.
+    pub established_at: Option<SystemTime>,
     pub statistics: PeerStatistics,
     pub config: PeerConfig,
 }
@@ -278,6 +262,8 @@ pub struct ConnectionState {
     /// When this connection entered its current state. None until the first
     /// state change.
     pub state_changed_at: Option<Instant>,
+    /// Wall-clock time the session reached Established. None when it isn't.
+    pub established_at: Option<SystemTime>,
     /// The peer task's session number.
     pub session: u64,
 }
@@ -292,6 +278,7 @@ impl ConnectionState {
         self.conn_info = None;
         self.capabilities = None;
         self.state_changed_at = Some(Instant::now());
+        self.established_at = None;
     }
 
     pub fn supports_four_octet_asn(&self) -> bool {
@@ -555,14 +542,20 @@ pub struct BgpServer {
     pub(crate) vrp_table: VrpTable,
     /// Raw fd of the listener socket, stored for TCP MD5 setup on new peers
     pub(crate) listener_fd: Option<i32>,
-    /// Path to rogg.conf. Commits write here. `None` when started from a
-    /// `BgpConfig` value: changes stay in memory.
+    /// Path to rogg.conf. Config changes write the `service bgp` block
+    /// here. `None` when started from a `BgpConfig` value: changes stay in
+    /// memory.
     pub(crate) config_path: Option<PathBuf>,
+    /// The running `service bgp` block.
+    pub(crate) config_body: BgpServiceBody,
     /// This server's telemetry. Hot reload swaps the sink through it.
     pub telemetry: Telemetry,
     /// Prometheus scrape listener: bound address and its task.
     pub(crate) prometheus_listener: Option<(SocketAddr, JoinHandle<()>)>,
 }
+
+/// The `service` block this daemon owns in rogg.conf.
+pub(crate) const SERVICE_KIND: &str = "bgp";
 
 /// How often the server emits periodic metrics.
 const METRICS_INTERVAL: Duration = Duration::from_secs(60);
@@ -571,24 +564,35 @@ const METRICS_INTERVAL: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl BgpServer {
-    /// Read and parse `rogg.conf` from `config_path`, then construct the server.
-    /// Commits, saves and rollbacks persist to `config_path`.
+    /// Read the `service bgp` block of `rogg.conf` at `config_path`, then
+    /// construct the server. Other blocks are not parsed. Every config
+    /// change is saved to `config_path`.
     pub fn new(config_path: PathBuf) -> Result<Self, Error> {
-        let config = BgpConfig::from_conf_file(&config_path)
-            .map_err(|e| Error::InvalidConfig(format!("{}: {}", config_path.display(), e)))?;
+        let invalid = |e: String| Error::InvalidConfig(format!("{}: {}", config_path.display(), e));
+        let text = read_service_block(&config_path, SERVICE_KIND)
+            .map_err(|e| invalid(e.to_string()))?
+            .ok_or_else(|| invalid("missing 'service bgp' block".to_string()))?;
+        let root = parse(&text).map_err(|e| invalid(e.to_string()))?;
+        let body = root
+            .bgp()
+            .cloned()
+            .ok_or_else(|| invalid("missing 'service bgp' block".to_string()))?;
+        let config = BgpConfig::from_body(&body).map_err(invalid)?;
         let mut server = Self::from_config(config)?;
         server.config_path = Some(config_path);
+        server.config_body = body;
         Ok(server)
     }
 
     /// Construct the server from a config value. Nothing is read from or
-    /// written to disk: commit applies in memory, save and rollback fail.
+    /// written to disk: config changes apply in memory.
     pub fn from_config(mut config: BgpConfig) -> Result<Self, Error> {
         for peer in &mut config.peers {
             peer.fill_name();
-            peer.validate()
-                .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.addr, e)))?;
         }
+        let config_body = config.to_bgp_service_body().map_err(Error::InvalidConfig)?;
+        let config = BgpConfig::from_body(&config_body).map_err(Error::InvalidConfig)?;
+        let policy_ctx = validate_values(&config).map_err(Error::InvalidConfig)?;
         let local_bgp_id = u32::from(config.router_id);
         let sock_addr: SocketAddr = config.listen_addr.parse().map_err(|_| {
             Error::InvalidConfig(format!("invalid listen address {}", config.listen_addr))
@@ -598,12 +602,11 @@ impl BgpServer {
         let (mgmt_tx, mgmt_rx) = mpsc::channel(100);
         let (op_tx, op_rx) = mpsc::unbounded_channel();
 
-        let policy_ctx = PolicyContext::from_config(&config).map_err(Error::InvalidConfig)?;
-
         let telemetry = Telemetry::new(config.router_id.to_string());
         telemetry.set_sink(build_telemetry_sink(&config));
 
         Ok(BgpServer {
+            config_body,
             peers: HashMap::new(),
             rib: Rib::new(LocRibConfig {
                 max_ls_entries: config.bgp_ls.max_ls_entries,
@@ -856,10 +859,11 @@ impl BgpServer {
         }
     }
 
-    /// Diff `self.config.peers` (the running peer set) vs `new.peers` and
-    /// apply: spawn added, drop removed, restart modified. Called by
-    /// `commit_config` BEFORE `self.config` is replaced with `new`.
-    pub(crate) async fn reconfigure_peers(&mut self, new: &BgpConfig) {
+    /// Diff `self.config.peers` vs `new.peers` and apply: spawn added, drop
+    /// removed, restart changed. Admin-down, graceful shutdown and policy
+    /// changes keep the session. Returns the peers whose graceful shutdown
+    /// or policies changed.
+    pub(crate) async fn reconfigure_peers(&mut self, new: &BgpConfig) -> Vec<IpAddr> {
         let old_ips: Vec<IpAddr> = self
             .config
             .peers
@@ -874,20 +878,64 @@ impl BgpServer {
             }
         }
 
+        let mut changed_policy_peers = Vec::new();
         for new_cfg in &new.peers {
             let Some(ip) = new_cfg.ip() else {
                 continue;
             };
-            match self.config.find_peer(ip) {
-                None => self.spawn_and_start_peer(ip, new_cfg.clone()),
-                Some(old_cfg) if !old_cfg.same_session(new_cfg) => {
-                    info!(%ip, "peer config changed -- restarting session");
-                    self.shutdown_and_remove_peer(ip).await;
-                    self.spawn_and_start_peer(ip, new_cfg.clone());
+            let Some(old_cfg) = self.config.find_peer(ip).cloned() else {
+                self.spawn_and_start_peer(ip, new_cfg.clone());
+                continue;
+            };
+            if old_cfg == *new_cfg {
+                continue;
+            }
+            if old_cfg.needs_session_reset(new_cfg) {
+                info!(%ip, "peer config changed -- restarting session");
+                self.shutdown_and_remove_peer(ip).await;
+                self.spawn_and_start_peer(ip, new_cfg.clone());
+                continue;
+            }
+            if old_cfg.admin_down != new_cfg.admin_down {
+                if new_cfg.admin_down {
+                    self.admin_stop_peer(ip).await;
+                } else {
+                    self.admin_start_peer(ip, new_cfg.passive_mode);
                 }
-                Some(_) => {}
+            }
+            if old_cfg.graceful_shutdown != new_cfg.graceful_shutdown
+                || old_cfg.afi_safis != new_cfg.afi_safis
+            {
+                changed_policy_peers.push(ip);
             }
         }
+        changed_policy_peers
+    }
+
+    /// Stop a peer's session and keep it stopped. Returns false if unknown.
+    pub(crate) async fn admin_stop_peer(&mut self, peer_ip: IpAddr) -> bool {
+        let Some(entry) = self.peers.get_mut(&peer_ip) else {
+            return false;
+        };
+        entry.admin_state = AdminState::Down;
+        let _ = entry.peer_tx.send(PeerOp::ManualStop);
+        self.remove_peer_routes(peer_ip).await;
+        true
+    }
+
+    /// Start a peer stopped by `admin_stop_peer`. Returns false if unknown.
+    pub(crate) fn admin_start_peer(&mut self, peer_ip: IpAddr, passive: bool) -> bool {
+        let Some(entry) = self.peers.get_mut(&peer_ip) else {
+            return false;
+        };
+        entry.admin_state = AdminState::Up;
+        // RFC 4271 Section 8.1.2: ManualStart for admin-enabled peers.
+        let _ = entry.peer_tx.send(if passive {
+            PeerOp::ManualStartPassive
+        } else {
+            PeerOp::ManualStart
+        });
+        true
     }
 
     fn init_configured_bmp_servers(&mut self) {
@@ -906,25 +954,17 @@ impl BgpServer {
     }
 
     /// Diff `old.bmp_servers` vs `new.bmp_servers` by address; spawn added,
-    /// drop removed, restart on statistics-timeout change. Called by
-    /// `commit_config`.
-    pub(crate) async fn reconfigure_bmp_servers(
-        &mut self,
-        old: &BgpConfig,
-        new: &BgpConfig,
-    ) -> Result<(), String> {
-        let mut new_by_addr: HashMap<SocketAddr, &BmpConfig> = HashMap::new();
-        for cfg in &new.bmp_servers {
-            let addr = cfg
-                .addr
-                .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid BMP server address '{}': {}", cfg.addr, e))?;
-            new_by_addr.insert(addr, cfg);
-        }
+    /// drop removed, restart on statistics-timeout change.
+    pub(crate) fn reconfigure_bmp_servers(&mut self, old: &BgpConfig, new: &BgpConfig) {
+        let new_by_addr: HashMap<SocketAddr, &BmpConfig> = new
+            .bmp_servers
+            .iter()
+            .filter_map(|bmp| bmp.addr.parse::<SocketAddr>().ok().map(|addr| (addr, bmp)))
+            .collect();
         let old_by_addr: HashMap<SocketAddr, &BmpConfig> = old
             .bmp_servers
             .iter()
-            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|bmp| bmp.addr.parse::<SocketAddr>().ok().map(|addr| (addr, bmp)))
             .collect();
 
         for addr in old_by_addr.keys() {
@@ -944,7 +984,6 @@ impl BgpServer {
             }
             self.spawn_single_bmp_task(*addr, stats);
         }
-        Ok(())
     }
 
     /// Spawn (or restart) a BMP task for `addr` with the given statistics
@@ -979,33 +1018,35 @@ impl BgpServer {
 
     /// Diff `old.rpki_caches` vs `new.rpki_caches` by address. Spawns the RTR
     /// manager on first addition; sends `AddCache`/`RemoveCache` for deltas.
-    pub(crate) async fn reconfigure_rpki_caches(
-        &mut self,
-        old: &BgpConfig,
-        new: &BgpConfig,
-    ) -> Result<(), String> {
-        let mut new_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = HashMap::new();
-        for cfg in &new.rpki_caches {
-            let addr = cfg
-                .addr
-                .parse::<SocketAddr>()
-                .map_err(|e| format!("invalid RPKI cache address '{}': {}", cfg.addr, e))?;
-            rpki_cache_to_transport(cfg)?;
-            new_by_addr.insert(addr, cfg);
-        }
+    pub(crate) fn reconfigure_rpki_caches(&mut self, old: &BgpConfig, new: &BgpConfig) {
+        let new_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = new
+            .rpki_caches
+            .iter()
+            .filter_map(|cache| {
+                cache
+                    .addr
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .map(|addr| (addr, cache))
+            })
+            .collect();
         let old_by_addr: HashMap<SocketAddr, &RpkiCacheConfig> = old
             .rpki_caches
             .iter()
-            .filter_map(|c| c.addr.parse::<SocketAddr>().ok().map(|a| (a, c)))
+            .filter_map(|cache| {
+                cache
+                    .addr
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .map(|addr| (addr, cache))
+            })
             .collect();
-
-        if new_by_addr.is_empty() && old_by_addr.is_empty() {
-            return Ok(());
-        }
 
         for addr in old_by_addr.keys() {
             if !new_by_addr.contains_key(addr) {
-                self.stop_single_rpki_cache(*addr)?;
+                if let Err(e) = self.stop_single_rpki_cache(*addr) {
+                    error!(%addr, error = %e, "failed to remove RPKI cache");
+                }
             }
         }
 
@@ -1013,10 +1054,10 @@ impl BgpServer {
             if old_by_addr.contains_key(addr) {
                 continue;
             }
-            self.spawn_single_rpki_cache(cfg)?;
-            let _ = addr;
+            if let Err(e) = self.spawn_single_rpki_cache(cfg) {
+                error!(%addr, error = %e, "failed to add RPKI cache");
+            }
         }
-        Ok(())
     }
 
     /// Send `AddCache` to the RTR manager for `cfg`, spawning the manager if
@@ -1095,94 +1136,41 @@ impl BgpServer {
     }
 
     fn init_configured_originate_routes(&mut self) {
-        let routes = self.config.originate.clone();
-        for entry in &routes {
-            let (prefix, next_hop) = match parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, nexthop = %entry.nexthop, %err,
-                              "skipping invalid originate entry");
-                    continue;
-                }
-            };
-            match self
-                .rib
-                .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
-            {
-                Ok(_) => info!(prefix = %entry.prefix, nexthop = %entry.nexthop,
-                               "originated static route"),
-                Err(err) => warn!(prefix = %entry.prefix, ?err,
-                                  "loc-rib rejected static originate entry"),
+        for (key, attrs) in originated_routes(&self.config) {
+            match self.rib.add_local_route(key.clone(), attrs) {
+                Ok(_) => info!(?key, "originated static route"),
+                Err(err) => warn!(?key, ?err, "loc-rib rejected static originate entry"),
             }
         }
     }
 
-    /// Diff `old.originate` vs `new.originate` and apply the change to the
-    /// loc-RIB plus propagate. Called by `commit_config` after originate
-    /// entries have been pre-validated. A changed nexthop counts as
-    /// remove + add. Same prefix+nexthop is a no-op.
+    /// Apply the change in originated routes from `old` to `new` to the
+    /// Loc-RIB and propagate it. A changed entry replaces the route; an
+    /// unchanged one is left alone.
     pub(crate) async fn reconfigure_originate_routes(&mut self, old: &BgpConfig, new: &BgpConfig) {
-        let new_by_prefix: HashMap<&str, &OriginateRoute> = new
-            .originate
-            .iter()
-            .map(|entry| (entry.prefix.as_str(), entry))
-            .collect();
-        let old_by_prefix: HashMap<&str, &OriginateRoute> = old
-            .originate
-            .iter()
-            .map(|entry| (entry.prefix.as_str(), entry))
-            .collect();
+        let old_routes: HashMap<RouteKey, PathAttrs> = originated_routes(old).into_iter().collect();
+        let new_routes = originated_routes(new);
+        let new_keys: HashSet<&RouteKey> = new_routes.iter().map(|(key, _)| key).collect();
 
-        for entry in &old.originate {
-            let needs_remove = match new_by_prefix.get(entry.prefix.as_str()) {
-                Some(new_entry) => new_entry.nexthop != entry.nexthop,
-                None => true,
-            };
-            if !needs_remove {
+        for key in old_routes.keys() {
+            if new_keys.contains(key) {
                 continue;
             }
-            let prefix = match parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop) {
-                Ok((prefix, _)) => prefix,
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, nexthop = %entry.nexthop, %err,
-                          "skipping originate removal: invalid entry");
-                    continue;
-                }
-            };
-            let delta = self.rib.remove_local_route(&RouteKey::Prefix(prefix));
+            let delta = self.rib.remove_local_route(key);
             self.propagate_routes(delta).await;
-            info!(prefix = %entry.prefix, "withdrew configured originate");
+            info!(?key, "withdrew configured originate");
         }
 
-        for entry in &new.originate {
-            let needs_add = match old_by_prefix.get(entry.prefix.as_str()) {
-                Some(old_entry) => old_entry.nexthop != entry.nexthop,
-                None => true,
-            };
-            if !needs_add {
+        for (key, attrs) in new_routes {
+            if old_routes.get(&key) == Some(&attrs) {
                 continue;
             }
-            let (prefix, next_hop) = match parse_prefix_and_nexthop(&entry.prefix, &entry.nexthop) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, nexthop = %entry.nexthop, %err,
-                          "skipping originate add: invalid entry (should have been caught at validate)");
-                    continue;
-                }
-            };
-            match self
-                .rib
-                .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
-            {
+            match self.rib.add_local_route(key.clone(), attrs) {
                 Ok(delta) => {
                     self.propagate_routes(delta).await;
-                    info!(prefix = %entry.prefix, nexthop = %entry.nexthop,
-                          "originated configured route");
+                    info!(?key, "originated configured route");
                 }
-                Err(err) => {
-                    warn!(prefix = %entry.prefix, ?err,
-                          "loc-rib rejected configured originate");
-                }
+                Err(err) => warn!(?key, ?err, "loc-rib rejected configured originate"),
             }
         }
     }
@@ -1399,6 +1387,7 @@ mod tests {
     use crate::bgp::policy::{Policy, DEFAULT_DENY_ALL, DEFAULT_PERMIT_ALL};
     use crate::bgp::wire::multiprotocol::{Afi, Safi};
     use crate::conf::testutil::TempDir;
+    use std::fs;
     use std::net::{Ipv4Addr, SocketAddrV6};
 
     #[cfg(target_os = "linux")]
@@ -1411,7 +1400,7 @@ mod tests {
         let next_hop = NextHopAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1));
         let delta = server
             .rib
-            .add_local_route(RouteKey::Prefix(prefix), originate_path_attrs(next_hop))
+            .add_local_route(RouteKey::Prefix(prefix), PathAttrs::local(next_hop))
             .unwrap();
         server.propagate_routes(delta).await;
     }
@@ -1428,7 +1417,7 @@ mod tests {
             .with_listen_addr("127.0.0.1:0".parse().unwrap());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("rogg.conf");
-        std::fs::write(&path, config.to_conf_str()).unwrap();
+        fs::write(&path, config.to_conf_str().unwrap()).unwrap();
         let server = BgpServer::new(path).expect("valid config");
         (server, dir)
     }

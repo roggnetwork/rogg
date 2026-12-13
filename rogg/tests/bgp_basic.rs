@@ -19,6 +19,7 @@ use rogg::bgp::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddRouteRequest, BgpState,
     ListRoutesRequest, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
 };
+use rogg::bgp::server::BgpServer;
 use rogg::bgp::wire::msg::{AfiSafiMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
 use rogg::bgp::wire::msg_notification::BgpError;
 use rogg::bgp::wire::msg_update::{PathAttrValue, UpdateMessage};
@@ -1565,17 +1566,22 @@ async fn test_ipv6_link_local_nexthop() {
 
 #[tokio::test]
 async fn test_originate_propagates_at_startup() {
-    // Server1 has a valid `originate` entry plus a bogus one. The bogus
-    // entry must be skipped (warn-and-continue) and the valid one must
-    // propagate to server2 over iBGP without any runtime add_route call.
-    let mut config1 = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
-    config1.originate.push(OriginateRoute {
+    // A bad `originate` entry fails startup, like any other bad value.
+    let mut bad = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
+    bad.originate.push(OriginateRoute {
         prefix: "not-a-prefix".to_string(),
         nexthop: "192.168.1.1".to_string(),
+        ..Default::default()
     });
+    assert!(BgpServer::from_config(bad).is_err());
+
+    // The valid entry propagates to server2 over iBGP without any runtime
+    // add_route call.
+    let mut config1 = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 90);
     config1.originate.push(OriginateRoute {
         prefix: "10.99.0.0/24".to_string(),
         nexthop: "192.168.1.1".to_string(),
+        ..Default::default()
     });
     let config2 = bgp_config(65001, "127.0.0.2:0", Ipv4Addr::new(2, 2, 2, 2), 90);
 
@@ -1605,7 +1611,6 @@ async fn test_originate_propagates_at_startup() {
     .await;
 
     assert!(has_route(&server1, "10.99.0.0/24").await);
-    assert!(!has_route(&server1, "not-a-prefix").await);
 }
 
 /// RFC 4271 Section 4: announcements and withdrawals of many prefixes must be
