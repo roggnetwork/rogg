@@ -30,7 +30,7 @@ use crate::bgp::wire::utils::ParserError;
 use crate::conf::bgp::{LlgrConfig, PeerConfig};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::{self, Error};
+use std::io::Error;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -54,10 +54,6 @@ pub struct GracefulRestartState {
     pub eor_received: HashSet<AfiSafi>,
     /// AFI/SAFIs the peer advertised GR support for
     pub afi_safis: HashSet<AfiSafi>,
-    /// End-of-RIB markers sent (per AFI/SAFI) - restarting speaker mode
-    pub eor_sent: HashSet<AfiSafi>,
-    /// Track if loc-rib has been received per AFI/SAFI (triggers EOR sending)
-    pub loc_rib_received: HashMap<AfiSafi, bool>,
 }
 
 /// RFC 9494 Section 5: LLGR applies only to families we advertised it for.
@@ -301,6 +297,9 @@ const ROUTE_FLUSH_WATERMARK: usize = 1000;
 #[derive(Debug)]
 enum QueuedMessage {
     Update(Vec<u8>),
+    /// End-of-RIB advertises no destination, so it starts no MRAI window
+    /// (RFC 4271 Section 9.2.1.1).
+    EndOfRib(Vec<u8>),
     RouteRefresh(Vec<u8>),
 }
 
@@ -576,6 +575,8 @@ pub struct Peer {
     route_update_permits: Arc<Semaphore>,
     /// AFI/SAFIs whose End-of-RIB arrived this session.
     eor_received: HashSet<AfiSafi>,
+    /// AFI/SAFIs whose End-of-RIB we sent this session.
+    eor_sent: HashSet<AfiSafi>,
 }
 
 impl Peer {
@@ -627,6 +628,7 @@ impl Peer {
             route_flush_watermark: ROUTE_FLUSH_WATERMARK,
             route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
             eor_received: HashSet::new(),
+            eor_sent: HashSet::new(),
         }
     }
 
@@ -810,8 +812,6 @@ impl Peer {
             restart_timer: Some(timer),
             eor_received: HashSet::new(),
             afi_safis: gr_afi_safis,
-            eor_sent: HashSet::new(),
-            loc_rib_received: HashMap::new(),
         });
 
         info!(peer_ip = %peer_ip, restart_time = restart_time,
@@ -931,6 +931,7 @@ impl Peer {
             }
         }
 
+        let negotiated = self.capabilities.afi_safis();
         let Some(gr_state) = &mut self.gr_state else {
             debug!(peer_ip = %self.addr, %afi_safi, "EOR received but no GR state");
             return;
@@ -947,10 +948,12 @@ impl Peer {
             // Mark this AFI/SAFI as no longer in restart
             gr_state.in_restart.insert(afi_safi, false);
 
-            // Cancel restart timer if all expected EORs received
+            // Cancel the restart timer once every family still negotiated
+            // has sent End-of-RIB.
             let all_eors_received = gr_state
                 .afi_safis
                 .iter()
+                .filter(|afi_safi| negotiated.contains(afi_safi))
                 .all(|afi_safi| gr_state.eor_received.contains(afi_safi));
 
             if all_eors_received {
@@ -972,38 +975,16 @@ impl Peer {
         }
     }
 
-    /// Send End-of-RIB markers for specified AFI/SAFIs (RFC 4724)
-    /// RFC 4724: "The End-of-RIB marker MUST be sent by a BGP speaker to its peer once
-    /// it completes the initial routing update for an address family after the BGP session
-    /// is established." This helps routing convergence in general, not just for GR.
-    fn queue_eor_markers(&mut self, afi_safis: &[AfiSafi]) -> Result<(), io::Error> {
-        let gr_state = self
-            .gr_state
-            .as_mut()
-            .ok_or_else(|| io::Error::other("no GR state"))?;
-
-        for afi_safi in afi_safis {
-            // Skip if already sent
-            if gr_state.eor_sent.contains(afi_safi) {
-                continue;
-            }
-
-            // Only send for negotiated AFI/SAFIs
-            if !gr_state.afi_safis.contains(afi_safi) {
-                continue;
-            }
-
-            // Create EOR message
-            let format = self.capabilities.send_format(self.session_type);
-            let eor_msg = UpdateMessage::new_eor(afi_safi.afi, afi_safi.safi, format);
-
-            self.send_queue
-                .push(QueuedMessage::Update(eor_msg.serialize()));
-            gr_state.eor_sent.insert(*afi_safi);
-            info!(peer_ip = %self.addr, %afi_safi, "queued End-of-RIB marker");
+    /// Queue End-of-RIB for the AFI/SAFI once per session (RFC 4724 Section 4).
+    fn queue_eor(&mut self, afi_safi: AfiSafi) {
+        if !self.eor_sent.insert(afi_safi) {
+            return;
         }
-
-        Ok(())
+        let format = self.capabilities.send_format(self.session_type);
+        let eor_msg = UpdateMessage::new_eor(afi_safi.afi, afi_safi.safi, format);
+        self.send_queue
+            .push(QueuedMessage::EndOfRib(eor_msg.serialize()));
+        info!(peer_ip = %self.addr, %afi_safi, "queued End-of-RIB marker");
     }
 
     /// Check if NOTIFICATION can be sent (RFC 4271 8.2.1.5).
@@ -1193,6 +1174,7 @@ pub mod test_helpers {
             route_flush_watermark: ROUTE_FLUSH_WATERMARK,
             route_update_permits: Arc::new(Semaphore::new(ROUTE_UPDATE_PERMITS)),
             eor_received: HashSet::new(),
+            eor_sent: HashSet::new(),
         }
     }
 }

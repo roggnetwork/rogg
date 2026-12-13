@@ -22,10 +22,13 @@ use rogg::bgp::grpc::proto::{
     Origin, Peer, RemoveRouteRequest, ResetType, RibType, Safi, SessionConfig,
 };
 use rogg::bgp::wire::community;
+use rogg::bgp::wire::msg::BgpMessage;
 use rogg::bgp::wire::msg_notification::{BgpError, OpenMessageError};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
+use rogg::bgp::wire::multiprotocol::{self, AfiSafi};
 use rogg::net::IpNetwork;
+use std::collections::HashSet;
 use std::fs;
 use std::net::Ipv4Addr;
 use tokio::io::AsyncWriteExt;
@@ -906,12 +909,12 @@ async fn test_mrai_rate_limiting() {
             );
         }
 
-        // Verify all UPDATEs sent
+        // Verify all UPDATEs sent, plus the End-of-RIB
         poll_peer_stats(
             &server1,
             &server2.addr.to_string(),
             ExpectedStats {
-                update_sent: Some(num_routes),
+                update_sent: Some(num_routes + 1),
                 ..Default::default()
             },
         )
@@ -1770,14 +1773,8 @@ async fn test_graceful_restart_reconnect() {
     );
 
     // Server should send End-of-RIB marker after initial update
-    use tokio::time::timeout;
-    let eor_result = timeout(Duration::from_secs(2), peer.read_update()).await;
     assert!(
-        eor_result.is_ok(),
-        "Server should send End-of-RIB marker after route update"
-    );
-    assert!(
-        eor_result.unwrap().is_eor(),
+        matches!(peer.read_message().await, BgpMessage::Update(update) if update.is_eor()),
         "Expected End-of-RIB marker (empty UPDATE)"
     );
 
@@ -1794,6 +1791,89 @@ async fn test_graceful_restart_reconnect() {
         "route should still be in RIB after reconnect",
     )
     .await;
+}
+
+/// RFC 4724 Section 4: End-of-RIB follows the initial update for each family
+/// of the session, on every session. The second session is a GR restart that
+/// adds IPv6.
+#[tokio::test]
+async fn test_eor_sent_for_each_session_family() {
+    let server = start_test_server(bgp_config(
+        65001,
+        "127.0.0.1:0",
+        Ipv4Addr::new(1, 1, 1, 1),
+        300,
+    ))
+    .await;
+    server
+        .client
+        .add_peer(
+            "127.0.0.1".to_string(),
+            Some(SessionConfig {
+                passive_mode: Some(true),
+                afi_safis: vec![afi_safi_ipv4_unicast(), afi_safi_ipv6_unicast()],
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    apply_export_accept_all(&server, "127.0.0.1").await;
+    announce_route(
+        &server,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.0.0.0/24".to_string(),
+            next_hop: "1.1.1.1".to_string(),
+            ..Default::default()
+        })),
+    )
+    .await;
+
+    let ipv4 = AfiSafi::new(multiprotocol::Afi::Ipv4, multiprotocol::Safi::Unicast);
+    let ipv6 = AfiSafi::new(multiprotocol::Afi::Ipv6, multiprotocol::Safi::Unicast);
+    let cases = [
+        (
+            "IPv4",
+            vec![
+                build_multiprotocol_capability_ipv4_unicast(),
+                build_gr_capability(120, false),
+            ],
+            HashSet::from([ipv4]),
+        ),
+        (
+            "IPv4 and IPv6",
+            vec![
+                build_multiprotocol_capability_ipv4_unicast(),
+                build_multiprotocol_capability_ipv6_unicast(),
+                build_gr_capability(120, true),
+            ],
+            HashSet::from([ipv4, ipv6]),
+        ),
+    ];
+    for (name, capabilities, families) in cases {
+        let mut peer = FakePeer::connect_and_handshake(
+            None,
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            Some(capabilities),
+        )
+        .await;
+
+        let BgpMessage::Update(first) = peer.read_message().await else {
+            panic!("{name}: expected UPDATE");
+        };
+        assert!(!first.is_eor(), "{name}: route UPDATE before End-of-RIB");
+        let mut eors = HashSet::new();
+        while eors.len() < families.len() {
+            if let BgpMessage::Update(update) = peer.read_message().await {
+                eors.extend(update.eor_afi_safi());
+            }
+        }
+        assert_eq!(eors, families, "{name}");
+
+        drop(peer.stream.take());
+        poll_peer_not_established(&server, "127.0.0.1").await;
+    }
 }
 
 /// RFC 4724 Section 4.2: stale routes are removed from Loc-RIB and Adj-RIB-In

@@ -719,6 +719,7 @@ impl Peer {
                     self.send_update(bytes).await?;
                     sent_update = true;
                 }
+                QueuedMessage::EndOfRib(bytes) => self.send_update(bytes).await?,
                 QueuedMessage::RouteRefresh(bytes) => self.send_route_refresh(bytes).await?,
             }
         }
