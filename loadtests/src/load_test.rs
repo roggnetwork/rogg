@@ -217,7 +217,7 @@ async fn verify_loc_rib(client: &mut BgpClient, expected_best_paths: &HashMap<Ip
     let mut stream = client
         .list_routes_stream(rogg::bgp::grpc::proto::ListRoutesRequest {
             rib_type: Some(rogg::bgp::grpc::proto::RibType::Global as i32),
-            peer_address: None,
+            peer_addr: None,
             afi: None,
             safi: None,
         })
@@ -367,7 +367,7 @@ async fn test_route_ingestion_load() {
     for peer in &peers {
         let peer_response = client
             .get_peer(rogg::bgp::grpc::proto::GetPeerRequest {
-                address: peer.address.clone(),
+                addr: peer.addr.clone(),
             })
             .await
             .unwrap();
@@ -376,7 +376,7 @@ async fn test_route_ingestion_load() {
         if let Some(stats) = peer_info.statistics {
             tracing::info!(
                 "Peer {}: received {} UPDATEs",
-                peer.address,
+                peer.addr,
                 stats.update_received
             );
         }
@@ -439,7 +439,7 @@ async fn test_route_convergence() {
         // Add peer via gRPC first (passive mode - we initiate connection)
         client
             .add_peer(rogg::bgp::grpc::proto::AddPeerRequest {
-                address: bind_addr.ip().to_string(),
+                addr: bind_addr.ip().to_string(),
                 config: Some(rogg::bgp::grpc::proto::SessionConfig {
                     passive_mode: Some(true),
                     ..Default::default()
@@ -464,7 +464,7 @@ async fn test_route_convergence() {
                 // Downstream: accept-all export so routes propagate
                 client
                     .set_policy_assignment(rogg::bgp::grpc::proto::SetPolicyAssignmentRequest {
-                        peer_address: bind_addr.ip().to_string(),
+                        peer_addr: bind_addr.ip().to_string(),
                         afi: 1,
                         safi: 1,
                         direction: "export".to_string(),
@@ -530,7 +530,7 @@ async fn test_route_convergence() {
             let mut stream = client
                 .list_routes_stream(rogg::bgp::grpc::proto::ListRoutesRequest {
                     rib_type: Some(rogg::bgp::grpc::proto::RibType::AdjOut as i32),
-                    peer_address: Some(peer_addr.clone()),
+                    peer_addr: Some(peer_addr.clone()),
                     afi: None,
                     safi: None,
                 })
@@ -570,7 +570,7 @@ async fn test_route_convergence() {
         let mut stream = client
             .list_routes_stream(rogg::bgp::grpc::proto::ListRoutesRequest {
                 rib_type: Some(rogg::bgp::grpc::proto::RibType::AdjOut as i32),
-                peer_address: Some(peer_addr.clone()),
+                peer_addr: Some(peer_addr.clone()),
                 afi: None,
                 safi: None,
             })

@@ -562,7 +562,7 @@ mod tests {
 
         let prefix1 = create_test_prefix();
         let prefix2 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 0, 0),
+            addr: Ipv4Addr::new(10, 1, 0, 0),
             prefix_length: 24,
         });
 
@@ -806,11 +806,11 @@ mod tests {
         let peer_ip = test_peer_ip();
 
         let prefix_v4 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         });
         let prefix_v6 = IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         });
 
@@ -844,7 +844,7 @@ mod tests {
 
         let v4_key = RouteKey::Prefix(create_test_prefix());
         let v6_key = RouteKey::Prefix(IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         }));
         let ls_key = RouteKey::LinkState(Box::new(test_ls_nlri(1)));
@@ -907,7 +907,7 @@ mod tests {
 
         let prefix_v4 = create_test_prefix();
         let prefix_v6 = IpNetwork::V6(Ipv6Net {
-            address: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
             prefix_length: 32,
         });
 
@@ -1202,7 +1202,7 @@ mod tests {
         let peer_ip = test_peer_ip();
         let key = |octet: u8| {
             RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, octet, 0),
+                addr: Ipv4Addr::new(10, 0, octet, 0),
                 prefix_length: 24,
             }))
         };
@@ -1339,11 +1339,11 @@ mod tests {
     #[test]
     fn test_route_delta_extend() {
         let net1 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         });
         let net2 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 1, 0),
+            addr: Ipv4Addr::new(10, 0, 1, 0),
             prefix_length: 24,
         });
 

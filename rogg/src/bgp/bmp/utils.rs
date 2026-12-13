@@ -16,7 +16,7 @@ use std::net::IpAddr;
 use std::time::SystemTime;
 
 /// Encode IP address to 16-byte format (IPv4-mapped for IPv4)
-pub(super) fn encode_ip_address(addr: IpAddr) -> [u8; 16] {
+pub(super) fn encode_ip_addr(addr: IpAddr) -> [u8; 16] {
     match addr {
         IpAddr::V4(ipv4) => {
             let mut bytes = [0u8; 16];
@@ -121,7 +121,7 @@ pub const PEER_HEADER_SIZE: usize = 42;
 pub struct PeerHeader {
     pub peer_distinguisher: PeerDistinguisher,
     pub peer_flags: u8,
-    pub peer_address: IpAddr,
+    pub peer_addr: IpAddr,
     pub peer_as: u32,
     pub peer_bgp_id: u32,
     pub timestamp_seconds: u32,
@@ -135,7 +135,7 @@ impl PeerHeader {
 
     pub(super) fn new(
         peer_distinguisher: PeerDistinguisher,
-        peer_address: IpAddr,
+        peer_addr: IpAddr,
         peer_as: u32,
         peer_bgp_id: u32,
         post_policy: bool,
@@ -149,8 +149,8 @@ impl PeerHeader {
 
         Self {
             peer_distinguisher,
-            peer_flags: Self::build_peer_flags(peer_address, post_policy, use_4byte_asn),
-            peer_address,
+            peer_flags: Self::build_peer_flags(peer_addr, post_policy, use_4byte_asn),
+            peer_addr,
             peer_as,
             peer_bgp_id,
             timestamp_seconds,
@@ -171,7 +171,7 @@ impl PeerHeader {
         bytes.extend_from_slice(&self.peer_distinguisher.to_u64().to_be_bytes());
 
         // Peer Address (16 bytes, IPv4-mapped if IPv4)
-        bytes.extend_from_slice(&encode_ip_address(self.peer_address));
+        bytes.extend_from_slice(&encode_ip_addr(self.peer_addr));
 
         // Peer AS (4 bytes)
         bytes.extend_from_slice(&self.peer_as.to_be_bytes());
@@ -186,8 +186,8 @@ impl PeerHeader {
         bytes
     }
 
-    fn build_peer_flags(peer_address: IpAddr, post_policy: bool, use_4byte_asn: bool) -> u8 {
-        let mut flags = match peer_address {
+    fn build_peer_flags(peer_addr: IpAddr, post_policy: bool, use_4byte_asn: bool) -> u8 {
+        let mut flags = match peer_addr {
             IpAddr::V6(_) => Self::FLAG_V6,
             IpAddr::V4(_) => 0,
         };
@@ -210,7 +210,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
-    fn test_encode_ip_address() {
+    fn test_encode_ip_addr() {
         let tests = [
             (
                 IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
@@ -227,7 +227,7 @@ mod tests {
         ];
 
         for (addr, expected) in tests {
-            assert_eq!(encode_ip_address(addr), expected);
+            assert_eq!(encode_ip_addr(addr), expected);
         }
     }
 

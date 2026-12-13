@@ -53,7 +53,7 @@ service bgp {
   router-id 1.1.1.1
   listen-addr 127.0.0.1:0
   peer peer1 {
-    address 127.0.0.1
+    addr 127.0.0.1
     remote-as 65002
     passive true
     idle-hold-time-secs 0
@@ -69,7 +69,7 @@ service bgp {
     }
   }
   peer peer2 {
-    address 127.0.0.2
+    addr 127.0.0.2
     remote-as 65003
     passive true
     min-route-advertisement-interval-secs 0
@@ -237,7 +237,7 @@ fn check_observed(kind: u8, body: Vec<u8>, whole: &[u8]) -> Option<Ipv4Addr> {
         .nlri_list()
         .iter()
         .find_map(|nlri| match nlri.prefix {
-            IpNetwork::V4(net) if net.address.octets()[..3] == [198, 51, 100] => Some(net.address),
+            IpNetwork::V4(net) if net.addr.octets()[..3] == [198, 51, 100] => Some(net.addr),
             _ => None,
         })
 }
@@ -369,9 +369,9 @@ async fn run(harness: &Harness, data: &[u8]) {
 /// Announces a sentinel route and waits until the observer has it, so
 /// everything rogg sent for this input has been checked.
 async fn drain(harness: &Harness, n: u32) {
-    let address = Ipv4Addr::new(198, 51, 100, (n % 250) as u8);
+    let addr = Ipv4Addr::new(198, 51, 100, (n % 250) as u8);
     let key = RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
-        address,
+        addr,
         prefix_length: 32,
     }));
     let attrs = PathAttrs::local(NextHopAddr::Ipv4(Ipv4Addr::new(127, 0, 0, 1)));
@@ -384,14 +384,14 @@ async fn drain(harness: &Harness, n: u32) {
             .map(|seen| seen.try_recv())
             .unwrap_or(Err(mpsc::TryRecvError::Disconnected));
         match next {
-            Ok(seen) if seen == address => break,
+            Ok(seen) if seen == addr => break,
             Ok(_) => continue,
             Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(1)).await,
             Err(_) => {
                 check!(
                     "session-stuck:observer",
                     false,
-                    "the observer never got sentinel {address}"
+                    "the observer never got sentinel {addr}"
                 );
                 break;
             }

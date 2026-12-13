@@ -32,7 +32,7 @@ async fn probe_routes(client: &mut BgpClient) -> usize {
     client
         .list_routes(ListRoutesRequest {
             rib_type: Some(RibType::AdjIn as i32),
-            peer_address: Some(PROBE_PEER.to_string()),
+            peer_addr: Some(PROBE_PEER.to_string()),
             ..Default::default()
         })
         .await

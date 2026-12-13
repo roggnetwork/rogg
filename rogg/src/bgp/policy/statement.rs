@@ -1092,7 +1092,7 @@ mod tests {
     fn test_statement_condition() {
         let prefix = test_prefix();
         let other_prefix = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(192, 168, 1, 0),
+            addr: Ipv4Addr::new(192, 168, 1, 0),
             prefix_length: 24,
         });
         let statement = Statement::new()
@@ -1187,7 +1187,7 @@ mod tests {
     fn test_policy_statement_ordering() {
         let prefix = test_prefix();
         let other_prefix = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(192, 168, 1, 0),
+            addr: Ipv4Addr::new(192, 168, 1, 0),
             prefix_length: 24,
         });
         let policy = Policy::new("test".to_string())

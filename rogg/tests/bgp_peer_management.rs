@@ -44,7 +44,7 @@ async fn test_remove_peer() {
     .await;
 
     // Remove peer via API call instead of killing the server
-    let peer_addr = server2.address.to_string();
+    let peer_addr = server2.addr.to_string();
     server1
         .client
         .remove_peer(peer_addr.clone())
@@ -93,7 +93,7 @@ async fn test_remove_peer_withdraw_routes() {
     // Remove Server2's peer from Server1 via API call
     server1
         .client
-        .remove_peer(server2.address.to_string())
+        .remove_peer(server2.addr.to_string())
         .await
         .expect("Failed to remove peer");
 
@@ -129,7 +129,7 @@ async fn test_remove_peer_four_node_mesh() {
     // Remove Server4's peer from Server1 via API call
     server1
         .client
-        .remove_peer(server4.address.to_string())
+        .remove_peer(server4.addr.to_string())
         .await
         .expect("Failed to remove peer");
 
@@ -146,8 +146,8 @@ async fn test_remove_peer_four_node_mesh() {
                     "10.4.0.0/24",
                     PathParams {
                         as_path: vec![as_sequence(vec![65002, 65004])],
-                        next_hop: server2.address.to_string(), // eBGP: NEXT_HOP rewritten to sender's local address
-                        peer_address: server2.address.to_string(),
+                        next_hop: server2.addr.to_string(), // eBGP: NEXT_HOP rewritten to sender's local address
+                        peer_addr: server2.addr.to_string(),
                         origin: Some(Origin::Igp),
                         local_pref: Some(100),
                         ..Default::default()
@@ -208,7 +208,7 @@ async fn test_manually_stopped_no_auto_reconnect() {
     server1
         .client
         .add_peer(
-            server2.address.to_string(),
+            server2.addr.to_string(),
             Some(SessionConfig {
                 port: Some(server2.bgp_port as u32),
                 idle_hold_time_secs: Some(0),
@@ -221,7 +221,7 @@ async fn test_manually_stopped_no_auto_reconnect() {
     server2
         .client
         .add_peer(
-            server1.address.to_string(),
+            server1.addr.to_string(),
             Some(SessionConfig {
                 port: Some(server1.bgp_port as u32),
                 passive_mode: Some(true),
@@ -244,7 +244,7 @@ async fn test_manually_stopped_no_auto_reconnect() {
     // Disable the peer
     server1
         .client
-        .disable_peer(server2.address.to_string())
+        .disable_peer(server2.addr.to_string())
         .await
         .unwrap();
 
@@ -290,7 +290,7 @@ async fn test_reject_unconfigured_peer() {
     // Server should still have only the configured peer
     let peers = server.client.get_peers().await.unwrap();
     assert_eq!(peers.len(), 1);
-    assert_eq!(peers[0].address, "127.0.0.2");
+    assert_eq!(peers[0].addr, "127.0.0.2");
 }
 
 /// Test ManualStop transitions to Idle from any state (RFC 4271 8.2.2)
@@ -365,7 +365,7 @@ async fn test_manual_stop() {
         // Send ManualStop
         server
             .client
-            .disable_peer(fake_peer.address.to_string())
+            .disable_peer(fake_peer.addr.to_string())
             .await
             .expect("Failed to disable peer");
 

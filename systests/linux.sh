@@ -150,11 +150,11 @@ CONF
 
     echo "Adding peers with link-local addresses..."
     ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
-        "peer peer2 address $ll2%$VETH1" \
+        "peer peer2 addr $ll2%$VETH1" \
         "peer peer2 remote-as 65001" \
         "peer peer2 port 13179"
     ggsh_configure "$NS2" "$p2_grpc" "$TMPDIR/peer2.conf" \
-        "peer peer1 address $ll1%$VETH2" \
+        "peer peer1 addr $ll1%$VETH2" \
         "peer peer1 remote-as 65001" \
         "peer peer1 port 13179"
 
@@ -220,7 +220,7 @@ service bgp {
   listen-addr [::]:13179
   grpc-listen-addr 127.0.0.1:50071
   peer peer2 {
-    address fe80::2%$VETH1
+    addr fe80::2%$VETH1
     remote-as 65001
     port 13179
   }
@@ -241,7 +241,7 @@ service bgp {
   grpc-listen-addr $grpc
   originate $prefix nexthop 192.168.1.1
   peer peer1 {
-    address $peer_ll%$iface
+    addr $peer_ll%$iface
     remote-as 65001
     port 13179
   }
@@ -309,7 +309,7 @@ service bgp {
   grpc-listen-addr 127.0.0.1:50071
   originate $prefix nexthop $originate_nh
   peer peer2 {
-    address $a2
+    addr $a2
     remote-as 65001
     port 13179
     next-hop-self true
@@ -326,7 +326,7 @@ service bgp {
   listen-addr $listen
   grpc-listen-addr 127.0.0.2:50072
   peer peer1 {
-    address $a1
+    addr $a1
     remote-as 65001
     port 13179
     family $family unicast {

@@ -58,13 +58,15 @@ service bgp {
 }
 ```
 
+`listen-addr` is only where we accept connections. A `listen-addr` of `[::]` accepts both IPv4 and IPv6 peers. To set the source IP of the connections we open, use `local-addr` on the peer.
+
 `asn`, `router-id`, `listen-addr`, and `grpc-listen-addr` cannot be changed at runtime - a commit that touches them is rejected. Restart the daemon to apply.
 
 ## Peer Block
 
 ```
 peer upstream1 {
-  address 192.168.1.1
+  addr 192.168.1.1
   remote-as 65001
   port 179
   passive false
@@ -72,6 +74,7 @@ peer upstream1 {
   damp-peer-oscillations true
   md5-key-file /etc/rogg/peer1.key
   ttl-min 255
+  local-addr 10.0.0.1
   next-hop-self false
   graceful-shutdown false
   rr-client false
@@ -95,11 +98,12 @@ To peer with an IPv6 link-local address, add the interface it is on after a `%`,
 
 | Key | Value | Description |
 |---|---|---|
-| `address` | IP | Required. Peer address, with `%<interface>` for a link-local address. |
+| `addr` | IP | Required. Peer address, with `%<interface>` for a link-local address. |
 | `remote-as` | ASN | Required. Peer ASN. |
 | `port` | u16 | TCP port (default 179). |
 | `md5-key-file` | path | TCP MD5 key file (RFC 2385). Mode 600 recommended. |
 | `ttl-min` | u8 | RFC 5082 GTSM minimum TTL. |
+| `local-addr` | IP | Source IP of our connections to the peer. Unset, the OS picks it. |
 | `passive` | bool | Do not initiate connections. |
 | `next-hop-self` | bool | Rewrite NEXT_HOP to self when advertising. |
 | `rr-client` | bool | Treat peer as a route reflector client (RFC 4456). |
@@ -234,7 +238,7 @@ service bgp {
   log-level info
 
   peer upstream1 {
-    address 192.168.1.1
+    addr 192.168.1.1
     remote-as 65001
     md5-key-file /etc/rogg/peer1.key
 
@@ -246,7 +250,7 @@ service bgp {
   }
 
   peer spine1 {
-    address fe80::1%eth0
+    addr fe80::1%eth0
     remote-as 65002
   }
 

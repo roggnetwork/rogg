@@ -85,7 +85,7 @@ pub fn parse_nlri_list(bytes: &[u8], add_path: bool) -> Result<Vec<Nlri>, Parser
         let (path_id, octets, prefix_length) =
             read_nlri_entry::<4>(&mut reader, add_path, MAX_IPV4_PREFIX_LEN)?;
         let net = Ipv4Net {
-            address: Ipv4Addr::from(octets),
+            addr: Ipv4Addr::from(octets),
             prefix_length,
         };
 
@@ -115,7 +115,7 @@ pub fn parse_nlri_v6_list(bytes: &[u8], add_path: bool) -> Result<Vec<Nlri>, Par
             read_nlri_entry::<16>(&mut reader, add_path, MAX_IPV6_PREFIX_LEN)?;
         nlri_list.push(Nlri {
             prefix: IpNetwork::V6(Ipv6Net {
-                address: Ipv6Addr::from(octets),
+                addr: Ipv6Addr::from(octets),
                 prefix_length,
             }),
             path_id,
@@ -146,7 +146,7 @@ mod tests {
                 false,
                 vec![Nlri {
                     prefix: IpNetwork::V4(Ipv4Net {
-                        address: Ipv4Addr::new(10, 11, 12, 0),
+                        addr: Ipv4Addr::new(10, 11, 12, 0),
                         prefix_length: 24,
                     }),
                     path_id: None,
@@ -162,14 +162,14 @@ mod tests {
                 vec![
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(10, 11, 12, 0),
+                            addr: Ipv4Addr::new(10, 11, 12, 0),
                             prefix_length: 24,
                         }),
                         path_id: None,
                     },
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(10, 11, 8, 0),
+                            addr: Ipv4Addr::new(10, 11, 8, 0),
                             prefix_length: 21,
                         }),
                         path_id: None,
@@ -187,14 +187,14 @@ mod tests {
                 vec![
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(10, 11, 12, 0),
+                            addr: Ipv4Addr::new(10, 11, 12, 0),
                             prefix_length: 24,
                         }),
                         path_id: None,
                     },
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(192, 168, 1, 0),
+                            addr: Ipv4Addr::new(192, 168, 1, 0),
                             prefix_length: 24,
                         }),
                         path_id: None,
@@ -210,7 +210,7 @@ mod tests {
                 true,
                 vec![Nlri {
                     prefix: IpNetwork::V4(Ipv4Net {
-                        address: Ipv4Addr::new(10, 11, 12, 0),
+                        addr: Ipv4Addr::new(10, 11, 12, 0),
                         prefix_length: 24,
                     }),
                     path_id: Some(1),
@@ -228,14 +228,14 @@ mod tests {
                 vec![
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(10, 11, 12, 0),
+                            addr: Ipv4Addr::new(10, 11, 12, 0),
                             prefix_length: 24,
                         }),
                         path_id: Some(1),
                     },
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(192, 168, 0, 0),
+                            addr: Ipv4Addr::new(192, 168, 0, 0),
                             prefix_length: 16,
                         }),
                         path_id: Some(2),
@@ -256,14 +256,14 @@ mod tests {
                 vec![
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(10, 11, 12, 0),
+                            addr: Ipv4Addr::new(10, 11, 12, 0),
                             prefix_length: 24,
                         }),
                         path_id: Some(1),
                     },
                     Nlri {
                         prefix: IpNetwork::V4(Ipv4Net {
-                            address: Ipv4Addr::new(192, 168, 1, 0),
+                            addr: Ipv4Addr::new(192, 168, 1, 0),
                             prefix_length: 24,
                         }),
                         path_id: Some(3),
@@ -324,13 +324,13 @@ mod tests {
     #[test]
     fn test_ipv4net_is_multicast() {
         let multicast = Ipv4Net {
-            address: Ipv4Addr::new(224, 0, 0, 1),
+            addr: Ipv4Addr::new(224, 0, 0, 1),
             prefix_length: 24,
         };
         assert!(multicast.is_multicast());
 
         let unicast = Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 24,
         };
         assert!(!unicast.is_multicast());
@@ -371,7 +371,7 @@ mod tests {
                 false,
                 vec![Nlri {
                     prefix: IpNetwork::V6(Ipv6Net {
-                        address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                        addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                         prefix_length: 32,
                     }),
                     path_id: None,
@@ -390,28 +390,28 @@ mod tests {
                 vec![
                     Nlri {
                         prefix: IpNetwork::V6(Ipv6Net {
-                            address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                            addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                             prefix_length: 32,
                         }),
                         path_id: None,
                     },
                     Nlri {
                         prefix: IpNetwork::V6(Ipv6Net {
-                            address: Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0, 0, 0, 0, 0),
+                            addr: Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0, 0, 0, 0, 0),
                             prefix_length: 48,
                         }),
                         path_id: None,
                     },
                     Nlri {
                         prefix: IpNetwork::V6(Ipv6Net {
-                            address: Ipv6Addr::new(0x2001, 0x0db8, 0, 1, 0, 0, 0, 0),
+                            addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 1, 0, 0, 0, 0),
                             prefix_length: 64,
                         }),
                         path_id: None,
                     },
                     Nlri {
                         prefix: IpNetwork::V6(Ipv6Net {
-                            address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1),
+                            addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1),
                             prefix_length: 128,
                         }),
                         path_id: None,
@@ -428,7 +428,7 @@ mod tests {
                 true,
                 vec![Nlri {
                     prefix: IpNetwork::V6(Ipv6Net {
-                        address: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
+                        addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0),
                         prefix_length: 32,
                     }),
                     path_id: Some(5),
@@ -446,14 +446,14 @@ mod tests {
                 vec![
                     Nlri {
                         prefix: IpNetwork::V6(Ipv6Net {
-                            address: Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0, 0, 0, 0, 0),
+                            addr: Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0, 0, 0, 0, 0),
                             prefix_length: 48,
                         }),
                         path_id: Some(1),
                     },
                     Nlri {
                         prefix: IpNetwork::V6(Ipv6Net {
-                            address: Ipv6Addr::new(0x2001, 0x0db8, 0, 1, 0, 0, 0, 0),
+                            addr: Ipv6Addr::new(0x2001, 0x0db8, 0, 1, 0, 0, 0, 0),
                             prefix_length: 64,
                         }),
                         path_id: Some(2),

@@ -85,9 +85,10 @@ runs tests with `cargo-nextest` and installs it if it's missing.
 ```bash
 make                # setup + cargo build --release
 make lint           # clippy, warnings are errors
-make test           # lint, build rogg-bgpd + ggsh, then all workspace tests with nextest (same as CI)
+make test           # lint, all workspace tests with nextest, then systest and systest-ggsh
+make ci             # make test + systest-linux (needs sudo), same as CI
 make fmt            # cargo fmt
-make systest        # system tests (also systest-ggsh, and systest-linux which needs sudo)
+make systest        # basic system tests (also systest-ggsh, systest-linux)
 make loadtest       # load tests, release build, single-threaded
 make build version=v0.6.3-dev platform=linux/arm64   # cross build into release/<version>/
 make docs            # preview docs/ at localhost:1313 (needs hugo, go)
@@ -110,9 +111,10 @@ ggsh tests, or they test a stale binary.
 `script/test-repeat.sh [runs]` runs the suite repeatedly to find flaky tests.
 
 `make test` takes minutes. During development, run the tests you need
-directly, and run `make test` before you finish.
+directly. Before you push, run `make ci` on the exact commit you push,
+including after a rebase.
 
-`make lint` and `make test` must pass on Linux. On macOS, run them in a
+`make lint` and `make ci` must pass on Linux. On macOS, run them in a
 Linux VM, see [docs/content/contributing.md](docs/content/contributing.md). On a macOS
 host, clippy fails on dead code in the Linux/BSD-only paths in `src/net`, and
 the socket tests need Linux.

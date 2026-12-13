@@ -465,7 +465,7 @@ mod tests {
     fn test_prefix_match_contains() {
         let compiled = PrefixMatch {
             network: IpNetwork::V4(Ipv4Net {
-                address: Ipv4Addr::new(10, 0, 0, 0),
+                addr: Ipv4Addr::new(10, 0, 0, 0),
                 prefix_length: 8,
             }),
             min_len: 16,
@@ -474,34 +474,34 @@ mod tests {
 
         // Within range
         let prefix16 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 0, 0),
+            addr: Ipv4Addr::new(10, 1, 0, 0),
             prefix_length: 16,
         });
         assert!(compiled.contains(&prefix16));
 
         let prefix24 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 1, 0),
+            addr: Ipv4Addr::new(10, 1, 1, 0),
             prefix_length: 24,
         });
         assert!(compiled.contains(&prefix24));
 
         // Too short
         let prefix8 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 0, 0, 0),
+            addr: Ipv4Addr::new(10, 0, 0, 0),
             prefix_length: 8,
         });
         assert!(!compiled.contains(&prefix8));
 
         // Too long
         let prefix32 = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(10, 1, 1, 1),
+            addr: Ipv4Addr::new(10, 1, 1, 1),
             prefix_length: 32,
         });
         assert!(!compiled.contains(&prefix32));
 
         // Outside network
         let outside = IpNetwork::V4(Ipv4Net {
-            address: Ipv4Addr::new(192, 168, 0, 0),
+            addr: Ipv4Addr::new(192, 168, 0, 0),
             prefix_length: 16,
         });
         assert!(!compiled.contains(&outside));

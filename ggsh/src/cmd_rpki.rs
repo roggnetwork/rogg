@@ -30,7 +30,7 @@ pub async fn show_caches(client: &BgpClient) -> Result<(), Box<dyn std::error::E
         for cache in &resp.caches {
             println!(
                 "{:<25} {:<5} {:<10} {:<8} {:<10}",
-                cache.address,
+                cache.addr,
                 cache.preference,
                 cache.transport,
                 if cache.session_active { "yes" } else { "no" },

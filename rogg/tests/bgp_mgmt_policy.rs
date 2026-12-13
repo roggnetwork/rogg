@@ -43,12 +43,12 @@ fn prefix_set_config(name: &str, prefixes: Vec<(&str, Option<&str>)>) -> Defined
     }
 }
 
-fn neighbor_set_config(name: &str, addresses: Vec<&str>) -> DefinedSetConfig {
+fn neighbor_set_config(name: &str, addrs: Vec<&str>) -> DefinedSetConfig {
     DefinedSetConfig {
         set_type: "neighbor-set".to_string(),
         name: name.to_string(),
         config: Some(defined_set_config::Config::NeighborSet(NeighborSetData {
-            addresses: addresses.into_iter().map(|a| a.to_string()).collect(),
+            addrs: addrs.into_iter().map(|a| a.to_string()).collect(),
         })),
     }
 }
@@ -89,12 +89,12 @@ fn expected_prefix_set_info(name: &str, prefixes: Vec<(&str, Option<&str>)>) -> 
     }
 }
 
-fn expected_neighbor_set_info(name: &str, addresses: Vec<&str>) -> DefinedSetInfo {
+fn expected_neighbor_set_info(name: &str, addrs: Vec<&str>) -> DefinedSetInfo {
     DefinedSetInfo {
         set_type: "neighbor-set".to_string(),
         name: name.to_string(),
         set_data: Some(defined_set_info::SetData::NeighborSet(NeighborSetData {
-            addresses: addresses.into_iter().map(|a| a.to_string()).collect(),
+            addrs: addrs.into_iter().map(|a| a.to_string()).collect(),
         })),
     }
 }
@@ -634,7 +634,7 @@ async fn test_set_policy_assignment() {
         server1
             .client
             .set_policy_assignment(
-                server2.address.to_string(),
+                server2.addr.to_string(),
                 afi as u32,
                 safi as u32,
                 "import".to_string(),
@@ -660,7 +660,7 @@ async fn test_set_policy_assignment() {
         server1
             .client
             .set_policy_assignment(
-                server2.address.to_string(),
+                server2.addr.to_string(),
                 afi as u32,
                 safi as u32,
                 "export".to_string(),
@@ -699,7 +699,7 @@ async fn test_set_policy_assignment() {
         server1
             .client
             .set_policy_assignment(
-                server2.address.to_string(),
+                server2.addr.to_string(),
                 afi as u32,
                 safi as u32,
                 "import".to_string(),
@@ -722,7 +722,7 @@ async fn test_set_policy_assignment() {
     let saved = conf
         .peers
         .iter()
-        .find(|peer| peer.address == server2.address.to_string())
+        .find(|peer| peer.addr == server2.addr.to_string())
         .expect("peer in saved config");
     let family = saved
         .afi_safis

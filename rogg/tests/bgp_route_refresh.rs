@@ -71,7 +71,7 @@ async fn start_gr_server() -> TestServer {
     let mut config = test_config(65001, 1);
     config
         .insert_peer(ConfPeerConfig {
-            address: "127.0.0.2".to_string(),
+            addr: "127.0.0.2".to_string(),
             passive_mode: true,
             idle_hold_time_secs: Some(0),
             ..Default::default()
@@ -170,7 +170,7 @@ async fn test_borr_eorr_stale_sweep() {
         &[
             &attr_origin_igp(),
             &fake.as_path(),
-            &attr_next_hop(fake.address.parse().unwrap()),
+            &attr_next_hop(fake.addr.parse().unwrap()),
             &attr_local_pref(100),
         ],
         &[24, 10, 0, 1],
@@ -315,7 +315,7 @@ async fn test_eorr_after_mrai_queued_updates() {
     let mut config = test_config(65001, 1);
     config
         .insert_peer(ConfPeerConfig {
-            address: "127.0.0.2".to_string(),
+            addr: "127.0.0.2".to_string(),
             passive_mode: true,
             min_route_advertisement_interval_secs: Some(2),
             ..Default::default()
@@ -448,7 +448,7 @@ async fn test_update_before_borr_marked_stale() {
             &[
                 &attr_origin_igp(),
                 &fake.as_path(),
-                &attr_next_hop(fake.address.parse().unwrap()),
+                &attr_next_hop(fake.addr.parse().unwrap()),
                 &attr_local_pref(100),
             ],
             nlri,

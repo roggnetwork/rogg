@@ -34,12 +34,12 @@ impl Prefix for Ipv4Net {
     }
 
     fn bit_at(&self, pos: u8) -> bool {
-        let bits = u32::from(self.address);
+        let bits = u32::from(self.addr);
         (bits >> (31 - pos)) & 1 == 1
     }
 
     fn common_prefix_len(&self, other: &Self) -> u8 {
-        let xor = u32::from(self.address) ^ u32::from(other.address);
+        let xor = u32::from(self.addr) ^ u32::from(other.addr);
         let leading = xor.leading_zeros() as u8;
         leading.min(self.prefix_length).min(other.prefix_length)
     }
@@ -47,14 +47,14 @@ impl Prefix for Ipv4Net {
     fn masked(&self, len: u8) -> Self {
         if len == 0 {
             return Ipv4Net {
-                address: Ipv4Addr::new(0, 0, 0, 0),
+                addr: Ipv4Addr::new(0, 0, 0, 0),
                 prefix_length: 0,
             };
         }
-        let bits = u32::from(self.address);
+        let bits = u32::from(self.addr);
         let mask = !0u32 << (32 - len);
         Ipv4Net {
-            address: Ipv4Addr::from(bits & mask),
+            addr: Ipv4Addr::from(bits & mask),
             prefix_length: len,
         }
     }
@@ -66,12 +66,12 @@ impl Prefix for Ipv6Net {
     }
 
     fn bit_at(&self, pos: u8) -> bool {
-        let bits = u128::from(self.address);
+        let bits = u128::from(self.addr);
         (bits >> (127 - pos)) & 1 == 1
     }
 
     fn common_prefix_len(&self, other: &Self) -> u8 {
-        let xor = u128::from(self.address) ^ u128::from(other.address);
+        let xor = u128::from(self.addr) ^ u128::from(other.addr);
         let leading = xor.leading_zeros() as u8;
         leading.min(self.prefix_length).min(other.prefix_length)
     }
@@ -79,14 +79,14 @@ impl Prefix for Ipv6Net {
     fn masked(&self, len: u8) -> Self {
         if len == 0 {
             return Ipv6Net {
-                address: Ipv6Addr::from(0u128),
+                addr: Ipv6Addr::from(0u128),
                 prefix_length: 0,
             };
         }
-        let bits = u128::from(self.address);
+        let bits = u128::from(self.addr);
         let mask = !0u128 << (128 - len);
         Ipv6Net {
-            address: Ipv6Addr::from(bits & mask),
+            addr: Ipv6Addr::from(bits & mask),
             prefix_length: len,
         }
     }
@@ -447,14 +447,14 @@ mod tests {
 
     fn ipv4net(a: u8, b: u8, c: u8, d: u8, len: u8) -> Ipv4Net {
         Ipv4Net {
-            address: Ipv4Addr::new(a, b, c, d),
+            addr: Ipv4Addr::new(a, b, c, d),
             prefix_length: len,
         }
     }
 
     fn ipv6net(addr: u128, len: u8) -> Ipv6Net {
         Ipv6Net {
-            address: Ipv6Addr::from(addr),
+            addr: Ipv6Addr::from(addr),
             prefix_length: len,
         }
     }

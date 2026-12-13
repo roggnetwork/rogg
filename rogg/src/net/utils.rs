@@ -18,9 +18,7 @@ use std::io;
 use std::mem;
 use std::net::IpAddr;
 use std::os::unix::io::RawFd;
-use std::ptr::addr_of;
-#[cfg(test)]
-use std::ptr::addr_of_mut;
+use std::ptr::{addr_of, addr_of_mut};
 
 pub(super) fn setsockopt<T: Sized>(
     fd: RawFd,
@@ -48,11 +46,23 @@ pub(super) fn setsockopt<T: Sized>(
 ///
 /// Used on the listener socket so that SYN-ACKs are sent with TTL=255, allowing
 /// remote peers that set IP_MINTTL=255 before connect() to complete the TCP handshake.
+/// On an IPv6 socket, also sets the IPv4 TTL for v4-mapped peers.
 pub fn set_ttl_max(fd: RawFd, addr: IpAddr) -> io::Result<()> {
-    match addr {
-        IpAddr::V4(_) => setsockopt(fd, libc::IPPROTO_IP, libc::IP_TTL, TTL_MAX),
-        IpAddr::V6(_) => setsockopt(fd, libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS, TTL_MAX),
+    if addr.is_ipv6() {
+        setsockopt(fd, libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS, TTL_MAX)?;
     }
+    setsockopt(fd, libc::IPPROTO_IP, libc::IP_TTL, TTL_MAX)
+}
+
+/// Whether the socket is an IPv6 socket.
+pub(super) fn socket_is_ipv6(fd: RawFd) -> io::Result<bool> {
+    let mut addr: libc::sockaddr_storage = unsafe { mem::zeroed() };
+    let mut len = mem::size_of_val(&addr) as libc::socklen_t;
+    let ret = unsafe { libc::getsockname(fd, addr_of_mut!(addr) as *mut libc::sockaddr, &mut len) };
+    if ret < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(addr.ss_family as libc::c_int == libc::AF_INET6)
 }
 
 /// Enable TCP keep-alive on a socket (RFC 8210 Section 7).

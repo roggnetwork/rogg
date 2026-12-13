@@ -56,7 +56,7 @@ async fn test_hold_timer_expiry() {
     let notif = fake_peer.read_notification().await;
     assert_eq!(*notif.error(), BgpError::HoldTimerExpired);
 
-    let peer_ip = fake_peer.address.clone();
+    let peer_ip = fake_peer.addr.clone();
     assert_metric(&server, "HoldTimerExpiredCount", &[("Peer", &peer_ip)], &[]).await;
     // HoldTimerExpired = code 4
     assert_metric(

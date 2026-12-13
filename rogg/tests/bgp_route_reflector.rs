@@ -75,7 +75,7 @@ async fn test_rr_originator_id_loop_detection() {
             "10.1.0.0/24",
             PathParams {
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 originator_id: Some("1.1.1.1".to_string()),
@@ -142,8 +142,8 @@ async fn test_rr_ebgp_route_reflected_to_clients() {
         "10.0.0.0/24",
         PathParams {
             as_path: vec![as_sequence(vec![65002])],
-            next_hop: ebgp_peer.address.to_string(),
-            peer_address: rr.address.to_string(),
+            next_hop: ebgp_peer.addr.to_string(),
+            peer_addr: rr.addr.to_string(),
             origin: Some(Origin::Igp),
             local_pref: Some(100),
             originator_id: None,
@@ -194,7 +194,7 @@ async fn test_rr_locally_originated_route() {
         "10.0.0.0/24",
         PathParams {
             next_hop: "192.168.2.1".to_string(),
-            peer_address: rr.address.to_string(),
+            peer_addr: rr.addr.to_string(),
             origin: Some(Origin::Igp),
             local_pref: Some(100),
             originator_id: None,
@@ -243,7 +243,7 @@ async fn test_route_reflector_basic() {
             PathParams {
                 as_path: vec![],
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 originator_id: Some("1.1.1.1".to_string()),
@@ -286,7 +286,7 @@ async fn test_route_reflector_basic() {
         expected_route(
             ls_nlri,
             PathParams {
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 next_hop: "0.0.0.0".to_string(),
                 local_pref: Some(100),
                 ls_attribute: Some(LsAttribute {
@@ -347,7 +347,7 @@ async fn test_route_reflector_mixed_topology() {
         PathParams {
             as_path: vec![],
             next_hop: "192.168.1.1".to_string(),
-            peer_address: rr.address.to_string(),
+            peer_addr: rr.addr.to_string(),
             origin: Some(Origin::Igp),
             local_pref: Some(100),
             originator_id: Some("1.1.1.1".to_string()),
@@ -377,7 +377,7 @@ async fn test_route_reflector_mixed_topology() {
             PathParams {
                 as_path: vec![],
                 next_hop: "192.168.3.1".to_string(),
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 originator_id: Some("3.3.3.3".to_string()),
@@ -451,7 +451,7 @@ async fn test_rr_cluster_loop_detection() {
             "10.0.0.0/24",
             PathParams {
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: client1.address.to_string(),
+                peer_addr: client1.addr.to_string(),
                 local_pref: Some(100),
                 ..Default::default()
             },
@@ -563,7 +563,7 @@ async fn test_rr_custom_cluster_id() {
             "10.0.0.0/24",
             PathParams {
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 local_pref: Some(100),
                 originator_id: Some("1.1.1.1".to_string()),
                 cluster_list: vec!["9.9.9.9".to_string()],
@@ -612,7 +612,7 @@ async fn test_rr_multi_hop_cluster_list() {
             "10.0.0.0/24",
             PathParams {
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: rr2.address.to_string(),
+                peer_addr: rr2.addr.to_string(),
                 local_pref: Some(100),
                 originator_id: Some("1.1.1.1".to_string()),
                 cluster_list: vec!["3.3.3.3".to_string(), "2.2.2.2".to_string()],
@@ -657,7 +657,7 @@ async fn test_rr_withdrawal_reflection() {
             "10.0.0.0/24",
             PathParams {
                 next_hop: "192.168.1.1".to_string(),
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 local_pref: Some(100),
                 originator_id: Some("1.1.1.1".to_string()),
                 cluster_list: vec!["2.2.2.2".to_string()],
@@ -753,7 +753,7 @@ async fn test_rr_strips_nontransitive_attrs_from_ebgp() {
             PathParams {
                 as_path: vec![as_sequence(vec![65002])],
                 next_hop: "127.0.0.3".to_string(),
-                peer_address: rr.address.to_string(),
+                peer_addr: rr.addr.to_string(),
                 origin: Some(Origin::Igp),
                 local_pref: Some(100),
                 originator_id: None,
@@ -840,7 +840,7 @@ async fn test_rr_next_hop_self() {
 
     let path_base = PathParams {
         as_path: vec![as_sequence(vec![65002])],
-        peer_address: rr.address.to_string(),
+        peer_addr: rr.addr.to_string(),
         origin: Some(Origin::Igp),
         local_pref: Some(100),
         originator_id: None,
@@ -854,7 +854,7 @@ async fn test_rr_next_hop_self() {
             vec![expected_route(
                 "10.0.0.0/24",
                 PathParams {
-                    next_hop: rr.address.to_string(), // rewritten to RR's address
+                    next_hop: rr.addr.to_string(), // rewritten to RR's address
                     ..path_base.clone()
                 },
             )],
@@ -864,7 +864,7 @@ async fn test_rr_next_hop_self() {
             vec![expected_route(
                 "10.0.0.0/24",
                 PathParams {
-                    next_hop: ebgp_peer.address.to_string(), // original eBGP NH preserved
+                    next_hop: ebgp_peer.addr.to_string(), // original eBGP NH preserved
                     ..path_base.clone()
                 },
             )],
@@ -890,7 +890,7 @@ async fn test_rr_next_hop_self() {
             expected_route(
                 "10.0.0.0/24",
                 PathParams {
-                    next_hop: rr.address.to_string(),
+                    next_hop: rr.addr.to_string(),
                     ..path_base.clone()
                 },
             ),
@@ -898,7 +898,7 @@ async fn test_rr_next_hop_self() {
                 "10.1.0.0/24",
                 PathParams {
                     next_hop: "192.168.4.1".to_string(),
-                    peer_address: rr.address.to_string(),
+                    peer_addr: rr.addr.to_string(),
                     origin: Some(Origin::Igp),
                     local_pref: Some(100),
                     originator_id: Some("4.4.4.4".to_string()),
