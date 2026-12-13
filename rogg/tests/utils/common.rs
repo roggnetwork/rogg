@@ -64,7 +64,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 pub use tokio::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -2172,6 +2172,29 @@ impl FakePeer {
         }
     }
 
+    /// Like `new`, but accepted connections get a receive buffer of
+    /// `recv_buffer` bytes, so a peer that doesn't read stalls the sender soon.
+    pub async fn new_with_recv_buffer(bind_addr: &str, local_asn: u32, recv_buffer: u32) -> Self {
+        let addr: SocketAddr = bind_addr.parse().unwrap();
+        let socket = if addr.is_ipv6() {
+            TcpSocket::new_v6().unwrap()
+        } else {
+            TcpSocket::new_v4().unwrap()
+        };
+        socket.set_recv_buffer_size(recv_buffer).unwrap();
+        socket.bind(addr).unwrap();
+        let listener = socket.listen(16).unwrap();
+        FakePeer {
+            stream: None,
+            address: addr.ip().to_string(),
+            asn: local_asn,
+            listener: Some(listener),
+            supports_4byte_asn: false,
+            add_path: AfiSafiMask::NONE,
+            extended_next_hop: AfiSafiMask::NONE,
+        }
+    }
+
     /// Get the port this FakePeer is listening on.
     pub fn port(&self) -> u16 {
         self.listener.as_ref().unwrap().local_addr().unwrap().port()
@@ -3302,7 +3325,15 @@ pub async fn apply_export_accept_all(server: &TestServer, peer_addr: &str) {
 /// Add a FakePeer at `address` to `hub` (IPv4 and IPv6 unicast, 4-octet ASN,
 /// export accept-all) and complete the handshake.
 pub async fn connect_fake_peer(hub: &TestServer, address: &str, asn: u32) -> FakePeer {
-    let mut fake = FakePeer::new(&format!("{address}:0"), asn).await;
+    let fake = FakePeer::new(&format!("{address}:0"), asn).await;
+    handshake_fake_peer(hub, fake).await
+}
+
+/// Add an unconnected listening `fake` to `hub` and complete the handshake,
+/// as `connect_fake_peer` does.
+pub async fn handshake_fake_peer(hub: &TestServer, mut fake: FakePeer) -> FakePeer {
+    let (address, asn) = (fake.address.clone(), fake.asn);
+    let address = address.as_str();
     hub.client
         .add_peer(
             address.to_string(),
