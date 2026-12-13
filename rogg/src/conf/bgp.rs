@@ -1117,11 +1117,11 @@ pub struct ActionsConfig {
     #[serde(default)]
     pub med: Option<MedActionConfig>,
     #[serde(default)]
-    pub community: Option<CommunityActionConfig>,
+    pub community: Vec<CommunityActionConfig>,
     #[serde(default)]
-    pub ext_community: Option<ExtCommunityActionConfig>,
+    pub ext_community: Vec<ExtCommunityActionConfig>,
     #[serde(default)]
-    pub large_community: Option<LargeCommunityActionConfig>,
+    pub large_community: Vec<LargeCommunityActionConfig>,
     #[serde(default)]
     pub set_rpki_state: Option<RpkiValidationConfig>,
 }
@@ -1374,10 +1374,10 @@ impl BgpConfig {
         if let Some(llgr) = &self.llgr {
             validate_llgr_stale_time(llgr)?;
         }
-        if let Some(name) = self.names().find(|name| !is_printable_word(name)) {
+        if let Some(word) = self.words().find(|word| !is_printable_word(word)) {
             return Err(format!(
-                "name {:?} can't contain '\"' or control characters",
-                name
+                "{:?} can't contain '\"' or control characters",
+                word
             ));
         }
         for peer in &self.peers {
@@ -1410,8 +1410,9 @@ impl BgpConfig {
         Ok(())
     }
 
-    /// Names of peers, policies, statements and defined sets.
-    fn names(&self) -> impl Iterator<Item = &String> {
+    /// Names of peers, policies, statements and defined sets, and AS path
+    /// patterns.
+    fn words(&self) -> impl Iterator<Item = &String> {
         let sets = &self.defined_sets;
         let policies = &self.policy_definitions;
         self.peers
@@ -1430,6 +1431,7 @@ impl BgpConfig {
             .chain(sets.community_sets.iter().map(|set| &set.name))
             .chain(sets.ext_community_sets.iter().map(|set| &set.name))
             .chain(sets.large_community_sets.iter().map(|set| &set.name))
+            .chain(sets.as_path_sets.iter().flat_map(|set| &set.patterns))
     }
 
     /// Parse a rogg.conf string into a BgpConfig.
@@ -2156,19 +2158,19 @@ fn apply_set_clause(actions: &mut ActionsConfig, clause: &SetClause) {
             actions.med = Some(MedActionConfig::Remove { remove: true })
         }
         SetClause::Community(op) => {
-            actions.community = Some(CommunityActionConfig {
+            actions.community.push(CommunityActionConfig {
                 operation: community_op_to_str(op.op).to_string(),
                 communities: op.values.clone(),
             });
         }
         SetClause::ExtCommunity(op) => {
-            actions.ext_community = Some(ExtCommunityActionConfig {
+            actions.ext_community.push(ExtCommunityActionConfig {
                 operation: community_op_to_str(op.op).to_string(),
                 ext_communities: op.values.clone(),
             });
         }
         SetClause::LargeCommunity(op) => {
-            actions.large_community = Some(LargeCommunityActionConfig {
+            actions.large_community.push(LargeCommunityActionConfig {
                 operation: community_op_to_str(op.op).to_string(),
                 large_communities: op.values.clone(),
             });
@@ -2366,19 +2368,19 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Result<StatementBlock, S
             MedActionConfig::Remove { .. } => MedSet::Remove,
         }));
     }
-    if let Some(c) = &acts.community {
+    for c in &acts.community {
         sets.push(SetClause::Community(CommunityOp {
             op: community_op_from_str(&c.operation)?,
             values: c.communities.clone(),
         }));
     }
-    if let Some(c) = &acts.ext_community {
+    for c in &acts.ext_community {
         sets.push(SetClause::ExtCommunity(CommunityOp {
             op: community_op_from_str(&c.operation)?,
             values: c.ext_communities.clone(),
         }));
     }
-    if let Some(c) = &acts.large_community {
+    for c in &acts.large_community {
         sets.push(SetClause::LargeCommunity(CommunityOp {
             op: community_op_from_str(&c.operation)?,
             values: c.large_communities.clone(),
@@ -2428,9 +2430,9 @@ fn config_to_action(actions: &ActionsConfig) -> Option<String> {
     let reject = actions.reject.unwrap_or(false);
     let has_transform = actions.local_pref.is_some()
         || actions.med.is_some()
-        || actions.community.is_some()
-        || actions.ext_community.is_some()
-        || actions.large_community.is_some()
+        || !actions.community.is_empty()
+        || !actions.ext_community.is_empty()
+        || !actions.large_community.is_empty()
         || actions.set_rpki_state.is_some();
     if has_transform {
         return None;
@@ -3279,18 +3281,24 @@ service bgp {
                     reject: None,
                     local_pref: Some(200),
                     med: Some(MedActionConfig::Set(100)),
-                    community: Some(CommunityActionConfig {
-                        operation: "add".to_string(),
-                        communities: vec!["65000:100".to_string(), "65000:200".to_string()],
-                    }),
-                    ext_community: Some(ExtCommunityActionConfig {
+                    community: vec![
+                        CommunityActionConfig {
+                            operation: "remove".to_string(),
+                            communities: vec!["65000:300".to_string()],
+                        },
+                        CommunityActionConfig {
+                            operation: "add".to_string(),
+                            communities: vec!["65000:100".to_string(), "65000:200".to_string()],
+                        },
+                    ],
+                    ext_community: vec![ExtCommunityActionConfig {
                         operation: "remove".to_string(),
                         ext_communities: vec!["rt:65000:100".to_string()],
-                    }),
-                    large_community: Some(LargeCommunityActionConfig {
+                    }],
+                    large_community: vec![LargeCommunityActionConfig {
                         operation: "replace".to_string(),
                         large_communities: vec!["65000:1:1".to_string()],
-                    }),
+                    }],
                     set_rpki_state: Some(RpkiValidationConfig::Invalid),
                 },
             }],
@@ -3332,13 +3340,15 @@ service bgp {
         assert_eq!(acts.accept, Some(true));
         assert_eq!(acts.local_pref, Some(200));
         assert!(matches!(acts.med, Some(MedActionConfig::Set(100))));
-        let comm = acts.community.as_ref().expect("community");
-        assert_eq!(comm.operation, "add");
-        assert_eq!(comm.communities.len(), 2);
-        let ext = acts.ext_community.as_ref().expect("ext");
-        assert_eq!(ext.operation, "remove");
-        let lg = acts.large_community.as_ref().expect("large");
-        assert_eq!(lg.operation, "replace");
+        let ops: Vec<_> = acts
+            .community
+            .iter()
+            .map(|c| c.operation.as_str())
+            .collect();
+        assert_eq!(ops, ["remove", "add"]);
+        assert_eq!(acts.community[1].communities.len(), 2);
+        assert_eq!(acts.ext_community[0].operation, "remove");
+        assert_eq!(acts.large_community[0].operation, "replace");
         assert_eq!(acts.set_rpki_state, Some(RpkiValidationConfig::Invalid));
     }
 

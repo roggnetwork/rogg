@@ -350,8 +350,10 @@ pub(crate) const CHAR_CLOSING_BRACE: char = '}';
 pub(crate) const CHAR_COMMENT: char = '#';
 
 /// Lexer. Produces a token stream from source text. A `#` inside
-/// double-quoted strings doesn't start a comment.
-pub(crate) fn tokenize(input: &str) -> Vec<Token> {
+/// double-quoted strings doesn't start a comment. Rejects what can't be
+/// printed back: an unterminated quote, `"` inside a word, and control
+/// characters other than whitespace.
+pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     let mut tokens = Vec::new();
     let mut line_start = 0;
 
@@ -362,6 +364,9 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
             None => raw,
         };
         let (line, comment) = split_comment(raw_line);
+        if line.contains(|ch: char| ch.is_control() && !ch.is_whitespace()) {
+            return Err(parse_err(line_num, "control character in config"));
+        }
         let push = |tokens: &mut Vec<Token>, kind: TokenKind, start: usize, end: usize| {
             tokens.push(Token {
                 kind,
@@ -383,18 +388,20 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
                 chars.next();
                 push(&mut tokens, TokenKind::CloseBrace, start, start + 1);
             } else if ch == '"' {
-                // Quoted string: consume until matching `"` or EOL. Unterminated
-                // strings end at EOL with whatever was read so far.
+                // Quoted string: consume until the matching `"` on the same line.
                 chars.next();
                 let mut word = String::new();
-                let mut end = line.len();
+                let mut end = None;
                 for (idx, c) in chars.by_ref() {
                     if c == '"' {
-                        end = idx + 1;
+                        end = Some(idx + 1);
                         break;
                     }
                     word.push(c);
                 }
+                let Some(end) = end else {
+                    return Err(parse_err(line_num, "unterminated quoted string"));
+                };
                 push(&mut tokens, TokenKind::Word(word), start, end);
             } else {
                 let mut word = String::new();
@@ -403,6 +410,9 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
                     if c.is_whitespace() || c == CHAR_OPENING_BRACE || c == CHAR_CLOSING_BRACE {
                         end = idx;
                         break;
+                    }
+                    if c == '"' {
+                        return Err(parse_err(line_num, "'\"' inside a word"));
                     }
                     word.push(c);
                     chars.next();
@@ -426,7 +436,7 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
         line_start += raw.len();
     }
 
-    tokens
+    Ok(tokens)
 }
 
 /// Split a line into its code and its `#` comment, outside quotes.
@@ -568,7 +578,7 @@ pub struct Block {
 /// The top-level blocks of `input`. Bodies are not parsed, only their
 /// braces checked.
 pub fn blocks(input: &str) -> Result<Vec<Block>, ParseError> {
-    let tokens = tokenize(input);
+    let tokens = tokenize(input)?;
     let mut blocks = Vec::new();
     let mut depth = 0usize;
     let mut header: Vec<&Token> = Vec::new();
@@ -620,7 +630,7 @@ pub fn blocks(input: &str) -> Result<Vec<Block>, ParseError> {
 
 /// Parse rogg config text into a typed AST.
 pub fn parse(input: &str) -> Result<Root, ParseError> {
-    let tokens = tokenize(input);
+    let tokens = tokenize(input)?;
     let mut pos = 0;
     parse_root(&tokens, &mut pos)
 }
@@ -793,11 +803,12 @@ mod tests {
             ("sys-descr \"a#b\"", vec!["sys-descr", "a#b"]),
             // Quoted token can sit next to braces without a separator.
             ("name \"x y\"{}", vec!["name", "x y"]),
-            // Unterminated quote ends at EOL with whatever was read.
-            ("name \"unterminated", vec!["name", "unterminated"]),
+            // A `"` in a comment is fine.
+            ("name x # say \"hi", vec!["name", "x"]),
         ];
         for (input, expected) in cases {
             let words: Vec<String> = tokenize(input)
+                .unwrap()
                 .into_iter()
                 .filter_map(|t| match t.kind {
                     TokenKind::Word(w) => Some(w),
@@ -878,7 +889,7 @@ service bgp {
 
     #[test]
     fn test_peek_kind() {
-        let tokens = tokenize("foo { }");
+        let tokens = tokenize("foo { }").unwrap();
         assert!(matches!(peek_kind(&tokens, 0), Some(TokenKind::Word(w)) if w == "foo"));
         assert!(matches!(peek_kind(&tokens, 1), Some(TokenKind::OpenBrace)));
         assert!(matches!(peek_kind(&tokens, 2), Some(TokenKind::CloseBrace)));
@@ -887,7 +898,7 @@ service bgp {
 
     #[test]
     fn test_expect_word() {
-        let tokens = tokenize("foo");
+        let tokens = tokenize("foo").unwrap();
         let mut pos = 0;
         let (word, line) = expect_word(&tokens, &mut pos).unwrap();
         assert_eq!(word, "foo");
@@ -895,7 +906,7 @@ service bgp {
         assert_eq!(pos, 1, "should advance past consumed word");
 
         for input in &["{", "}", "", "\n"] {
-            let tokens = tokenize(input);
+            let tokens = tokenize(input).unwrap();
             let mut pos = 0;
             assert!(
                 expect_word(&tokens, &mut pos).is_err(),
@@ -908,13 +919,13 @@ service bgp {
 
     #[test]
     fn test_take_word() {
-        let tokens = tokenize("foo");
+        let tokens = tokenize("foo").unwrap();
         let mut pos = 0;
         assert_eq!(take_word(&tokens, &mut pos), Some("foo".to_string()));
         assert_eq!(pos, 1);
 
         for input in &["{", "}", "", "\n"] {
-            let tokens = tokenize(input);
+            let tokens = tokenize(input).unwrap();
             let mut pos = 0;
             assert_eq!(
                 take_word(&tokens, &mut pos),
@@ -928,17 +939,17 @@ service bgp {
 
     #[test]
     fn test_skip_newlines() {
-        let tokens = tokenize("\n\n\n");
+        let tokens = tokenize("\n\n\n").unwrap();
         let mut pos = 0;
         skip_newlines(&tokens, &mut pos);
         assert_eq!(pos, 3);
 
-        let tokens = tokenize("\n\nfoo");
+        let tokens = tokenize("\n\nfoo").unwrap();
         let mut pos = 0;
         skip_newlines(&tokens, &mut pos);
         assert_eq!(pos, 2, "should stop at first non-newline");
 
-        let tokens = tokenize("foo");
+        let tokens = tokenize("foo").unwrap();
         let mut pos = 0;
         skip_newlines(&tokens, &mut pos);
         assert_eq!(pos, 0, "no-op when no newlines");
@@ -951,19 +962,19 @@ service bgp {
 
     #[test]
     fn test_expect_open_brace() {
-        let tokens = tokenize("{");
+        let tokens = tokenize("{").unwrap();
         let mut pos = 0;
         expect_open_brace(&tokens, &mut pos).unwrap();
         assert_eq!(pos, 1);
 
         // Pure expect: does NOT skip leading newlines.
-        let tokens = tokenize("\n{");
+        let tokens = tokenize("\n{").unwrap();
         let mut pos = 0;
         assert!(expect_open_brace(&tokens, &mut pos).is_err());
         assert_eq!(pos, 0);
 
         for input in &["}", "foo", ""] {
-            let tokens = tokenize(input);
+            let tokens = tokenize(input).unwrap();
             let mut pos = 0;
             assert!(expect_open_brace(&tokens, &mut pos).is_err());
             assert_eq!(pos, 0);
@@ -972,13 +983,13 @@ service bgp {
 
     #[test]
     fn test_expect_close_brace() {
-        let tokens = tokenize("}");
+        let tokens = tokenize("}").unwrap();
         let mut pos = 0;
         expect_close_brace(&tokens, &mut pos).unwrap();
         assert_eq!(pos, 1);
 
         for input in &["{", "foo", "", "\n"] {
-            let tokens = tokenize(input);
+            let tokens = tokenize(input).unwrap();
             let mut pos = 0;
             assert!(expect_close_brace(&tokens, &mut pos).is_err());
             assert_eq!(pos, 0);
@@ -987,12 +998,12 @@ service bgp {
 
     #[test]
     fn test_finish_statement() {
-        let tokens = tokenize("\n");
+        let tokens = tokenize("\n").unwrap();
         let mut pos = 0;
         finish_statement(&tokens, &mut pos).unwrap();
         assert_eq!(pos, 0, "newline not consumed, the block keeps it");
 
-        let tokens = tokenize("}");
+        let tokens = tokenize("}").unwrap();
         let mut pos = 0;
         finish_statement(&tokens, &mut pos).unwrap();
         assert_eq!(pos, 0, "close-brace not consumed — parent handles");
@@ -1002,13 +1013,13 @@ service bgp {
         finish_statement(&tokens, &mut pos).unwrap();
         assert_eq!(pos, 0, "EOF ok");
 
-        let tokens = tokenize("trailing");
+        let tokens = tokenize("trailing").unwrap();
         let mut pos = 0;
         let err = finish_statement(&tokens, &mut pos).unwrap_err();
         assert!(err.message.contains("unexpected trailing token 'trailing'"));
         assert_eq!(pos, 0);
 
-        let tokens = tokenize("{");
+        let tokens = tokenize("{").unwrap();
         let mut pos = 0;
         let err = finish_statement(&tokens, &mut pos).unwrap_err();
         assert!(err.message.contains("unexpected '{'"));
