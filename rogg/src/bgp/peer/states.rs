@@ -127,7 +127,7 @@ impl Peer {
 
                 Some(msg) = self.peer_rx.recv() => {
                     match msg {
-                        PeerOp::SendUpdate(_) => {
+                        PeerOp::SendUpdate { .. } => {
                             // RFC violation: UPDATEs not allowed in OpenSent/OpenConfirm
                             // Drop silently
                         }
@@ -706,6 +706,7 @@ pub(super) mod tests {
             capabilities_suppressed: false,
             manually_stopped: false,
             established_at: None,
+            session: 0,
             mrai_interval: Duration::from_secs(0),
             last_update_sent: None,
             send_queue: Vec::new(),
