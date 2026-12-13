@@ -19,10 +19,12 @@ pub use utils::*;
 
 use rogg::bgp::grpc::proto::{
     add_route_request, remove_route_request, route, AddIpRouteRequest, AddLsRouteRequest,
-    AddRouteRequest, AddRpkiCacheRequest, AdminState, AfiSafi as ProtoAfiSafi, AsPathSegment,
-    AsPathSegmentType, BgpState, GracefulRestartConfig, LargeCommunity, ListRoutesRequest,
-    LlgrConfig as ProtoLlgrConfig, LsAttribute, LsNlri, LsNlriType, LsNodeAttribute,
-    LsNodeDescriptor, LsProtocolId, Origin, RemoveRouteRequest, RibType, Route, SessionConfig,
+    AddPathSendMode as ProtoAddPathSendMode, AddRouteRequest, AddRpkiCacheRequest, AdminState,
+    AfiSafi as ProtoAfiSafi, AsPathSegment, AsPathSegmentType, BgpState, GracefulRestartConfig,
+    LargeCommunity, ListRoutesRequest, LlgrConfig as ProtoLlgrConfig, LsAttribute, LsNlri,
+    LsNlriType, LsNodeAttribute, LsNodeDescriptor, LsProtocolId,
+    MaxPrefixAction as ProtoMaxPrefixAction, MaxPrefixSetting as ProtoMaxPrefixSetting, Origin,
+    RemoveRouteRequest, RibType, Route, SessionConfig,
 };
 use rogg::bgp::metrics;
 use rogg::bgp::peer::BgpState as FsmState;
@@ -32,11 +34,15 @@ use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::{Error as ApiError, Table};
 use rogg::conf::bgp::{
-    Afi, AfiSafiConfig, BgpConfig, BmpConfig, PeerConfig as ConfPeerConfig, PrefixMatchConfig, Safi,
+    AddPathSend, Afi, AfiSafi, AfiSafiConfig, BgpConfig, BmpConfig, LlgrConfig, MaxPrefixAction,
+    MaxPrefixSetting, PeerConfig as ConfPeerConfig, PrefixMatchConfig, Safi,
 };
 use rogg::conf::fs::prev_path_for;
+use rogg::conf::language::{lines, Root, Service};
 use rogg::conf::language_bgp::{
-    LsLinkBlock, LsNlriKind, LsNodeBlock, LsPrefixBlock, OriginateLsRoute, OriginateRoute,
+    BgpServiceBody, BodyStmt, FamilyBlock, FamilyDirective, LsLinkBlock, LsNlriKind, LsNodeBlock,
+    LsPrefixBlock, OriginateLsBlock, OriginateLsRoute, OriginateRoute, PeerBlock, PeerStmt,
+    PolicyBlock, PolicyRule, PrefixListBlock, PrefixListEntry, Setting,
 };
 use rogg::telemetry::CaptureSink;
 use std::fs;
@@ -1316,11 +1322,12 @@ async fn test_add_peer_invalid_ttl_min() {
     }
 }
 
+/// Session settings of a peer added through the API are kept in the
+/// running config and in rogg.conf.
 #[tokio::test]
-async fn test_add_peer_with_llgr() {
+async fn test_add_peer_saves_session_settings() {
     let server = start_test_server(test_config(65001, 1)).await;
 
-    // Add passive peer with GR + LLGR via gRPC
     server
         .client
         .add_peer(
@@ -1336,13 +1343,18 @@ async fn test_add_peer_with_llgr() {
                     stale_time_secs: Some(3600),
                     afi_safis: vec![ProtoAfiSafi { afi: 1, safi: 1 }],
                 }),
+                max_prefix: Some(ProtoMaxPrefixSetting {
+                    limit: 1000,
+                    action: ProtoMaxPrefixAction::Discard as i32,
+                }),
+                add_path_send: Some(ProtoAddPathSendMode::AddPathSendAll as i32),
+                add_path_receive: Some(true),
                 ..Default::default()
             }),
         )
         .await
         .unwrap();
 
-    // Verify get_peer returns the LLGR config
     let (peer, _) = server
         .client
         .get_peer("127.0.0.2".to_string())
@@ -1353,8 +1365,27 @@ async fn test_add_peer_with_llgr() {
     assert_eq!(llgr.enabled, Some(true));
     assert_eq!(llgr.stale_time_secs, Some(3600));
     assert_eq!(llgr.afi_safis.len(), 1);
-    assert_eq!(llgr.afi_safis[0].afi, 1);
-    assert_eq!(llgr.afi_safis[0].safi, 1);
+
+    let saved = server.read_conf();
+    let saved_peer = saved.find_peer("127.0.0.2".parse().unwrap()).unwrap();
+    assert_eq!(saved_peer.graceful_restart.restart_time, 90);
+    assert_eq!(
+        saved_peer.llgr,
+        Some(LlgrConfig {
+            enabled: true,
+            stale_time: Some(3600),
+            afi_safis: Some(vec![AfiSafi::new(Afi::Ipv4, Safi::Unicast)]),
+        })
+    );
+    assert_eq!(
+        saved_peer.max_prefix,
+        Some(MaxPrefixSetting {
+            limit: 1000,
+            action: MaxPrefixAction::Discard,
+        })
+    );
+    assert_eq!(saved_peer.add_path_send, AddPathSend::All);
+    assert!(saved_peer.add_path_receive);
 }
 
 /// gRPC: Add, list, and remove RPKI caches.
@@ -1710,6 +1741,31 @@ async fn test_config_write_keeps_prev() {
     assert_eq!(server.read_conf().bmp_servers.len(), 2);
 }
 
+/// An applied config keeps its order and comments, also when a single call
+/// rewrites it.
+#[tokio::test]
+async fn test_config_keeps_comments_and_order() {
+    let server = start_test_server(test_config(65001, 1)).await;
+    let text = server.client.get_config().await.unwrap().text;
+    let router_id = text
+        .lines()
+        .find(|line| line.starts_with("  router-id "))
+        .unwrap();
+    let written = text.replacen(&format!("{}\n", router_id), "", 1).replacen(
+        "  asn ",
+        &format!("{}\n  # our AS\n  asn ", router_id),
+        1,
+    );
+    server.apply_config(written).await.unwrap();
+
+    commit_once(&server, 11250).await;
+    let saved = fs::read_to_string(server.config_path()).unwrap();
+    let want = format!("{}\n  # our AS\n  asn 65001\n", router_id);
+    assert!(saved.contains(&want), "{}", saved);
+    assert_eq!(server.client.get_config().await.unwrap().text, saved);
+    assert_eq!(server.read_conf().bmp_servers.len(), 1);
+}
+
 /// ApplyConfig with an expected hash applies only if the config still has
 /// that hash. Any change, imperative calls included, changes it.
 #[tokio::test]
@@ -1725,7 +1781,7 @@ async fn test_apply_config_expected_hash() {
     candidate.bmp_servers.clear();
     let err = server
         .client
-        .apply_config(candidate.to_conf_str(), Some(start.hash))
+        .apply_config(candidate.to_conf_str().unwrap(), Some(start.hash))
         .await
         .expect_err("stale expected hash");
     assert_eq!(err.code(), Code::Aborted, "{}", err.message());
@@ -1734,7 +1790,7 @@ async fn test_apply_config_expected_hash() {
 
     let hash = server
         .client
-        .apply_config(candidate.to_conf_str(), Some(current.hash))
+        .apply_config(candidate.to_conf_str().unwrap(), Some(current.hash))
         .await
         .unwrap();
     let after = server.client.get_config().await.unwrap();
@@ -1763,7 +1819,7 @@ async fn test_commit_validation_failure_changes_nothing() {
     // ASN change parses fine but fails validation.
     let mut asn_change = before.clone();
     asn_change.asn = 65099;
-    let result = server.apply_config(asn_change.to_conf_str()).await;
+    let result = server.apply_config(asn_change.to_conf_str().unwrap()).await;
     assert!(result.is_err(), "commit with changed asn must fail");
     assert_metric(&server, "ConfigReloadFailureCount", &[], &[]).await;
 
@@ -1795,7 +1851,7 @@ async fn test_commit_write_failure_changes_nothing() {
         address: "127.0.0.1:11600".to_string(),
         statistics_timeout: None,
     });
-    let result = server.apply_config(candidate.to_conf_str()).await;
+    let result = server.apply_config(candidate.to_conf_str().unwrap()).await;
     assert!(result.is_err(), "commit must fail when the write fails");
     assert_metric(&server, "ConfigReloadFailureCount", &[], &[]).await;
 
@@ -1868,7 +1924,7 @@ async fn test_commit_policy_change_takes_effect() {
                 masklength_range: None,
             });
         policy_server
-            .apply_config(candidate.to_conf_str())
+            .apply_config(candidate.to_conf_str().unwrap())
             .await
             .expect("commit");
 
@@ -1922,7 +1978,7 @@ async fn test_commit_live_peer_changes_keep_session() {
         let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
         change(candidate.find_peer_mut(server1.address).unwrap());
         server2
-            .apply_config(candidate.to_conf_str())
+            .apply_config(candidate.to_conf_str().unwrap())
             .await
             .expect("commit");
 
@@ -1953,7 +2009,7 @@ async fn test_commit_admin_down() {
         let mut candidate = BgpConfig::from_conf_str(&text).unwrap();
         candidate.find_peer_mut(server2.address).unwrap().admin_down = admin_down;
         server1
-            .apply_config(candidate.to_conf_str())
+            .apply_config(candidate.to_conf_str().unwrap())
             .await
             .expect("commit");
 
@@ -2147,7 +2203,7 @@ async fn test_added_routes_survive_restart() {
         .await
         .unwrap();
 
-    let saved = server.read_conf().to_conf_str();
+    let saved = server.read_conf().to_conf_str().unwrap();
     let lines: Vec<&str> = saved
         .lines()
         .map(str::trim)
@@ -2174,7 +2230,7 @@ async fn test_added_routes_survive_restart() {
         .read_conf()
         .originate_ls
         .iter()
-        .map(ToString::to_string)
+        .map(|route| OriginateLsBlock::from(route).to_string())
         .collect();
     assert_eq!(
         saved_ls,
@@ -2216,71 +2272,58 @@ async fn test_added_routes_survive_restart() {
 /// `apply_set_*` functions in `ggsh/src/cmd_configure.rs` produce.
 #[tokio::test]
 async fn test_ggsh_set_then_commit_persists() {
-    use rogg::conf::language::{Root, Service};
-    use rogg::conf::language_bgp::{
-        BgpServiceBody, FamilyBlock, FamilyDirective, PeerBlock, PolicyBlock, PolicyRule,
-        PrefixListBlock, Setting,
-    };
-
     let server = start_test_server(test_config(65001, 1)).await;
     let starting = server.read_conf();
     let asn = starting.asn;
     let router_id = starting.router_id;
     let listen_addr = starting.listen_addr.clone();
 
+    let peer = PeerBlock {
+        name: "peer1".to_string(),
+        items: lines([
+            PeerStmt::Setting(Setting::Address("10.0.0.1".to_string())),
+            PeerStmt::Setting(Setting::RemoteAs(65002)),
+            PeerStmt::Setting(Setting::NextHopSelf(true)),
+            PeerStmt::Family(FamilyBlock {
+                afi: Afi::Ipv4,
+                safi: Safi::Unicast,
+                items: lines([FamilyDirective::ExportPolicy("mine-only".to_string())]),
+            }),
+        ]),
+    };
+    let policy = PolicyBlock {
+        name: "mine-only".to_string(),
+        items: lines([
+            PolicyRule::Match {
+                set_name: "my-prefixes".to_string(),
+                action: "accept".to_string(),
+            },
+            PolicyRule::Default {
+                action: "reject".to_string(),
+            },
+        ]),
+    };
+    let prefix_list = PrefixListBlock {
+        name: "my-prefixes".to_string(),
+        items: lines([PrefixListEntry {
+            prefix: "172.23.211.0/27".to_string(),
+            range: None,
+        }]),
+    };
     let body = BgpServiceBody {
-        settings: vec![
-            Setting::Asn(asn),
-            Setting::RouterId(router_id),
-            Setting::ListenAddr(listen_addr.clone()),
-            Setting::SysName("test-bgpgg-127.0.0.1".to_string()),
-            Setting::SysDescr("test bgpgg router".to_string()),
-        ],
-        peers: vec![PeerBlock {
-            name: "peer1".to_string(),
-            settings: vec![
-                Setting::Address("10.0.0.1".to_string()),
-                Setting::RemoteAs(65002),
-                Setting::NextHopSelf(true),
-            ],
-            families: vec![FamilyBlock {
-                afi: rogg::conf::bgp::Afi::Ipv4,
-                safi: rogg::conf::bgp::Safi::Unicast,
-                directives: vec![FamilyDirective::ExportPolicy("mine-only".to_string())],
-            }],
-        }],
-        policies: vec![PolicyBlock {
-            name: "mine-only".to_string(),
-            rules: vec![
-                PolicyRule::Match {
-                    set_name: "my-prefixes".to_string(),
-                    action: "accept".to_string(),
-                },
-                PolicyRule::Default {
-                    action: "reject".to_string(),
-                },
-            ],
-        }],
-        prefix_lists: vec![PrefixListBlock {
-            name: "my-prefixes".to_string(),
-            prefixes: vec![rogg::conf::language_bgp::PrefixListEntry {
-                prefix: "172.23.211.0/27".to_string(),
-                range: None,
-            }],
-        }],
-        neighbor_sets: Vec::new(),
-        as_path_sets: Vec::new(),
-        community_sets: Vec::new(),
-        ext_community_sets: Vec::new(),
-        large_community_sets: Vec::new(),
-        bmp_servers: Vec::new(),
-        rpki_caches: Vec::new(),
-        bgp_ls: None,
-        originate_ls: vec![],
-        telemetry: None,
+        items: lines([
+            BodyStmt::Setting(Setting::Asn(asn)),
+            BodyStmt::Setting(Setting::RouterId(router_id)),
+            BodyStmt::Setting(Setting::ListenAddr(listen_addr.clone())),
+            BodyStmt::Setting(Setting::SysName("test-bgpgg-127.0.0.1".to_string())),
+            BodyStmt::Setting(Setting::SysDescr("test bgpgg router".to_string())),
+            BodyStmt::Peer(peer),
+            BodyStmt::Policy(policy),
+            BodyStmt::PrefixList(prefix_list),
+        ]),
     };
     let candidate = Root {
-        services: vec![Service::Bgp(body)],
+        items: lines([Service::Bgp(body)]),
     };
 
     server
@@ -2332,7 +2375,7 @@ async fn test_config_originate_route() {
     let commit = |entries: Vec<OriginateRoute>| async {
         let mut cfg = server.read_conf();
         cfg.originate = entries;
-        server.apply_config(cfg.to_conf_str()).await
+        server.apply_config(cfg.to_conf_str().unwrap()).await
     };
     // Locally-originated routes carry an empty AS_PATH, IGP origin, default
     // local-pref 100, and the synthetic LOCAL_ROUTE_SOURCE_STR peer address.

@@ -309,10 +309,11 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
     let graceful_restart = if let Some(gr) = cfg.graceful_restart {
         crate::conf::bgp::GracefulRestartConfig {
             enabled: gr.enabled.unwrap_or(defaults.graceful_restart.enabled),
-            restart_time: gr
-                .restart_time_secs
-                .unwrap_or(defaults.graceful_restart.restart_time as u32)
-                as u16,
+            restart_time: match gr.restart_time_secs {
+                Some(secs) => u16::try_from(secs)
+                    .map_err(|_| format!("graceful restart time {} is too large", secs))?,
+                None => defaults.graceful_restart.restart_time,
+            },
         }
     } else {
         defaults.graceful_restart

@@ -232,7 +232,8 @@ impl BgpdProcess {
             telemetry: None,
         };
 
-        config_file.write_all(config.to_conf_str().as_bytes())?;
+        let text = config.to_conf_str().map_err(io::Error::other)?;
+        config_file.write_all(text.as_bytes())?;
         config_file.flush()?;
 
         let mut command = Command::new(bgpd_bin()?);

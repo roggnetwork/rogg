@@ -593,7 +593,7 @@ async fn start_test_server_with(mut config: BgpConfig, with_file: bool) -> TestS
     let config_dir = TempDir::new().expect("create config tempdir");
     let config_path = config_dir.path().join("rogg.conf");
     let server = if with_file {
-        fs::write(&config_path, config.to_conf_str()).expect("write initial rogg.conf");
+        fs::write(&config_path, config.to_conf_str().unwrap()).expect("write initial rogg.conf");
         BgpServer::new(config_path).expect("valid server config")
     } else {
         BgpServer::from_config(config).expect("valid server config")
