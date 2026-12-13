@@ -226,21 +226,7 @@ fn create_open_message(
 }
 
 impl Peer {
-    /// RFC 4271 6.8 / RFC 6286 2.3: true if the connection we initiated wins
-    /// the collision. Higher BGP Identifier wins; on equal IDs, higher AS wins.
-    pub(super) fn local_wins_collision(&self, open: &OpenMessage) -> bool {
-        let local_id = u32::from(self.local_config.bgp_id);
-        let remote_id = open.bgp_identifier;
-        if local_id != remote_id {
-            return local_id > remote_id;
-        }
-        let remote_asn = extract_capabilities(open)
-            .four_octet_asn
-            .unwrap_or(open.asn);
-        self.local_config.asn > remote_asn
-    }
-
-    fn build_open_message(&self) -> OpenMessage {
+    pub(super) fn build_open_message(&self) -> OpenMessage {
         if self.capabilities_suppressed {
             // RFC 5492: peer rejected capabilities, send bare OPEN.
             OpenMessage::new(
@@ -259,14 +245,20 @@ impl Peer {
         }
     }
 
-    /// Send OPEN message to peer.
+    /// Send OPEN message to peer, unless one already went out on this
+    /// connection.
     pub(super) async fn send_open(&mut self) -> Result<(), io::Error> {
         let open_msg = self.build_open_message();
         let conn = self
             .conn
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
+        if let Some(sent) = &conn.sent_open {
+            self.sent_open = Some(sent.clone());
+            return Ok(());
+        }
         conn.tx.write_all(&open_msg.serialize()).await?;
+        conn.sent_open = Some(open_msg.clone());
         self.sent_open = Some(open_msg);
         self.statistics.open_sent += 1;
         info!(peer_ip = %self.addr, capabilities_suppressed = self.capabilities_suppressed, "sent OPEN message");
@@ -898,41 +890,6 @@ mod tests {
                 "local={:?} peer={:?}",
                 local_caps, peer_caps
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_local_wins_collision() {
-        // Local: bgp_id 1.1.1.1, asn 65000 (from create_test_peer_with_state)
-        // (name, remote_bgp_id, remote_asn, local_wins)
-        let cases = vec![
-            ("higher remote id", Ipv4Addr::new(2, 2, 2, 2), 65001, false),
-            ("lower remote id", Ipv4Addr::new(0, 0, 0, 1), 65001, true),
-            // RFC 6286: equal IDs tie-break on AS
-            (
-                "equal id, higher remote asn",
-                Ipv4Addr::new(1, 1, 1, 1),
-                65001,
-                false,
-            ),
-            (
-                "equal id, lower remote asn",
-                Ipv4Addr::new(1, 1, 1, 1),
-                64999,
-                true,
-            ),
-            (
-                "equal id, equal asn",
-                Ipv4Addr::new(1, 1, 1, 1),
-                65000,
-                false,
-            ),
-        ];
-
-        for (name, remote_id, remote_asn, expected) in cases {
-            let peer = create_test_peer_with_state(BgpState::OpenSent).await;
-            let open = OpenMessage::new(remote_asn, 180, u32::from(remote_id));
-            assert_eq!(peer.local_wins_collision(&open), expected, "{}", name);
         }
     }
 
