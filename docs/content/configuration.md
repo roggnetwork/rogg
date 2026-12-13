@@ -63,7 +63,8 @@ service bgp {
 ## Peer Block
 
 ```
-peer 192.168.1.1 {
+peer upstream1 {
+  address 192.168.1.1
   remote-as 65001
   port 179
   passive false
@@ -88,13 +89,15 @@ peer 192.168.1.1 {
 }
 ```
 
-The block header is the peer's IP address (IPv4 or IPv6). Use `interface <name>` together with an IPv6 link-local address to peer over an unnumbered link.
+The block header is the peer's name, which ggsh uses to refer to it. Names and addresses must be unique.
+
+To peer with an IPv6 link-local address, add the interface it is on after a `%`, as in `fe80::1%eth0`. We dial out of that interface and accept connections from that address only on it.
 
 | Key | Value | Description |
 |---|---|---|
+| `address` | IP | Required. Peer address, with `%<interface>` for a link-local address. |
 | `remote-as` | ASN | Required. Peer ASN. |
 | `port` | u16 | TCP port (default 179). |
-| `interface` | name | Interface of an IPv6 link-local peer. We dial out of it and accept connections from that address only on it. |
 | `md5-key-file` | path | TCP MD5 key file (RFC 2385). Mode 600 recommended. |
 | `ttl-min` | u8 | RFC 5082 GTSM minimum TTL. |
 | `passive` | bool | Do not initiate connections. |
@@ -230,7 +233,8 @@ service bgp {
   grpc-listen-addr 127.0.0.1:50051
   log-level info
 
-  peer 192.168.1.1 {
+  peer upstream1 {
+    address 192.168.1.1
     remote-as 65001
     md5-key-file /etc/rogg/peer1.key
 
@@ -241,9 +245,9 @@ service bgp {
     }
   }
 
-  peer fe80::1 {
+  peer spine1 {
+    address fe80::1%eth0
     remote-as 65002
-    interface eth0
   }
 
   originate 10.0.0.0/24 nexthop 192.168.1.1

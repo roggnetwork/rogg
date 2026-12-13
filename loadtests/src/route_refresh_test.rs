@@ -105,6 +105,7 @@ async fn connect_flooder(
                 passive_mode: Some(true),
                 ..Default::default()
             }),
+            ..Default::default()
         })
         .await
         .unwrap();

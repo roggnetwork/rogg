@@ -225,6 +225,7 @@ impl TestServer {
     /// ASN is only known after OPEN exchange, so it's 0 for non-Established states.
     pub fn to_peer(&self, state: BgpState) -> Peer {
         Peer {
+            name: self.address.to_string(),
             address: self.address.to_string(),
             asn: if state == BgpState::Established {
                 self.asn
@@ -2358,6 +2359,7 @@ impl FakePeer {
 
     pub fn to_peer(&self, state: BgpState) -> Peer {
         Peer {
+            name: self.address.clone(),
             address: self.address.clone(),
             asn: self.asn,
             state: state.into(),

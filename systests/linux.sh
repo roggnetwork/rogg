@@ -150,13 +150,13 @@ CONF
 
     echo "Adding peers with link-local addresses..."
     ggsh_configure "$NS1" "$p1_grpc" "$TMPDIR/peer1.conf" \
-        "peer $ll2 remote-as 65001" \
-        "peer $ll2 port 13179" \
-        "peer $ll2 interface $VETH1"
+        "peer peer2 address $ll2%$VETH1" \
+        "peer peer2 remote-as 65001" \
+        "peer peer2 port 13179"
     ggsh_configure "$NS2" "$p2_grpc" "$TMPDIR/peer2.conf" \
-        "peer $ll1 remote-as 65001" \
-        "peer $ll1 port 13179" \
-        "peer $ll1 interface $VETH2"
+        "peer peer1 address $ll1%$VETH2" \
+        "peer peer1 remote-as 65001" \
+        "peer peer1 port 13179"
 
     echo "Waiting for BGP session to establish..."
     poll_until "Link-local peering failed to establish" 30 \
@@ -219,10 +219,10 @@ service bgp {
   router-id 1.1.1.1
   listen-addr [::]:13179
   grpc-listen-addr 127.0.0.1:50071
-  peer fe80::2 {
+  peer peer2 {
+    address fe80::2%$VETH1
     remote-as 65001
     port 13179
-    interface $VETH1
   }
 }
 CONF
@@ -240,10 +240,10 @@ service bgp {
   listen-addr [::]:13179
   grpc-listen-addr $grpc
   originate $prefix nexthop 192.168.1.1
-  peer $peer_ll {
+  peer peer1 {
+    address $peer_ll%$iface
     remote-as 65001
     port 13179
-    interface $iface
   }
 }
 CONF
@@ -308,7 +308,8 @@ service bgp {
   listen-addr $listen
   grpc-listen-addr 127.0.0.1:50071
   originate $prefix nexthop $originate_nh
-  peer $a2 {
+  peer peer2 {
+    address $a2
     remote-as 65001
     port 13179
     next-hop-self true
@@ -324,7 +325,8 @@ service bgp {
   router-id 2.2.2.2
   listen-addr $listen
   grpc-listen-addr 127.0.0.2:50072
-  peer $a1 {
+  peer peer1 {
+    address $a1
     remote-as 65001
     port 13179
     family $family unicast {

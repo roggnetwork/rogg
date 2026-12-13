@@ -111,6 +111,7 @@ async fn test_max_prefix_limit() {
                     verify_peers(
                         &server2,
                         vec![Peer {
+                            name: server1.address.to_string(),
                             address: server1.address.to_string(),
                             asn: 0, // Cleared on disconnect
                             state: BgpState::Idle.into(),

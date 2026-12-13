@@ -163,6 +163,7 @@ pub enum Table {
 
 #[derive(Debug, Clone)]
 pub struct GetPeersResponse {
+    pub name: String,
     pub address: String,
     pub asn: Option<u32>,
     pub state: BgpState,
@@ -173,6 +174,7 @@ pub struct GetPeersResponse {
 
 #[derive(Debug, Clone)]
 pub struct GetPeerResponse {
+    pub name: String,
     pub address: String,
     pub asn: Option<u32>,
     pub state: BgpState,
@@ -576,8 +578,9 @@ impl BgpServer {
 
     /// Construct the server from a config value. Nothing is read from or
     /// written to disk: commit applies in memory, save and rollback fail.
-    pub fn from_config(config: BgpConfig) -> Result<Self, Error> {
-        for peer in &config.peers {
+    pub fn from_config(mut config: BgpConfig) -> Result<Self, Error> {
+        for peer in &mut config.peers {
+            peer.fill_name();
             peer.validate()
                 .map_err(|e| Error::InvalidConfig(format!("peer {}: {}", peer.address, e)))?;
         }
@@ -874,7 +877,7 @@ impl BgpServer {
             };
             match self.config.find_peer(ip) {
                 None => self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr),
-                Some(old_cfg) if old_cfg != new_cfg => {
+                Some(old_cfg) if !old_cfg.same_session(new_cfg) => {
                     info!(%ip, "peer config changed -- restarting session");
                     self.shutdown_and_remove_peer(ip).await;
                     self.spawn_and_start_peer(ip, new_cfg.clone(), bind_addr);
