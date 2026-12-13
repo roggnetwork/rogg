@@ -328,6 +328,7 @@ impl FakeBmpServer {
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,
             },
+            &[],
         )
         .unwrap();
 
@@ -715,6 +716,7 @@ impl FakeBmpServer {
                 enhanced_rr: false,
                 extended_next_hop: AfiSafiMask::NONE,
             },
+            &[],
         )
         .unwrap();
 

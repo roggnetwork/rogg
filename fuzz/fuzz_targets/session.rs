@@ -58,6 +58,7 @@ service bgp {
     passive true
     idle-hold-time-secs 0
     damp-peer-oscillations false
+    tunnel-encap-accept true
     min-route-advertisement-interval-secs 0
     family ipv4 unicast {
       import policy all
@@ -72,6 +73,7 @@ service bgp {
     addr 127.0.0.2
     remote-as 65003
     passive true
+    tunnel-encap-send true
     min-route-advertisement-interval-secs 0
     family ipv4 unicast {
       import policy all
@@ -181,7 +183,7 @@ fn check_observed(kind: u8, body: Vec<u8>, whole: &[u8]) -> Option<Ipv4Addr> {
         "rogg sent the observer a NOTIFICATION: {}",
         hex(whole)
     );
-    let msg = BgpMessage::from_bytes(kind, body, whole, OBSERVER_FORMAT);
+    let msg = BgpMessage::from_bytes(kind, body, whole, OBSERVER_FORMAT, &[]);
     check!(
         "observer-parse",
         msg.is_ok(),

@@ -524,6 +524,13 @@ pub struct PeerConfig {
     /// Unicast, to send and receive IPv4 routes with IPv6 next hops.
     #[serde(default)]
     pub extended_next_hop: bool,
+    /// RFC 9012 Section 11: keep the Tunnel Encapsulation attribute and
+    /// Encapsulation extended community on received routes.
+    #[serde(default)]
+    pub tunnel_encap_accept: bool,
+    /// RFC 9012 Section 11: keep them on sent routes.
+    #[serde(default)]
+    pub tunnel_encap_send: bool,
     /// Additional AFI/SAFIs beyond default IPv4/IPv6 unicast (e.g. BGP-LS).
     /// Each entry can optionally override peer-level settings for that family.
     #[serde(default)]
@@ -805,6 +812,8 @@ impl Default for PeerConfig {
             llgr: None,
             send_rpki_community: false,
             extended_next_hop: false,
+            tunnel_encap_accept: false,
+            tunnel_encap_send: false,
             afi_safis: Vec::new(),
             admin_down: false,
         }
@@ -1815,6 +1824,12 @@ fn peer_settings_from_config(peer: &PeerConfig) -> Vec<Setting> {
     if peer.extended_next_hop {
         out.push(Setting::ExtendedNextHop(true));
     }
+    if peer.tunnel_encap_accept {
+        out.push(Setting::TunnelEncapAccept(true));
+    }
+    if peer.tunnel_encap_send {
+        out.push(Setting::TunnelEncapSend(true));
+    }
     if peer.admin_down {
         out.push(Setting::AdminDown(true));
     }
@@ -1996,6 +2011,8 @@ fn peer_config_from_block(peer: &PeerBlock) -> Result<PeerConfig, String> {
             Setting::EnforceFirstAs(val) => config.enforce_first_as = *val,
             Setting::SendRpkiCommunity(val) => config.send_rpki_community = *val,
             Setting::ExtendedNextHop(val) => config.extended_next_hop = *val,
+            Setting::TunnelEncapAccept(val) => config.tunnel_encap_accept = *val,
+            Setting::TunnelEncapSend(val) => config.tunnel_encap_send = *val,
             Setting::AdminDown(val) => config.admin_down = *val,
             Setting::AddPathReceive(val) => config.add_path_receive = *val,
             _ => {}
@@ -2890,6 +2907,8 @@ service bgp {
                 enforce_first_as: false,
                 send_rpki_community: true,
                 extended_next_hop: true,
+                tunnel_encap_accept: true,
+                tunnel_encap_send: true,
                 ..Default::default()
             })
             .unwrap();
@@ -2924,6 +2943,8 @@ service bgp {
         assert_eq!(parsed.enforce_first_as, original.enforce_first_as);
         assert_eq!(parsed.send_rpki_community, original.send_rpki_community);
         assert_eq!(parsed.extended_next_hop, original.extended_next_hop);
+        assert_eq!(parsed.tunnel_encap_accept, original.tunnel_encap_accept);
+        assert_eq!(parsed.tunnel_encap_send, original.tunnel_encap_send);
     }
 
     #[test]
