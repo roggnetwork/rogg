@@ -24,6 +24,7 @@ use crate::bgp::wire::msg_update::{
 };
 use crate::bgp::wire::msg_update_types::{AsPath, LargeCommunity, AS_TRANS};
 use crate::bgp::wire::multiprotocol::AfiSafi;
+use crate::bgp::wire::tunnel_encap::TunnelEncap;
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -55,6 +56,8 @@ pub struct PathAttrs {
     pub cluster_list: Vec<std::net::Ipv4Addr>,
     /// RFC 9552: BGP-LS Attribute (type 29) carrying link-state properties
     pub ls_attr: Option<LsAttr>,
+    /// RFC 9012: Tunnel Encapsulation attribute (type 23)
+    pub tunnel_encap: Option<Arc<TunnelEncap>>,
 }
 
 impl PathAttrs {
@@ -77,6 +80,7 @@ impl PathAttrs {
             originator_id: None,
             cluster_list: vec![],
             ls_attr: None,
+            tunnel_encap: None,
         }
     }
 }
@@ -223,6 +227,7 @@ impl Path {
                 originator_id: update_msg.originator_id(),
                 cluster_list: update_msg.cluster_list().unwrap_or_default(),
                 ls_attr: update_msg.ls_attr(),
+                tunnel_encap: update_msg.tunnel_encap().map(Arc::new),
             }),
         })
     }
@@ -540,6 +545,7 @@ mod tests {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
             }),
         }
     }
@@ -867,6 +873,7 @@ mod tests {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
             }),
         };
         let prefix: IpNetwork = "10.0.0.0/24".parse().unwrap();

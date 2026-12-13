@@ -1460,6 +1460,82 @@ async fn test_mixed_asn_propagation() {
     .await;
 }
 
+/// RFC 9012 Sections 2 and 13: the Tunnel Encapsulation attribute is passed on
+/// byte for byte, without the IP-in-IP tunnels whose egress endpoint is
+/// malformed, and with Partial as received.
+#[tokio::test]
+async fn test_tunnel_encap_propagation() {
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        add_passive_peer(&mut config, addr);
+    }
+    let server = start_test_server(config).await;
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        apply_permit_all(&server, addr).await;
+    }
+    let mut sender = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        None,
+    )
+    .await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    // IP-in-IP to 10.0.0.1: reserved bytes set, Color, an unknown sub-TLV
+    let kept_ip_in_ip = [
+        &[0, 7, 0, 26][..],
+        &[6, 10, 1, 2, 3, 4, 0, 1, 10, 0, 0, 1],
+        &[4, 8, 0x03, 0x0b, 0, 0, 0, 0, 0, 10],
+        &[99, 2, 0xab, 0xcd],
+    ]
+    .concat();
+    // Unknown tunnel type 8 without an endpoint
+    let kept_other = vec![0, 8, 0, 3, 50, 1, 0xff];
+    // IP-in-IP to a loopback address: removed
+    let removed = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 127, 0, 0, 1];
+    let value = [kept_ip_in_ip.clone(), removed, kept_other.clone()].concat();
+    let flags = attr_flags::OPTIONAL | attr_flags::TRANSITIVE | attr_flags::PARTIAL;
+
+    sender
+        .send_raw(&build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_2byte(vec![65002]),
+                &attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+                &build_attr_bytes(
+                    flags,
+                    attr_type_code::TUNNEL_ENCAPSULATION,
+                    value.len() as u8,
+                    &value,
+                ),
+            ],
+            &[24, 192, 168, 1],
+            None,
+        ))
+        .await;
+
+    let update = receiver.read_update().await;
+    let tunnel_encap = update
+        .tunnel_encap()
+        .expect("Tunnel Encapsulation attribute");
+    assert_eq!(
+        tunnel_encap.to_bytes(),
+        [kept_ip_in_ip, kept_other].concat()
+    );
+    assert!(tunnel_encap.partial);
+    assert!(update.unknown_attrs().is_empty());
+}
+
 /// RFC 6793: Test 4-byte ASN route propagation to OLD and NEW speakers
 ///
 /// Topology: originator (NEW) -> server -> old_speaker

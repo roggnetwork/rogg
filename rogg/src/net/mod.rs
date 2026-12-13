@@ -25,6 +25,7 @@ mod bsd;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod prefix;
+mod special;
 mod utils;
 
 #[cfg(target_os = "freebsd")]
@@ -45,6 +46,7 @@ pub use bsd::set_ttl_max;
 #[cfg(target_os = "linux")]
 pub use linux::set_ttl_max;
 
+pub use special::is_martian;
 pub use utils::set_tcp_keepalive;
 use utils::setsockopt;
 

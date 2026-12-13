@@ -1255,7 +1255,7 @@ async fn test_malformed_attribute_actions() {
     let valid_next_hop = attr_next_hop(Ipv4Addr::new(10, 0, 0, 1));
     let valid_local_pref = attr_local_pref(200);
 
-    let test_cases = vec![
+    let mut test_cases = vec![
         // Section 7.1: ORIGIN wrong length
         Case {
             name: "origin_wrong_length",
@@ -1719,6 +1719,71 @@ async fn test_malformed_attribute_actions() {
             discarded_attr: None,
         },
     ];
+
+    // RFC 9012 Section 13
+    let ip_in_ip = |endpoint: [u8; 4]| {
+        let mut tlv = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1];
+        tlv.extend_from_slice(&endpoint);
+        tlv
+    };
+    let tunnel_cases = [
+        (
+            "tunnel_encap_valid",
+            attr_flags::TRANSITIVE,
+            ip_in_ip([10, 0, 0, 1]),
+            false,
+        ),
+        (
+            "tunnel_encap_not_transitive",
+            0,
+            ip_in_ip([10, 0, 0, 1]),
+            true,
+        ),
+        (
+            "tunnel_encap_martian_endpoint",
+            attr_flags::TRANSITIVE,
+            ip_in_ip([127, 0, 0, 1]),
+            true,
+        ),
+        (
+            "tunnel_encap_no_endpoint",
+            attr_flags::TRANSITIVE,
+            vec![0, 7, 0, 3, 7, 1, 0],
+            true,
+        ),
+        (
+            "tunnel_encap_tlv_overrun",
+            attr_flags::TRANSITIVE,
+            vec![0, 7, 0, 12, 6, 10],
+            true,
+        ),
+        (
+            "tunnel_encap_unknown_type",
+            attr_flags::TRANSITIVE,
+            vec![0, 8, 0, 0],
+            false,
+        ),
+    ];
+    for (name, transitive, value, treat_as_withdraw) in tunnel_cases {
+        test_cases.push(Case {
+            name,
+            peer_asn: 65002,
+            capabilities: None,
+            attrs: vec![
+                valid_origin.clone(),
+                valid_as_path.clone(),
+                valid_next_hop.clone(),
+                build_attr_bytes(
+                    attr_flags::OPTIONAL | transitive,
+                    attr_type_code::TUNNEL_ENCAPSULATION,
+                    value.len() as u8,
+                    &value,
+                ),
+            ],
+            treat_as_withdraw,
+            discarded_attr: None,
+        });
+    }
 
     for case in test_cases {
         let install_as_path = if case.capabilities.is_some() {

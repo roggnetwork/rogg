@@ -753,6 +753,7 @@ mod tests {
                     originator_id: None,
                     cluster_list: vec![],
                     ls_attr: None,
+                    tunnel_encap: None,
                 },
             )
             .expect("add_local_route should succeed");
@@ -792,6 +793,7 @@ mod tests {
                     originator_id: None,
                     cluster_list: vec![],
                     ls_attr: None,
+                    tunnel_encap: None,
                 },
             )
             .expect("add_local_route should succeed");
@@ -1096,6 +1098,7 @@ mod tests {
                     originator_id: None,
                     cluster_list: vec![],
                     ls_attr: None,
+                    tunnel_encap: None,
                 },
             )
             .expect("add_local_route should succeed");

@@ -23,6 +23,7 @@ use super::msg_update_types::{
     PathAttrFlag, PathAttrValue, PathAttribute,
 };
 use super::multiprotocol::{Afi, AfiSafi, Safi};
+use super::tunnel_encap::TunnelEncap;
 use super::utils::{is_valid_unicast_ipv4, parse_nlri_list, parse_nlri_v6_list, ParserError};
 use crate::bgp::log::warn;
 use crate::net::IpNetwork;
@@ -96,6 +97,7 @@ pub(super) fn validate_attribute_length(
         AttrType::As4Path => true,       // Variable length (RFC 6793)
         AttrType::As4Aggregator => true, // Variable length - validation in parser (RFC 6793)
         AttrType::LinkState => true,     // Variable length (RFC 9552)
+        AttrType::TunnelEncap => true,   // Validated when decoded (RFC 9012 Section 13)
         AttrType::LargeCommunities => attr_len > 0 && attr_len.is_multiple_of(12), // Non-zero multiple of 12
     };
 
@@ -762,6 +764,7 @@ fn parse_attr_value(
     attr_type: &AttrType,
     attr_data: &[u8],
     format: MessageFormat,
+    partial: bool,
 ) -> Option<PathAttrValue> {
     let use_4byte_asn = format.use_4byte_asn;
 
@@ -893,6 +896,13 @@ fn parse_attr_value(
             Ok(as4_aggregator) => PathAttrValue::As4Aggregator(as4_aggregator),
             Err(_) => {
                 warn!("malformed AS4_AGGREGATOR per RFC 6793");
+                return None;
+            }
+        },
+        AttrType::TunnelEncap => match TunnelEncap::from_bytes(attr_data, partial) {
+            Some(tunnel_encap) => PathAttrValue::TunnelEncap(tunnel_encap),
+            None => {
+                warn!("malformed Tunnel Encapsulation attribute per RFC 9012 Section 13");
                 return None;
             }
         },
@@ -1059,7 +1069,8 @@ pub(super) fn read_path_attribute(
                 ));
             }
 
-            match parse_attr_value(&attr_type, attr_data, format) {
+            let partial = attribute_flag.0 & PathAttrFlag::PARTIAL != 0;
+            match parse_attr_value(&attr_type, attr_data, format, partial) {
                 Some(value) => value,
                 None => {
                     // RFC 7606 Section 7.11: MP_REACH_NLRI -> session reset
@@ -1313,12 +1324,14 @@ pub(super) fn write_path_attribute(attr: &PathAttribute, use_4byte_asn: bool) ->
             agg_bytes
         }
         PathAttrValue::LsAttr(ls_attr) => ls_attr.raw.clone(),
+        PathAttrValue::TunnelEncap(tunnel_encap) => tunnel_encap.to_bytes(),
         PathAttrValue::Unknown { data, .. } => data.clone(),
     };
 
     // Set EXTENDED_LENGTH when the value exceeds 255 bytes (Unknown keeps its own flags).
     let base_flags = match &attr.value {
         PathAttrValue::Unknown { flags, .. } => *flags,
+        PathAttrValue::TunnelEncap(tunnel_encap) => tunnel_encap.flags(),
         _ => attr.flags.0,
     };
     let extended_len =
@@ -1349,6 +1362,7 @@ pub(super) fn write_path_attribute(attr: &PathAttribute, use_4byte_asn: bool) ->
         PathAttrValue::As4Aggregator(_) => AttrType::As4Aggregator as u8,
         PathAttrValue::LargeCommunities(_) => AttrType::LargeCommunities as u8,
         PathAttrValue::LsAttr(_) => AttrType::LinkState as u8,
+        PathAttrValue::TunnelEncap(_) => AttrType::TunnelEncap as u8,
         PathAttrValue::Unknown { type_code, .. } => *type_code,
     };
     bytes.push(attr_type);

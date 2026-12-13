@@ -173,6 +173,7 @@ fn path(peer: u8, path_id: Option<u32>, attrs: &Attrs) -> Path {
                 .map(|i| Ipv4Addr::new(3, 3, 3, i))
                 .collect(),
             ls_attr: None,
+            tunnel_encap: None,
         }),
     }
 }
