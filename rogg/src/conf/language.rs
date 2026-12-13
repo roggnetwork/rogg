@@ -32,6 +32,7 @@
 //! ```
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::conf::language_bgp::{self, BgpServiceBody};
 
@@ -112,6 +113,8 @@ pub(crate) fn parse_err(line: usize, message: impl Into<String>) -> ParseError {
 pub(crate) struct Token {
     pub(crate) kind: TokenKind,
     pub(crate) line: usize,
+    /// Byte range in the source text.
+    pub(crate) span: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,66 +133,66 @@ pub(crate) const CHAR_COMMENT: char = '#';
 /// double-quoted strings are not treated as comments.
 pub(crate) fn tokenize(input: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
+    let mut line_start = 0;
 
-    for (line_idx, raw_line) in input.lines().enumerate() {
+    for (line_idx, raw) in input.split_inclusive('\n').enumerate() {
         let line_num = line_idx + 1;
+        let raw_line = match raw.strip_suffix('\n') {
+            Some(line) => line.strip_suffix('\r').unwrap_or(line),
+            None => raw,
+        };
         let line = strip_comment(raw_line);
+        let push = |tokens: &mut Vec<Token>, kind: TokenKind, start: usize, end: usize| {
+            tokens.push(Token {
+                kind,
+                line: line_num,
+                span: line_start + start..line_start + end,
+            });
+        };
 
-        let mut chars = line.chars().peekable();
-        while let Some(&ch) = chars.peek() {
+        let mut chars = line.char_indices().peekable();
+        while let Some(&(start, ch)) = chars.peek() {
             if ch.is_whitespace() {
                 chars.next();
                 continue;
             }
             if ch == CHAR_OPENING_BRACE {
-                tokens.push(Token {
-                    kind: TokenKind::OpenBrace,
-                    line: line_num,
-                });
                 chars.next();
+                push(&mut tokens, TokenKind::OpenBrace, start, start + 1);
             } else if ch == CHAR_CLOSING_BRACE {
-                tokens.push(Token {
-                    kind: TokenKind::CloseBrace,
-                    line: line_num,
-                });
                 chars.next();
+                push(&mut tokens, TokenKind::CloseBrace, start, start + 1);
             } else if ch == '"' {
                 // Quoted string: consume until matching `"` or EOL. Unterminated
                 // strings end at EOL with whatever was read so far.
                 chars.next();
                 let mut word = String::new();
-                while let Some(&c) = chars.peek() {
+                let mut end = line.len();
+                for (idx, c) in chars.by_ref() {
                     if c == '"' {
-                        chars.next();
+                        end = idx + 1;
                         break;
                     }
                     word.push(c);
-                    chars.next();
                 }
-                tokens.push(Token {
-                    kind: TokenKind::Word(word),
-                    line: line_num,
-                });
+                push(&mut tokens, TokenKind::Word(word), start, end);
             } else {
                 let mut word = String::new();
-                while let Some(&c) = chars.peek() {
+                let mut end = line.len();
+                while let Some(&(idx, c)) = chars.peek() {
                     if c.is_whitespace() || c == CHAR_OPENING_BRACE || c == CHAR_CLOSING_BRACE {
+                        end = idx;
                         break;
                     }
                     word.push(c);
                     chars.next();
                 }
-                tokens.push(Token {
-                    kind: TokenKind::Word(word),
-                    line: line_num,
-                });
+                push(&mut tokens, TokenKind::Word(word), start, end);
             }
         }
 
-        tokens.push(Token {
-            kind: TokenKind::Newline,
-            line: line_num,
-        });
+        push(&mut tokens, TokenKind::Newline, raw_line.len(), raw.len());
+        line_start += raw.len();
     }
 
     tokens
@@ -322,6 +325,66 @@ pub(crate) fn skip_newlines(tokens: &[Token], pos: &mut usize) {
     {
         *pos += 1;
     }
+}
+
+/// A top-level `<header> { ... }` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    /// Words before the opening brace, e.g. `["service", "bgp"]`.
+    pub header: Vec<String>,
+    /// Byte range from the first header word to the closing brace.
+    pub span: Range<usize>,
+}
+
+/// The top-level blocks of `input`. Bodies are not parsed, only their
+/// braces checked.
+pub fn blocks(input: &str) -> Result<Vec<Block>, ParseError> {
+    let tokens = tokenize(input);
+    let mut blocks = Vec::new();
+    let mut depth = 0usize;
+    let mut header: Vec<&Token> = Vec::new();
+    let mut open: Option<(Vec<String>, usize)> = None;
+    for token in &tokens {
+        match &token.kind {
+            TokenKind::Word(_) if depth == 0 => header.push(token),
+            TokenKind::Newline if depth == 0 => header.clear(),
+            TokenKind::OpenBrace => {
+                if depth == 0 {
+                    let start = header.first().map_or(token.span.start, |t| t.span.start);
+                    let words = header
+                        .drain(..)
+                        .filter_map(|t| match &t.kind {
+                            TokenKind::Word(word) => Some(word.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    open = Some((words, start));
+                }
+                depth += 1;
+            }
+            TokenKind::CloseBrace => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| parse_err(token.line, "unexpected '}'"))?;
+                if depth == 0 {
+                    if let Some((header, start)) = open.take() {
+                        blocks.push(Block {
+                            header,
+                            span: start..token.span.end,
+                        });
+                    }
+                }
+            }
+            TokenKind::Word(_) | TokenKind::Newline => {}
+        }
+    }
+    if depth != 0 {
+        return Err(parse_err(
+            current_line(&tokens, tokens.len()),
+            "unclosed '{'",
+        ));
+    }
+    Ok(blocks)
 }
 
 /// Parse rogg config text into a typed AST.
@@ -466,6 +529,30 @@ service bgp {
                 expected_msg,
                 err.message
             );
+        }
+    }
+
+    #[test]
+    fn test_blocks() {
+        let input =
+            "# top\nservice ospf {\n  area 0 { }\n}\nservice bgp {\n  # }\n  descr \"a { b\"\n}\n";
+        let got = blocks(input).unwrap();
+        let headers: Vec<Vec<String>> = got.iter().map(|b| b.header.clone()).collect();
+        assert_eq!(
+            headers,
+            vec![vec!["service", "ospf"], vec!["service", "bgp"]]
+        );
+        assert_eq!(
+            &input[got[0].span.clone()],
+            "service ospf {\n  area 0 { }\n}"
+        );
+        assert_eq!(
+            &input[got[1].span.clone()],
+            "service bgp {\n  # }\n  descr \"a { b\"\n}"
+        );
+
+        for input in ["service bgp {\n", "}\n", "service bgp {\n}\n}"] {
+            assert!(blocks(input).is_err(), "{:?}", input);
         }
     }
 

@@ -32,7 +32,6 @@ pub use crate::conf::bgp::{
     ActionsConfig, AfiSafiConfig, BgpConfig as Config, ConditionsConfig, DefinedSetConfig,
     PeerConfig, RpkiCacheConfig, StatementConfig,
 };
-pub use crate::conf::fs::SnapshotInfo;
 pub use peer::{BgpState, PeerStatistics};
 pub use policy::sets::DefinedSetType;
 pub use policy::PolicyResult;
@@ -40,8 +39,8 @@ pub use rpki::manager::RpkiCacheState;
 pub use rpki::vrp::{RpkiValidation, Vrp};
 pub use server::ops_mgmt::PolicyInfoResponse;
 pub use server::{
-    AdminState, Error, GetPeerResponse, GetPeersResponse, PolicyDirection, ResetType, Server,
-    ServerInfo, Table,
+    AdminState, ConfigSnapshot, Error, GetPeerResponse, GetPeersResponse, PolicyDirection,
+    ResetType, Server, ServerInfo, Table,
 };
 pub use table::{rank_paths, Path, PathAttrs, Route, RouteKey, RouteSource};
 pub use wire::bgpls_attr::LsAttr;

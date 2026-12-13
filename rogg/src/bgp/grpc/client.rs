@@ -22,18 +22,17 @@ use super::proto::{
     AddRouteRequest,
     // RPKI
     AddRpkiCacheRequest,
-    CommitConfigRequest,
+    ApplyConfigRequest,
     DefinedSetConfig,
     DefinedSetInfo,
     DisablePeerRequest,
     EnablePeerRequest,
+    GetConfigRequest,
     GetPeerRequest,
     GetRpkiValidationRequest,
     GetRpkiValidationResponse,
-    GetRunningConfigRequest,
     GetServerInfoRequest,
     ListBmpServersRequest,
-    ListConfigSnapshotsRequest,
     ListDefinedSetsRequest,
     ListPeersRequest,
     ListPoliciesRequest,
@@ -50,13 +49,14 @@ use super::proto::{
     RemoveRouteRequest,
     RemoveRpkiCacheRequest,
     ResetPeerRequest,
-    RollbackConfigRequest,
     Route,
     SessionConfig,
     SetPeerGracefulShutdownRequest,
     SetPolicyAssignmentRequest,
     StatementConfig,
 };
+use super::{config_chunks, CONFIG_CHUNK_BYTES};
+use crate::bgp::server::ConfigSnapshot;
 use std::net::{IpAddr, Ipv4Addr};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
@@ -303,73 +303,51 @@ impl BgpClient {
         })
     }
 
-    /// Commit `text` as the new running config.
-    pub async fn commit_config(
+    /// Fetch the running `service bgp { ... }` text and its hash.
+    pub async fn get_config(&self) -> Result<ConfigSnapshot, tonic::Status> {
+        let mut stream = self
+            .inner
+            .clone()
+            .get_config(GetConfigRequest {})
+            .await?
+            .into_inner();
+        let mut config = ConfigSnapshot {
+            hash: String::new(),
+            text: String::new(),
+        };
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if config.hash.is_empty() {
+                config.hash = chunk.hash;
+            }
+            config.text.push_str(&chunk.text);
+        }
+        Ok(config)
+    }
+
+    /// Replace the whole config with `text`. With `expected_hash`, the daemon
+    /// rejects it with ABORTED unless the running config still has it.
+    /// Returns the new hash.
+    pub async fn apply_config(
         &self,
         text: String,
-        session_uuid: uuid::Uuid,
-    ) -> Result<(), tonic::Status> {
-        let resp = self
-            .inner
-            .clone()
-            .commit_config(CommitConfigRequest {
-                text,
-                session_uuid: session_uuid.to_string(),
+        expected_hash: Option<String>,
+    ) -> Result<String, tonic::Status> {
+        let requests: Vec<ApplyConfigRequest> = config_chunks(&text, CONFIG_CHUNK_BYTES)
+            .into_iter()
+            .enumerate()
+            .map(|(i, chunk)| ApplyConfigRequest {
+                expected_hash: if i == 0 { expected_hash.clone() } else { None },
+                text: chunk.to_string(),
             })
-            .await?
-            .into_inner();
-        if resp.ok {
-            Ok(())
-        } else {
-            Err(tonic::Status::unknown(resp.error))
-        }
-    }
-
-    /// Fetch the daemon's current running config as rogg.conf brace-format text.
-    /// Used by ggsh for `show running-config` and `show diff`.
-    pub async fn get_running_config(&self) -> Result<String, tonic::Status> {
+            .collect();
         let resp = self
             .inner
             .clone()
-            .get_running_config(GetRunningConfigRequest {})
+            .apply_config(tokio_stream::iter(requests))
             .await?
             .into_inner();
-        Ok(resp.text)
-    }
-
-    /// List stored config snapshots. Returns one entry per existing
-    /// `rogg.<n>.conf` file, sorted by index ascending.
-    pub async fn list_config_snapshots(&self) -> Result<Vec<proto::ConfigSnapshot>, tonic::Status> {
-        let resp = self
-            .inner
-            .clone()
-            .list_config_snapshots(ListConfigSnapshotsRequest {})
-            .await?
-            .into_inner();
-        Ok(resp.snapshots)
-    }
-
-    /// Roll back to the config at `index` (1-based). Loads the snapshot file,
-    /// parses it, and commits it — the rollback itself becomes a new commit.
-    pub async fn rollback_config(
-        &self,
-        index: u32,
-        session_uuid: uuid::Uuid,
-    ) -> Result<(), tonic::Status> {
-        let resp = self
-            .inner
-            .clone()
-            .rollback_config(RollbackConfigRequest {
-                index,
-                session_uuid: session_uuid.to_string(),
-            })
-            .await?
-            .into_inner();
-        if resp.ok {
-            Ok(())
-        } else {
-            Err(tonic::Status::unknown(resp.error))
-        }
+        Ok(resp.hash)
     }
 
     /// Add a BMP server destination

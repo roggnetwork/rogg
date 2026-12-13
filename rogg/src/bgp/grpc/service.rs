@@ -52,26 +52,23 @@ use super::proto::{
     AddRpkiCacheRequest,
     AddRpkiCacheResponse,
     AdminState as ProtoAdminState,
+    ApplyConfigRequest,
+    ApplyConfigResponse,
     BgpState as ProtoBgpState,
-    CommitConfigRequest,
-    CommitConfigResponse,
-    ConfigSnapshot as ProtoConfigSnapshot,
+    ConfigChunk,
     DisablePeerRequest,
     DisablePeerResponse,
     EnablePeerRequest,
     EnablePeerResponse,
+    GetConfigRequest,
     GetPeerRequest,
     GetPeerResponse,
     GetRpkiValidationRequest,
     GetRpkiValidationResponse,
-    GetRunningConfigRequest,
-    GetRunningConfigResponse,
     GetServerInfoRequest,
     GetServerInfoResponse,
     ListBmpServersRequest,
     ListBmpServersResponse,
-    ListConfigSnapshotsRequest,
-    ListConfigSnapshotsResponse,
     ListDefinedSetsRequest,
     ListDefinedSetsResponse,
     ListPeersRequest,
@@ -99,8 +96,6 @@ use super::proto::{
     RemoveRpkiCacheResponse,
     ResetPeerRequest,
     ResetPeerResponse,
-    RollbackConfigRequest,
-    RollbackConfigResponse,
     Route as ProtoRoute,
     RpkiCacheInfo,
     RpkiVrp,
@@ -121,6 +116,7 @@ use super::proto_policy::{
     defined_set_config_to_proto, policy_info_to_proto, proto_to_defined_set_config,
     proto_to_statement_config,
 };
+use super::{config_chunks, CONFIG_CHUNK_BYTES};
 
 const LOCAL_ROUTE_SOURCE_STR: &str = "127.0.0.1";
 
@@ -128,6 +124,8 @@ type PeerStream =
     std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<ProtoPeer, Status>> + Send>>;
 type RouteStream =
     std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<ProtoRoute, Status>> + Send>>;
+type ConfigStream =
+    std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<ConfigChunk, Status>> + Send>>;
 
 /// Convert internal route to proto Route
 fn route_to_proto(route: Route) -> ProtoRoute {
@@ -526,9 +524,10 @@ impl From<Error> for Status {
             Error::InvalidArgument(_) | Error::InvalidConfig(_) => {
                 Status::invalid_argument(message)
             }
-            Error::PeerNotEstablished(_) | Error::FailedPrecondition(_) | Error::NoConfigFile => {
+            Error::PeerNotEstablished(_) | Error::FailedPrecondition(_) => {
                 Status::failed_precondition(message)
             }
+            Error::Conflict(_) => Status::aborted(message),
             Error::Internal(_) | Error::Bind(..) => Status::internal(message),
             Error::Stopped => Status::unavailable(message),
         }
@@ -690,6 +689,7 @@ impl BgpGrpcService {
 impl BgpService for BgpGrpcService {
     type ListPeersStreamStream = PeerStream;
     type ListRoutesStreamStream = RouteStream;
+    type GetConfigStream = ConfigStream;
 
     async fn add_peer(
         &self,
@@ -988,57 +988,42 @@ impl BgpService for BgpGrpcService {
         }))
     }
 
-    async fn get_running_config(
+    async fn get_config(
         &self,
-        _request: Request<GetRunningConfigRequest>,
-    ) -> Result<Response<GetRunningConfigResponse>, Status> {
-        let text = self.server.running_config().await?;
-        Ok(Response::new(GetRunningConfigResponse { text }))
+        _request: Request<GetConfigRequest>,
+    ) -> Result<Response<Self::GetConfigStream>, Status> {
+        let config = self.server.config().await?;
+        let chunks: Vec<ConfigChunk> = config_chunks(&config.text, CONFIG_CHUNK_BYTES)
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| ConfigChunk {
+                hash: if i == 0 {
+                    config.hash.clone()
+                } else {
+                    String::new()
+                },
+                text: text.to_string(),
+            })
+            .collect();
+        Ok(Response::new(Box::pin(tokio_stream::iter(chunks).map(Ok))))
     }
 
-    async fn commit_config(
+    async fn apply_config(
         &self,
-        request: Request<CommitConfigRequest>,
-    ) -> Result<Response<CommitConfigResponse>, Status> {
-        let inner = request.into_inner();
-        let (ok, error) = reply(
-            self.server
-                .commit_config(inner.text, inner.session_uuid)
-                .await,
-            String::new,
-        );
-        Ok(Response::new(CommitConfigResponse { ok, error }))
-    }
-
-    async fn rollback_config(
-        &self,
-        request: Request<RollbackConfigRequest>,
-    ) -> Result<Response<RollbackConfigResponse>, Status> {
-        let inner = request.into_inner();
-        let (ok, error) = reply(
-            self.server
-                .rollback_config(inner.index, inner.session_uuid)
-                .await,
-            String::new,
-        );
-        Ok(Response::new(RollbackConfigResponse { ok, error }))
-    }
-
-    async fn list_config_snapshots(
-        &self,
-        _request: Request<ListConfigSnapshotsRequest>,
-    ) -> Result<Response<ListConfigSnapshotsResponse>, Status> {
-        let snapshots = self.server.config_snapshots().await?;
-        Ok(Response::new(ListConfigSnapshotsResponse {
-            snapshots: snapshots
-                .into_iter()
-                .map(|s| ProtoConfigSnapshot {
-                    index: s.index,
-                    mtime_unix: s.mtime_unix,
-                    size_bytes: s.size_bytes,
-                })
-                .collect(),
-        }))
+        request: Request<tonic::Streaming<ApplyConfigRequest>>,
+    ) -> Result<Response<ApplyConfigResponse>, Status> {
+        let mut stream = request.into_inner();
+        let mut expected_hash = None;
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if expected_hash.is_none() {
+                expected_hash = chunk.expected_hash;
+            }
+            text.push_str(&chunk.text);
+        }
+        let hash = self.server.apply_config(text, expected_hash).await?;
+        Ok(Response::new(ApplyConfigResponse { hash }))
     }
 
     async fn add_bmp_server(

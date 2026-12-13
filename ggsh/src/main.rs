@@ -13,7 +13,6 @@
 // limitations under the License.
 
 mod cmd_bgp;
-mod cmd_config;
 mod cmd_configure;
 mod cmd_rpki;
 mod cmd_show;
@@ -32,8 +31,8 @@ use shell::{Service, Shell};
 
 #[tokio::main]
 async fn main() {
-    let (grpc_addrs, command, config_path) = parse_args();
-    let shell = Shell::new(grpc_addrs, command, config_path);
+    let (grpc_addrs, command) = parse_args();
+    let shell = Shell::new(grpc_addrs, command);
 
     if let Err(err) = shell.run().await {
         eprintln!("{}", err);
@@ -41,10 +40,9 @@ async fn main() {
     }
 }
 
-fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
+fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
     let mut args = std::env::args().skip(1);
     let mut bgp_addr: Option<String> = None;
-    let mut config_path = rogg::conf::fs::default_config_path();
     let mut runtime_dir_override: Option<PathBuf> = None;
     let mut command = Vec::new();
 
@@ -53,12 +51,6 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
             "--bgp-addr" => {
                 bgp_addr = Some(args.next().unwrap_or_else(|| {
                     eprintln!("{arg} requires a value");
-                    process::exit(1);
-                }));
-            }
-            "--config" => {
-                config_path = PathBuf::from(args.next().unwrap_or_else(|| {
-                    eprintln!("--config requires a value");
                     process::exit(1);
                 }));
             }
@@ -92,7 +84,7 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>, PathBuf) {
         Some(command)
     };
 
-    (grpc_addrs, command, config_path)
+    (grpc_addrs, command)
 }
 
 /// Read the rogg-bgpd runtime status file and turn its `grpc_addr` into a

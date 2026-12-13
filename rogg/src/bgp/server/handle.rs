@@ -23,13 +23,19 @@ use crate::bgp::rpki::vrp::{RpkiValidation, Vrp};
 use crate::bgp::table::{PathAttrs, Route, RouteKey};
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::conf::bgp::{BgpConfig, DefinedSetConfig, PeerConfig, RpkiCacheConfig, StatementConfig};
-use crate::conf::fs::SnapshotInfo;
 use crate::net::IpNetwork;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::UnboundedReceiverStream;
+
+/// A config text and its hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigSnapshot {
+    pub hash: String,
+    pub text: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -42,15 +48,14 @@ pub enum Error {
     AlreadyExists(String),
     /// The request is malformed or fails validation.
     InvalidArgument(String),
-    /// The request is valid but the server's state doesn't allow it, e.g. a
-    /// configure session holds the config lock.
+    /// The request is valid but the server's state doesn't allow it.
     FailedPrecondition(String),
+    /// The running config doesn't have the hash the caller expected.
+    Conflict(String),
     /// The config passed to `start` (or read from rogg.conf) is invalid.
     InvalidConfig(String),
     /// The BGP listener could not bind to the listen address.
     Bind(String, io::ErrorKind),
-    /// Rollback or a session op on a server built without rogg.conf.
-    NoConfigFile,
     Internal(String),
     /// The server is not running.
     Stopped,
@@ -69,7 +74,7 @@ impl fmt::Display for Error {
             | Error::Internal(msg) => write!(f, "{}", msg),
             Error::InvalidConfig(msg) => write!(f, "invalid config: {}", msg),
             Error::Bind(addr, kind) => write!(f, "failed to bind {}: {}", addr, kind),
-            Error::NoConfigFile => write!(f, "server was started without a config file"),
+            Error::Conflict(msg) => write!(f, "config changed: {}", msg),
             Error::Stopped => write!(f, "BGP server is not running"),
         }
     }
@@ -388,34 +393,24 @@ impl Server {
         .await
     }
 
-    /// The running config as rogg.conf text.
-    pub async fn running_config(&self) -> Result<String, Error> {
-        self.call(|response| MgmtOp::GetRunningConfig { response })
-            .await
+    /// The running config as `service bgp { ... }` text, with its hash.
+    pub async fn config(&self) -> Result<ConfigSnapshot, Error> {
+        self.call(|response| MgmtOp::GetConfig { response }).await
     }
 
-    /// Apply rogg.conf text. `session_uuid` must match the configure
-    /// session's lock file.
-    pub async fn commit_config(&self, text: String, session_uuid: String) -> Result<(), Error> {
-        self.call(|response| MgmtOp::CommitConfig {
+    /// Replace the whole config with `text`. With `expected_hash`, fails with
+    /// `Error::Conflict` unless the running config still has it. Returns
+    /// the new hash.
+    pub async fn apply_config(
+        &self,
+        text: String,
+        expected_hash: Option<String>,
+    ) -> Result<String, Error> {
+        self.call(|response| MgmtOp::ApplyConfig {
             text,
-            session_uuid,
+            expected_hash,
             response,
         })
         .await
-    }
-
-    pub async fn rollback_config(&self, index: u32, session_uuid: String) -> Result<(), Error> {
-        self.call(|response| MgmtOp::RollbackConfig {
-            index,
-            session_uuid,
-            response,
-        })
-        .await
-    }
-
-    pub async fn config_snapshots(&self) -> Result<Vec<SnapshotInfo>, Error> {
-        self.call(|response| MgmtOp::ListConfigSnapshots { response })
-            .await
     }
 }

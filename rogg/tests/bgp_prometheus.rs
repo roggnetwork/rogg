@@ -186,7 +186,7 @@ async fn test_prometheus_reconfigure() {
     let mut new_config = server.read_conf();
     new_config.telemetry = Some(prometheus_telemetry(port_b));
     server
-        .commit_config(new_config.to_conf_str())
+        .apply_config(new_config.to_conf_str())
         .await
         .expect("commit listen change");
     assert_metric(&server, "ConfigReloadSuccessCount", &[], &[]).await;
@@ -203,7 +203,7 @@ async fn test_prometheus_reconfigure() {
     let mut new_config = server.read_conf();
     new_config.telemetry = None;
     server
-        .commit_config(new_config.to_conf_str())
+        .apply_config(new_config.to_conf_str())
         .await
         .expect("commit telemetry removal");
 
@@ -225,7 +225,7 @@ async fn test_prometheus_bind_failure_retries_on_commit() {
     let mut new_config = server.read_conf();
     new_config.telemetry = Some(prometheus_telemetry(port));
     server
-        .commit_config(new_config.to_conf_str())
+        .apply_config(new_config.to_conf_str())
         .await
         .expect("commit with taken port");
     assert!(server.read_conf().telemetry.is_some());
@@ -235,7 +235,7 @@ async fn test_prometheus_bind_failure_retries_on_commit() {
     poll_until(
         || async {
             server
-                .commit_config(new_config.to_conf_str())
+                .apply_config(new_config.to_conf_str())
                 .await
                 .expect("commit again");
             scrape(port, "/metrics").await.is_some()

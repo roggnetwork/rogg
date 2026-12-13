@@ -12,7 +12,6 @@ rogg = { path = "../rogg" }
 tokio.workspace = true
 tonic.workspace = true
 prost.workspace = true
-uuid.workspace = true
 rustyline = { version = "15", features = ["derive"] }
 
 [dev-dependencies]

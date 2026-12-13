@@ -15,7 +15,7 @@ The daemon rewrites the file on every config change: a `ggsh` [configure mode](c
 
 All daemons share one `rogg.conf`, one `service` block each. A daemon rewrites only its own block and leaves the rest of the file as it is. Edit the file by hand only while the daemon is stopped: the next config change overwrites the block.
 
-The daemon writes its block in a canonical form and keeps its `#` comments: a comment stays above, or at the end of, the line it belongs to. A comment whose line is removed goes with it.
+The daemon writes its block in a canonical form. `#` comments inside the block are not kept.
 
 ## Files and Paths
 
