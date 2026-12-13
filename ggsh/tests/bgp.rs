@@ -312,7 +312,7 @@ exit
 }
 
 #[tokio::test]
-async fn imperative_save() {
+async fn imperative_call_saves() {
     let rogg = Rogg::new(SEED_EMPTY).await;
 
     rogg.client
@@ -325,13 +325,6 @@ async fn imperative_save() {
         )
         .await
         .expect("add_peer");
-
-    let session = rogg.session();
-    rogg.client
-        .save_config(session.uuid)
-        .await
-        .expect("save_config");
-    drop(session);
 
     let cfg = rogg.read_rogg_conf();
     assert!(

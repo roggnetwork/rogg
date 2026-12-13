@@ -12,20 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::config::{commit_config, save_config};
+use super::config::{change_config, commit_config};
 use super::metrics::STATS_TIMEOUT;
 use super::Error;
 use super::{
-    bmp_route_format, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse, GetPeersResponse, PeerInfo,
-    PolicyDirection, ResetType, Table,
+    bmp_route_format, AdminState, BgpServer, BmpOp, BmpPeerStats, GetPeerResponse,
+    GetPeersResponse, PeerInfo, PolicyDirection, ResetType, Table,
 };
 use crate::bgp::log::info;
 use crate::bgp::peer::{PeerOp, PeerStatistics};
-use crate::bgp::policy::sets::{
-    AsPathSet, CommunitySet, ExtCommunitySet, LargeCommunitySet, NeighborSet, PrefixMatch,
-    PrefixSet,
-};
-use crate::bgp::policy::{DefinedSetType, Policy};
+use crate::bgp::policy::DefinedSetType;
 use crate::bgp::table::{PathAttrs, Rib, Route, RouteKey};
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
@@ -37,10 +33,8 @@ use crate::conf::bgp::{
 use crate::net::IpNetwork;
 
 use crate::conf::fs::{list_snapshots, load_snapshot, SnapshotInfo, SNAPSHOT_COUNT};
-use regex::Regex;
 use std::fs::File;
 use std::net::{IpAddr, SocketAddr};
-use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
@@ -163,7 +157,6 @@ pub enum MgmtOp {
         family: AfiSafi,
         direction: PolicyDirection,
         policy_names: Vec<String>,
-        default_action: Option<crate::bgp::policy::PolicyResult>,
         response: oneshot::Sender<Result<(), Error>>,
     },
     SetPeerGracefulShutdown {
@@ -197,13 +190,6 @@ pub enum MgmtOp {
     /// operator (ggsh) into `<config>.lock` on `configure`.
     CommitConfig {
         text: String,
-        session_uuid: String,
-        response: oneshot::Sender<Result<(), Error>>,
-    },
-    /// Persist the daemon's current `self.config` to `rogg.conf`.
-    /// `CommitConfig` already persists; this exists for callers that
-    /// mutated state via AddPeer/etc. and want the result on disk.
-    SaveConfig {
         session_uuid: String,
         response: oneshot::Sender<Result<(), Error>>,
     },
@@ -246,10 +232,10 @@ impl BgpServer {
                 self.handle_remove_peer(addr, response, bind_addr).await;
             }
             MgmtOp::DisablePeer { addr, response } => {
-                self.handle_disable_peer(addr, response).await;
+                self.handle_disable_peer(addr, response, bind_addr).await;
             }
             MgmtOp::EnablePeer { addr, response } => {
-                self.handle_enable_peer(addr, response);
+                self.handle_enable_peer(addr, response, bind_addr).await;
             }
             MgmtOp::ResetPeer {
                 addr,
@@ -326,14 +312,15 @@ impl BgpServer {
                 self.handle_get_bmp_servers(response);
             }
             MgmtOp::AddDefinedSet { set, response } => {
-                self.handle_add_defined_set(set, response);
+                self.handle_add_defined_set(set, response, bind_addr).await;
             }
             MgmtOp::RemoveDefinedSet {
                 set_type,
                 name,
                 response,
             } => {
-                self.handle_remove_defined_set(set_type, name, response);
+                self.handle_remove_defined_set(set_type, name, response, bind_addr)
+                    .await;
             }
             MgmtOp::ListDefinedSets {
                 set_type,
@@ -347,10 +334,11 @@ impl BgpServer {
                 statements,
                 response,
             } => {
-                self.handle_add_policy(name, statements, response);
+                self.handle_add_policy(name, statements, response, bind_addr)
+                    .await;
             }
             MgmtOp::RemovePolicy { name, response } => {
-                self.handle_remove_policy(name, response);
+                self.handle_remove_policy(name, response, bind_addr).await;
             }
             MgmtOp::ListPolicies { name, response } => {
                 self.handle_list_policies(name, response);
@@ -360,7 +348,6 @@ impl BgpServer {
                 family,
                 direction,
                 policy_names,
-                default_action,
                 response,
             } => {
                 self.handle_set_policy_assignment(
@@ -368,16 +355,18 @@ impl BgpServer {
                     family,
                     direction,
                     policy_names,
-                    default_action,
                     response,
-                );
+                    bind_addr,
+                )
+                .await;
             }
             MgmtOp::SetPeerGracefulShutdown {
                 addr,
                 enabled,
                 response,
             } => {
-                self.handle_set_peer_graceful_shutdown(addr, enabled, response);
+                self.handle_set_peer_graceful_shutdown(addr, enabled, response, bind_addr)
+                    .await;
             }
             MgmtOp::AddRpkiCache { config, response } => {
                 self.handle_add_rpki_cache(config, response, bind_addr)
@@ -407,12 +396,6 @@ impl BgpServer {
             } => {
                 self.handle_commit_config(text, session_uuid, response, bind_addr)
                     .await;
-            }
-            MgmtOp::SaveConfig {
-                session_uuid,
-                response,
-            } => {
-                let _ = response.send(self.handle_save_config(&session_uuid));
             }
             MgmtOp::RollbackConfig {
                 index,
@@ -469,15 +452,6 @@ impl BgpServer {
         }
     }
 
-    fn handle_save_config(&self, session_uuid: &str) -> Result<(), Error> {
-        self.verify_session_uuid(session_uuid)?;
-        save_config(self)
-    }
-
-    /// Load `rogg.<index>.conf` from disk, parse it, run `commit_config`.
-    /// The rollback itself goes through the normal snapshot-rotate flow — the
-    /// current `rogg.conf` becomes the new `rogg.1.conf`, so a subsequent
-    /// rollback can recover from a bad rollback.
     async fn handle_rollback_config(
         &mut self,
         index: u32,
@@ -555,28 +529,21 @@ impl BgpServer {
             }
         };
         info!(peer_addr = %peer_ip, "adding peer via request");
-
         if self.peers.contains_key(&peer_ip) {
             let _ = response.send(Err(Error::PeerExists(peer_ip)));
             return;
         }
-
         config.address = peer_ip.to_string();
-        if let Err(e) = config.validate() {
-            let _ = response.send(Err(Error::InvalidArgument(e)));
-            return;
-        }
-
-        self.config.peers.push(config.clone());
-        self.spawn_and_start_peer(peer_ip, config, bind_addr);
-        let _ = response.send(Ok(()));
+        let mut new_config = self.config.clone();
+        new_config.peers.push(config);
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_peer(
         &mut self,
         peer_ip: IpAddr,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -586,68 +553,86 @@ impl BgpServer {
             }
         };
         info!(peer_ip = %peer_ip, "removing peer via request");
-
         if !self.peers.contains_key(&peer_ip) {
             let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
             return;
         }
-
-        self.shutdown_and_remove_peer(peer_ip).await;
-        self.config.remove_peer(peer_ip);
-        let _ = response.send(Ok(()));
+        let mut new_config = self.config.clone();
+        new_config.remove_peer(peer_ip);
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_disable_peer(
         &mut self,
         peer_ip: IpAddr,
         response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
+        let result = self
+            .change_peer_config(peer_ip, bind_addr, |peer| peer.admin_down = true)
+            .await;
+        let _ = response.send(result);
+    }
 
-        if !self.admin_stop_peer(peer_ip).await {
-            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
+    async fn handle_set_peer_graceful_shutdown(
+        &mut self,
+        peer_ip: IpAddr,
+        enabled: bool,
+        response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
+    ) {
+        let result = self
+            .change_peer_config(peer_ip, bind_addr, |peer| peer.graceful_shutdown = enabled)
+            .await;
+        let _ = response.send(result);
+    }
+
+    /// Clear admin-down, and start a session stopped at runtime (e.g. by
+    /// the max-prefix limit) even when the config doesn't change.
+    async fn handle_enable_peer(
+        &mut self,
+        peer_ip: IpAddr,
+        response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
+    ) {
+        let result = self
+            .change_peer_config(peer_ip, bind_addr, |peer| peer.admin_down = false)
+            .await;
+        if result.is_err() {
+            let _ = response.send(result);
             return;
         }
-        if let Some(cfg) = self.config.find_peer_mut(peer_ip) {
-            cfg.admin_down = true;
+        let stopped = self
+            .peers
+            .get(&peer_ip)
+            .is_some_and(|peer| peer.admin_state != AdminState::Up);
+        if stopped {
+            let passive = self
+                .config
+                .find_peer(peer_ip)
+                .is_some_and(|cfg| cfg.passive_mode);
+            self.admin_start_peer(peer_ip, passive);
         }
         let _ = response.send(Ok(()));
     }
 
-    fn handle_enable_peer(
+    /// Change one configured peer's config through `change_config`.
+    async fn change_peer_config(
         &mut self,
         peer_ip: IpAddr,
-        response: oneshot::Sender<Result<(), Error>>,
-    ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
-
-        let passive = self
-            .config
-            .find_peer(peer_ip)
-            .is_some_and(|cfg| cfg.passive_mode);
-
-        if !self.admin_start_peer(peer_ip, passive) {
-            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
-            return;
+        bind_addr: SocketAddr,
+        change: impl FnOnce(&mut PeerConfig),
+    ) -> Result<(), Error> {
+        let _lock = self.shared_config_lock()?;
+        if !self.peers.contains_key(&peer_ip) {
+            return Err(Error::PeerNotFound(peer_ip));
         }
-
-        if let Some(cfg) = self.config.find_peer_mut(peer_ip) {
-            cfg.admin_down = false;
-        }
-
-        let _ = response.send(Ok(()));
+        let mut new_config = self.config.clone();
+        let peer = new_config
+            .find_peer_mut(peer_ip)
+            .ok_or(Error::PeerNotFound(peer_ip))?;
+        change(peer);
+        change_config(self, new_config, bind_addr).await
     }
 
     async fn handle_reset_peer(
@@ -771,48 +756,6 @@ impl BgpServer {
         for afi_safi in afi_safis {
             self.resend_routes_to_peer(peer_ip, afi_safi.afi, afi_safi.safi);
         }
-        let _ = response.send(Ok(()));
-    }
-
-    fn handle_set_peer_graceful_shutdown(
-        &mut self,
-        peer_ip: IpAddr,
-        enabled: bool,
-        response: oneshot::Sender<Result<(), Error>>,
-    ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
-                return;
-            }
-        };
-
-        if !self.peers.contains_key(&peer_ip) {
-            let _ = response.send(Err(Error::PeerNotFound(peer_ip)));
-            return;
-        }
-
-        // Collect afi_safis before mutating so we avoid double-borrow.
-        let afi_safis: Vec<AfiSafi> = self
-            .peers
-            .get(&peer_ip)
-            .and_then(|p| p.established_conn())
-            .and_then(|conn| conn.capabilities.as_ref())
-            .map(|caps| caps.afi_safis())
-            .unwrap_or_default();
-
-        if let Some(cfg) = self.config.find_peer_mut(peer_ip) {
-            cfg.graceful_shutdown = enabled;
-        }
-        info!(%peer_ip, enabled, "set graceful_shutdown");
-
-        // Resend all routes so the updated community list is propagated.
-        // Same pattern as handle_reset_soft_out.
-        for afi_safi in afi_safis {
-            self.resend_routes_to_peer(peer_ip, afi_safi.afi, afi_safi.safi);
-        }
-
         let _ = response.send(Ok(()));
     }
 
@@ -952,7 +895,7 @@ impl BgpServer {
         addr: SocketAddr,
         statistics_timeout: Option<u64>,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -968,19 +911,19 @@ impl BgpServer {
             ))));
             return;
         }
-        self.config.bmp_servers.push(BmpConfig {
+        let mut new_config = self.config.clone();
+        new_config.bmp_servers.push(BmpConfig {
             address: addr.to_string(),
             statistics_timeout,
         });
-        self.spawn_single_bmp_task(addr, statistics_timeout);
-        let _ = response.send(Ok(()));
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_bmp_server(
         &mut self,
         addr: SocketAddr,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -996,11 +939,11 @@ impl BgpServer {
             ))));
             return;
         }
-        self.config
+        let mut new_config = self.config.clone();
+        new_config
             .bmp_servers
             .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
-        self.stop_single_bmp_task(addr);
-        let _ = response.send(Ok(()));
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     fn handle_get_bmp_servers(&self, response: oneshot::Sender<Result<Vec<String>, Error>>) {
@@ -1037,7 +980,7 @@ impl BgpServer {
         &mut self,
         config: RpkiCacheConfig,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1068,19 +1011,16 @@ impl BgpServer {
             ))));
             return;
         }
-        if let Err(e) = self.spawn_single_rpki_cache(&config) {
-            let _ = response.send(Err(Error::InvalidArgument(e)));
-            return;
-        }
-        self.config.rpki_caches.push(config);
-        let _ = response.send(Ok(()));
+        let mut new_config = self.config.clone();
+        new_config.rpki_caches.push(config);
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_remove_rpki_cache(
         &mut self,
         addr: SocketAddr,
         response: oneshot::Sender<Result<(), Error>>,
-        _bind_addr: SocketAddr,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1089,22 +1029,18 @@ impl BgpServer {
                 return;
             }
         };
-        let before = self.config.rpki_caches.len();
-        self.config
+        let mut new_config = self.config.clone();
+        new_config
             .rpki_caches
             .retain(|c| c.address.parse::<SocketAddr>().ok() != Some(addr));
-        if self.config.rpki_caches.len() == before {
+        if new_config.rpki_caches.len() == self.config.rpki_caches.len() {
             let _ = response.send(Err(Error::NotFound(format!(
                 "RPKI cache {} not found",
                 addr
             ))));
             return;
         }
-        if let Err(e) = self.stop_single_rpki_cache(addr) {
-            let _ = response.send(Err(Error::Internal(e)));
-            return;
-        }
-        let _ = response.send(Ok(()));
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     async fn handle_get_rpki_caches(
@@ -1148,10 +1084,11 @@ impl BgpServer {
         let _ = response.send(Ok((validation, covering)));
     }
 
-    fn handle_add_defined_set(
+    async fn handle_add_defined_set(
         &mut self,
         set: DefinedSetConfig,
         response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1160,181 +1097,36 @@ impl BgpServer {
                 return;
             }
         };
-        // Clone current defined sets (clone-on-write pattern)
-        let mut new_sets = (*self.policy_ctx.defined_sets).clone();
-
-        // Fail if set already exists
-        if new_sets.contains(defined_set_type(&set), set.name()) {
+        if self
+            .policy_ctx
+            .defined_sets
+            .contains(defined_set_type(&set), set.name())
+        {
             let _ = response.send(Err(Error::AlreadyExists(format!(
                 "defined set '{}' already exists",
                 set.name()
             ))));
             return;
         }
-
-        // Add the set - convert config to runtime type
-        match &set {
-            DefinedSetConfig::PrefixSet(config) => {
-                let mut prefix_matches = Vec::new();
-                for pm_config in &config.prefixes {
-                    match PrefixMatch::new(pm_config) {
-                        Ok(pm) => prefix_matches.push(pm),
-                        Err(e) => {
-                            let _ = response.send(Err(Error::InvalidArgument(format!(
-                                "invalid prefix: {}",
-                                e
-                            ))));
-                            return;
-                        }
-                    }
-                }
-                new_sets.prefix_sets.insert(
-                    config.name.clone(),
-                    PrefixSet {
-                        name: config.name.clone(),
-                        prefixes: prefix_matches,
-                    },
-                );
-            }
-            DefinedSetConfig::AsPathSet(config) => {
-                let mut regexes = Vec::new();
-                for pattern in &config.patterns {
-                    match Regex::new(pattern) {
-                        Ok(r) => regexes.push(r),
-                        Err(e) => {
-                            let _ = response.send(Err(Error::InvalidArgument(format!(
-                                "invalid regex '{}': {}",
-                                pattern, e
-                            ))));
-                            return;
-                        }
-                    }
-                }
-                new_sets.as_path_sets.insert(
-                    config.name.clone(),
-                    AsPathSet {
-                        name: config.name.clone(),
-                        patterns: regexes,
-                    },
-                );
-            }
-            DefinedSetConfig::CommunitySet(config) => {
-                let mut community_values = Vec::new();
-                for comm_str in &config.communities {
-                    match parse_community_str(comm_str) {
-                        Ok(val) => community_values.push(val),
-                        Err(e) => {
-                            let _ = response.send(Err(Error::InvalidArgument(format!(
-                                "invalid community: {}",
-                                e
-                            ))));
-                            return;
-                        }
-                    }
-                }
-                new_sets.community_sets.insert(
-                    config.name.clone(),
-                    CommunitySet {
-                        name: config.name.clone(),
-                        communities: community_values,
-                    },
-                );
-            }
-            DefinedSetConfig::ExtCommunitySet(config) => {
-                use crate::bgp::wire::ext_community::parse_extended_community;
-                let mut ext_community_values = Vec::new();
-                for ec_str in &config.ext_communities {
-                    match parse_extended_community(ec_str) {
-                        Ok(val) => ext_community_values.push(val),
-                        Err(e) => {
-                            let _ = response.send(Err(Error::InvalidArgument(format!(
-                                "invalid extended community: {}",
-                                e
-                            ))));
-                            return;
-                        }
-                    }
-                }
-                new_sets.ext_community_sets.insert(
-                    config.name.clone(),
-                    ExtCommunitySet {
-                        name: config.name.clone(),
-                        ext_communities: ext_community_values,
-                    },
-                );
-            }
-            DefinedSetConfig::NeighborSet(config) => {
-                let mut neighbor_addrs = Vec::new();
-                for addr_str in &config.neighbors {
-                    match IpAddr::from_str(addr_str) {
-                        Ok(addr) => neighbor_addrs.push(addr),
-                        Err(e) => {
-                            let _ = response.send(Err(Error::InvalidArgument(format!(
-                                "invalid IP address: {}",
-                                e
-                            ))));
-                            return;
-                        }
-                    }
-                }
-                new_sets.neighbor_sets.insert(
-                    config.name.clone(),
-                    NeighborSet {
-                        name: config.name.clone(),
-                        neighbors: neighbor_addrs,
-                    },
-                );
-            }
-            DefinedSetConfig::LargeCommunitySet(config) => {
-                use crate::bgp::wire::msg_update_types::parse_large_community;
-                let mut large_community_values = Vec::new();
-                for lc_str in &config.large_communities {
-                    match parse_large_community(lc_str) {
-                        Ok(val) => large_community_values.push(val),
-                        Err(e) => {
-                            let _ = response.send(Err(Error::InvalidArgument(format!(
-                                "invalid large community: {}",
-                                e
-                            ))));
-                            return;
-                        }
-                    }
-                }
-                new_sets.large_community_sets.insert(
-                    config.name.clone(),
-                    LargeCommunitySet {
-                        name: config.name.clone(),
-                        large_communities: large_community_values,
-                    },
-                );
-            }
-        }
-
-        // Replace the Arc (atomic update)
-        self.policy_ctx.defined_sets = Arc::new(new_sets);
-
-        // Mirror to self.config so SaveConfig persists the addition.
+        let mut new_config = self.config.clone();
+        let sets = &mut new_config.defined_sets;
         match set {
-            DefinedSetConfig::PrefixSet(c) => self.config.defined_sets.prefix_sets.push(c),
-            DefinedSetConfig::AsPathSet(c) => self.config.defined_sets.as_path_sets.push(c),
-            DefinedSetConfig::CommunitySet(c) => self.config.defined_sets.community_sets.push(c),
-            DefinedSetConfig::ExtCommunitySet(c) => {
-                self.config.defined_sets.ext_community_sets.push(c)
-            }
-            DefinedSetConfig::NeighborSet(c) => self.config.defined_sets.neighbor_sets.push(c),
-            DefinedSetConfig::LargeCommunitySet(c) => {
-                self.config.defined_sets.large_community_sets.push(c)
-            }
+            DefinedSetConfig::PrefixSet(c) => sets.prefix_sets.push(c),
+            DefinedSetConfig::AsPathSet(c) => sets.as_path_sets.push(c),
+            DefinedSetConfig::CommunitySet(c) => sets.community_sets.push(c),
+            DefinedSetConfig::ExtCommunitySet(c) => sets.ext_community_sets.push(c),
+            DefinedSetConfig::NeighborSet(c) => sets.neighbor_sets.push(c),
+            DefinedSetConfig::LargeCommunitySet(c) => sets.large_community_sets.push(c),
         }
-
-        let _ = response.send(Ok(()));
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
-    fn handle_remove_defined_set(
+    async fn handle_remove_defined_set(
         &mut self,
         set_type: DefinedSetType,
         name: String,
         response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1343,7 +1135,6 @@ impl BgpServer {
                 return;
             }
         };
-        // Check if any policy references this set
         for (policy_name, policy) in &self.policy_ctx.policies {
             if self.policy_references_set(policy, set_type, &name) {
                 let _ = response.send(Err(Error::FailedPrecondition(format!(
@@ -1354,49 +1145,20 @@ impl BgpServer {
                 return;
             }
         }
-
-        // Clone current defined sets (clone-on-write pattern)
-        let mut new_sets = (*self.policy_ctx.defined_sets).clone();
-
-        // Delete specific set (idempotent - succeed even if not found)
-        new_sets.remove(set_type, &name);
-        self.policy_ctx.defined_sets = Arc::new(new_sets);
-
-        // Mirror to self.config so SaveConfig persists the removal.
+        // Idempotent: succeeds even if the set doesn't exist.
+        let mut new_config = self.config.clone();
+        let sets = &mut new_config.defined_sets;
         match set_type {
-            DefinedSetType::PrefixSet => self
-                .config
-                .defined_sets
-                .prefix_sets
-                .retain(|s| s.name != name),
-            DefinedSetType::AsPathSet => self
-                .config
-                .defined_sets
-                .as_path_sets
-                .retain(|s| s.name != name),
-            DefinedSetType::CommunitySet => self
-                .config
-                .defined_sets
-                .community_sets
-                .retain(|s| s.name != name),
-            DefinedSetType::ExtCommunitySet => self
-                .config
-                .defined_sets
-                .ext_community_sets
-                .retain(|s| s.name != name),
-            DefinedSetType::NeighborSet => self
-                .config
-                .defined_sets
-                .neighbor_sets
-                .retain(|s| s.name != name),
-            DefinedSetType::LargeCommunitySet => self
-                .config
-                .defined_sets
-                .large_community_sets
-                .retain(|s| s.name != name),
+            DefinedSetType::PrefixSet => sets.prefix_sets.retain(|s| s.name != name),
+            DefinedSetType::AsPathSet => sets.as_path_sets.retain(|s| s.name != name),
+            DefinedSetType::CommunitySet => sets.community_sets.retain(|s| s.name != name),
+            DefinedSetType::ExtCommunitySet => sets.ext_community_sets.retain(|s| s.name != name),
+            DefinedSetType::NeighborSet => sets.neighbor_sets.retain(|s| s.name != name),
+            DefinedSetType::LargeCommunitySet => {
+                sets.large_community_sets.retain(|s| s.name != name)
+            }
         }
-
-        let _ = response.send(Ok(()));
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     fn handle_list_defined_sets(
@@ -1497,11 +1259,12 @@ impl BgpServer {
         let _ = response.send(Ok(results));
     }
 
-    fn handle_add_policy(
+    async fn handle_add_policy(
         &mut self,
         name: String,
         statements: Vec<StatementConfig>,
         response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
     ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
@@ -1510,7 +1273,6 @@ impl BgpServer {
                 return;
             }
         };
-        // Reject policy names starting with underscore (reserved for built-in policies)
         if name.starts_with('_') {
             let _ = response.send(Err(Error::InvalidArgument(
                 "policy names cannot start with underscore (reserved for built-in policies)"
@@ -1518,47 +1280,28 @@ impl BgpServer {
             )));
             return;
         }
-
-        // Build PolicyDefinitionConfig directly from received statements
         let policy_def = PolicyDefinitionConfig {
             name: name.clone(),
             statements,
         };
-
-        // Build Policy from definition using current defined_sets
-        match Policy::from_config(&policy_def, &self.policy_ctx.defined_sets) {
-            Ok(policy) => {
-                self.policy_ctx
-                    .policies
-                    .insert(name.clone(), Arc::new(policy));
-                // Mirror to self.config: replace existing or append.
-                if let Some(existing) = self
-                    .config
-                    .policy_definitions
-                    .iter_mut()
-                    .find(|p| p.name == name)
-                {
-                    *existing = policy_def;
-                } else {
-                    self.config.policy_definitions.push(policy_def);
-                }
-                // Routes already exchanged are re-evaluated on the next soft reset.
-                let peer_ips: Vec<IpAddr> = self.peers.keys().copied().collect();
-                for peer_ip in peer_ips {
-                    self.refresh_peer_policies(peer_ip);
-                }
-                let _ = response.send(Ok(()));
-            }
-            Err(e) => {
-                let _ = response.send(Err(Error::InvalidArgument(format!(
-                    "failed to build policy: {}",
-                    e
-                ))));
-            }
+        let mut new_config = self.config.clone();
+        match new_config
+            .policy_definitions
+            .iter_mut()
+            .find(|p| p.name == name)
+        {
+            Some(existing) => *existing = policy_def,
+            None => new_config.policy_definitions.push(policy_def),
         }
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
-    fn handle_remove_policy(&mut self, name: String, response: oneshot::Sender<Result<(), Error>>) {
+    async fn handle_remove_policy(
+        &mut self,
+        name: String,
+        response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
+    ) {
         let _lock = match self.shared_config_lock() {
             Ok(f) => f,
             Err(e) => {
@@ -1578,11 +1321,10 @@ impl BgpServer {
             ))));
             return;
         }
-
-        // Idempotent - succeed even if policy doesn't exist
-        self.policy_ctx.policies.remove(&name);
-        self.config.policy_definitions.retain(|p| p.name != name);
-        let _ = response.send(Ok(()));
+        // Idempotent: succeeds even if the policy doesn't exist.
+        let mut new_config = self.config.clone();
+        new_config.policy_definitions.retain(|p| p.name != name);
+        let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
     fn handle_list_policies(
@@ -1613,49 +1355,41 @@ impl BgpServer {
         let _ = response.send(Ok(results));
     }
 
-    fn handle_set_policy_assignment(
+    async fn handle_set_policy_assignment(
         &mut self,
         peer_addr: IpAddr,
         family: AfiSafi,
         direction: PolicyDirection,
         policy_names: Vec<String>,
-        _default_action: Option<crate::bgp::policy::PolicyResult>,
         response: oneshot::Sender<Result<(), Error>>,
+        bind_addr: SocketAddr,
     ) {
-        let _lock = match self.shared_config_lock() {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = response.send(Err(e));
+        for name in &policy_names {
+            if !self.policy_ctx.policies.contains_key(name) {
+                let _ = response.send(Err(Error::NotFound(format!("policy '{}' not found", name))));
                 return;
             }
-        };
-
-        if let Some(name) = policy_names
-            .iter()
-            .find(|name| !self.policy_ctx.policies.contains_key(*name))
-        {
-            let _ = response.send(Err(Error::NotFound(format!("policy '{}' not found", name))));
-            return;
         }
-
-        if !self.peers.contains_key(&peer_addr) {
-            let _ = response.send(Err(Error::PeerNotFound(peer_addr)));
-            return;
-        }
-
-        // Persist the assignment in the peer's per-family config so it
-        // survives session reconnections. Auto-create the family entry if
-        // the peer didn't have one for this (afi, safi) yet.
-        if let Some(cfg) = self.config.find_peer_mut(peer_addr) {
-            let entry = afi_safi_entry_mut(&mut cfg.afi_safis, family.afi, family.safi);
-            match direction {
-                PolicyDirection::Import => entry.import_policy = policy_names,
-                PolicyDirection::Export => entry.export_policy = policy_names,
+        // A family is a capability in OPEN, so a policy call doesn't add one.
+        if let Some(peer) = self.config.find_peer(peer_addr) {
+            if !peer.advertised_afi_safis().contains(&family) {
+                let _ = response.send(Err(Error::FailedPrecondition(format!(
+                    "family {} {} not configured for peer {}",
+                    family.afi, family.safi, peer_addr
+                ))));
+                return;
             }
         }
-        self.refresh_peer_policies(peer_addr);
-
-        let _ = response.send(Ok(()));
+        let result = self
+            .change_peer_config(peer_addr, bind_addr, |peer| {
+                let entry = afi_safi_entry_mut(&mut peer.afi_safis, family.afi, family.safi);
+                match direction {
+                    PolicyDirection::Import => entry.import_policy = policy_names,
+                    PolicyDirection::Export => entry.export_policy = policy_names,
+                }
+            })
+            .await;
+        let _ = response.send(result);
     }
 
     fn adj_rib_in_count(&self, peer_ip: IpAddr) -> u64 {
@@ -1766,30 +1500,6 @@ impl BgpServer {
 
         false
     }
-}
-
-/// Parse community string in format "65000:100" or decimal
-fn parse_community_str(s: &str) -> Result<u32, String> {
-    // Try decimal format first
-    if let Ok(val) = s.parse::<u32>() {
-        return Ok(val);
-    }
-
-    // Try "65000:100" format
-    if let Some((high, low)) = s.split_once(':') {
-        let high_val = high
-            .parse::<u16>()
-            .map_err(|_| format!("invalid high part '{}'", high))?;
-        let low_val = low
-            .parse::<u16>()
-            .map_err(|_| format!("invalid low part '{}'", low))?;
-        return Ok((high_val as u32) << 16 | (low_val as u32));
-    }
-
-    Err(format!(
-        "invalid community format '{}' (expected '65000:100' or decimal)",
-        s
-    ))
 }
 
 /// Send initial BMP messages for existing peers after BMP server connects.

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp::peer::BgpState;
-use crate::bgp::policy::{DefinedSetType, PolicyResult};
+use crate::bgp::policy::DefinedSetType;
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::server::parse_prefix_and_nexthop;
 use crate::bgp::server::{
@@ -104,8 +104,6 @@ use super::proto::{
     Route as ProtoRoute,
     RpkiCacheInfo,
     RpkiVrp,
-    SaveConfigRequest,
-    SaveConfigResponse,
     SessionConfig as ProtoSessionConfig,
     SetPeerGracefulShutdownRequest,
     SetPeerGracefulShutdownResponse,
@@ -1008,18 +1006,6 @@ impl BgpService for BgpGrpcService {
         Ok(Response::new(CommitConfigResponse { ok, error }))
     }
 
-    async fn save_config(
-        &self,
-        request: Request<SaveConfigRequest>,
-    ) -> Result<Response<SaveConfigResponse>, Status> {
-        let inner = request.into_inner();
-        let (ok, error) = reply(
-            self.server.save_config(inner.session_uuid).await,
-            String::new,
-        );
-        Ok(Response::new(SaveConfigResponse { ok, error }))
-    }
-
     async fn rollback_config(
         &self,
         request: Request<RollbackConfigRequest>,
@@ -1322,23 +1308,9 @@ impl BgpService for BgpGrpcService {
             .map_err(|_| Status::invalid_argument(format!("unknown SAFI {}", inner.safi)))?;
         let family = AfiSafi::new(afi, safi);
 
-        let default_action = inner
-            .default_action
-            .as_ref()
-            .map(|action| match action.as_str() {
-                "accept" => PolicyResult::Accept,
-                _ => PolicyResult::Reject,
-            });
-
         let (success, message) = reply(
             self.server
-                .set_policy_assignment(
-                    peer_addr,
-                    family,
-                    direction,
-                    inner.policy_names,
-                    default_action,
-                )
+                .set_policy_assignment(peer_addr, family, direction, inner.policy_names)
                 .await,
             || "policy assignment set".to_string(),
         );

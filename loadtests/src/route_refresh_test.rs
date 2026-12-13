@@ -116,7 +116,6 @@ async fn connect_flooder(
                 safi: 1,
                 direction: direction.to_string(),
                 policy_names: vec!["accept-all".to_string()],
-                default_action: None,
             })
             .await
             .unwrap();

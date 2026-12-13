@@ -121,17 +121,8 @@ async fn test_add_peer_success() {
     let peer_addr = server2.address.to_string();
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.address == peer_addr),
-        "rogg.conf must NOT contain new peer until SaveConfig; got {:?}",
-        conf.peers.iter().map(|p| &p.address).collect::<Vec<_>>()
-    );
-
-    server1.save_config().await.unwrap();
-    let conf = server1.read_conf();
-    assert!(
         conf.peers.iter().any(|p| p.address == peer_addr),
-        "rogg.conf peers should include {} after save_config; got {:?}",
-        peer_addr,
+        "AddPeer saves the peer to rogg.conf; got {:?}",
         conf.peers.iter().map(|p| &p.address).collect::<Vec<_>>()
     );
 }
@@ -152,12 +143,8 @@ async fn test_server_without_config_file() {
     )
     .await;
 
-    let err = server1
-        .client
-        .save_config(uuid::Uuid::new_v4())
-        .await
-        .unwrap_err();
-    assert!(err.message().contains("without a config file"));
+    // Changes stay in memory: no file is written.
+    assert!(!server1.rogg_conf_exists());
 }
 
 #[tokio::test]
@@ -200,7 +187,7 @@ async fn test_bgp_handle() {
             })
             .await
             .unwrap_err(),
-            ApiError::InvalidArgument("unsupported family: ipv4 multicast".into()),
+            ApiError::InvalidArgument("peer 192.0.2.1: unsupported family: ipv4 multicast".into()),
         ),
         (
             bgp.peer(unknown).await.unwrap_err(),
@@ -213,14 +200,6 @@ async fn test_bgp_handle() {
         (
             bgp.routes(Table::AdjIn(unknown), None).await.unwrap_err(),
             ApiError::PeerNotFound(unknown),
-        ),
-        (
-            bgp.save_config(uuid::Uuid::new_v4().to_string())
-                .await
-                .unwrap_err(),
-            ApiError::FailedPrecondition(
-                "no active configure session (lock file missing or empty)".into(),
-            ),
         ),
     ];
     for (got, want) in errors {
@@ -310,16 +289,8 @@ async fn test_remove_peer_success() {
     assert_eq!(peers.len(), 1);
     let conf = server1.read_conf();
     assert!(
-        !conf.peers.iter().any(|p| p.address == peer_addr),
-        "rogg.conf must NOT contain peer until SaveConfig; got {:?}",
-        conf.peers.iter().map(|p| &p.address).collect::<Vec<_>>()
-    );
-
-    server1.save_config().await.unwrap();
-    let conf = server1.read_conf();
-    assert!(
         conf.peers.iter().any(|p| p.address == peer_addr),
-        "rogg.conf should contain peer after save"
+        "rogg.conf contains the added peer"
     );
 
     server1.remove_peer(&server2).await;
@@ -327,15 +298,8 @@ async fn test_remove_peer_success() {
     assert_eq!(peers.len(), 0);
     let conf = server1.read_conf();
     assert!(
-        conf.peers.iter().any(|p| p.address == peer_addr),
-        "rogg.conf still contains peer until next SaveConfig"
-    );
-
-    server1.save_config().await.unwrap();
-    let conf = server1.read_conf();
-    assert!(
         !conf.peers.iter().any(|p| p.address == peer_addr),
-        "rogg.conf should not contain peer after save"
+        "RemovePeer removes the peer from rogg.conf"
     );
 }
 
@@ -655,8 +619,7 @@ async fn test_disable_enable_peer() {
     )
     .await;
 
-    // Disable persists across SaveConfig: rogg.conf records admin_down = true.
-    server1.save_config().await.unwrap();
+    // Disable is saved: rogg.conf records admin_down = true.
     let conf = server1.read_conf();
     let saved = conf
         .peers
@@ -696,8 +659,7 @@ async fn test_disable_enable_peer() {
     )
     .await;
 
-    // Enable persists too: rogg.conf clears admin_down.
-    server1.save_config().await.unwrap();
+    // Enable is saved too: rogg.conf clears admin_down.
     let conf = server1.read_conf();
     let saved = conf
         .peers
@@ -1725,15 +1687,13 @@ const SNAPSHOT_COUNT: u32 = 10;
 /// Drive a fresh commit by adding one more BMP server; each call produces a
 /// distinct config diff so snapshot rotation can be observed.
 async fn commit_once(server: &TestServer, port: u16) {
-    // Imperative AddBmpServer no longer persists; pair it with SaveConfig so
-    // each call exercises the same rotate-snapshot + atomic-write pipeline as
-    // before.
+    // AddBmpServer saves through the same rotate-snapshot + atomic-write
+    // path as a commit.
     server
         .client
         .add_bmp_server(format!("127.0.0.1:{}", port), None)
         .await
         .expect("add bmp server");
-    server.save_config().await.expect("save config");
 }
 
 #[tokio::test]
@@ -2072,24 +2032,62 @@ async fn test_commit_admin_down() {
     }
 }
 
+/// Every call that changes config saves it, so a restart from rogg.conf
+/// keeps the change.
 #[tokio::test]
-async fn test_save_config_rotates_snapshot() {
-    // Calling save twice rotates the prior rogg.conf into rogg.1.conf,
-    // exercising the same persist pipeline as commit but without going
-    // through reconfigure.
-    let server = start_test_server(test_config(65001, 1)).await;
+async fn test_config_calls_save_to_rogg_conf() {
+    let (server1, server2) = setup_two_peered_servers(PeerConfig::default()).await;
+    let peer = server2.address.to_string();
+    let client = &server1.client;
 
-    server.save_config().await.expect("first save");
-    assert!(
-        server.snapshot_exists(1),
-        "save rotates startup file into .1"
+    client
+        .add_bmp_server("127.0.0.1:11700".to_string(), None)
+        .await
+        .unwrap();
+    client
+        .add_rpki_cache(AddRpkiCacheRequest {
+            address: "10.0.0.2:323".to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    apply_export_prefix_reject_policy(&server1, &peer, "blocked", vec![("10.1.0.0/24", None)])
+        .await;
+    client
+        .set_peer_graceful_shutdown(peer.clone(), true)
+        .await
+        .unwrap();
+
+    let saved = BgpConfig::from_conf_file(&server1.config_path()).unwrap();
+    assert_eq!(saved.bmp_servers[0].address, "127.0.0.1:11700");
+    assert_eq!(saved.rpki_caches[0].address, "10.0.0.2:323");
+    assert!(saved
+        .defined_sets
+        .prefix_sets
+        .iter()
+        .any(|set| set.name == "blocked"));
+    assert!(saved
+        .policy_definitions
+        .iter()
+        .any(|policy| policy.name == "blocked"));
+    let saved_peer = saved.find_peer(server2.address).unwrap();
+    assert!(saved_peer.graceful_shutdown);
+    assert_eq!(
+        saved_peer.export_policy_for(Afi::Ipv4, Safi::Unicast),
+        ["blocked".to_string()]
     );
 
-    let conf = server.read_conf();
-    assert_eq!(conf.asn, 65001);
-
-    server.save_config().await.expect("second save");
-    assert!(server.snapshot_exists(2), "second save shifts .1 -> .2");
+    client
+        .remove_bmp_server("127.0.0.1:11700".to_string())
+        .await
+        .unwrap();
+    client
+        .remove_rpki_cache("10.0.0.2:323".to_string())
+        .await
+        .unwrap();
+    let saved = BgpConfig::from_conf_file(&server1.config_path()).unwrap();
+    assert!(saved.bmp_servers.is_empty());
+    assert!(saved.rpki_caches.is_empty());
 }
 
 /// Opens the lock file with EX flock held for as long as the returned
@@ -2143,19 +2141,13 @@ async fn test_add_peer_blocked_by_session_lock_then_resumes() {
 }
 
 #[tokio::test]
-async fn test_save_and_commit_uuid_check() {
+async fn test_commit_uuid_check() {
     let server = start_test_server(test_config(65001, 1)).await;
     let real = rogg::conf::fs::make_session_uuid();
     let other = rogg::conf::fs::make_session_uuid();
     let text = || server.read_conf().to_conf_str();
 
     // No session: any UUID rejected.
-    let save_err = server.client.save_config(other).await.unwrap_err();
-    assert!(
-        save_err.message().contains("no active configure session"),
-        "save no-session: got {}",
-        save_err.message()
-    );
     let commit_err = server
         .client
         .commit_config(text(), other)
@@ -2169,12 +2161,6 @@ async fn test_save_and_commit_uuid_check() {
 
     // Session held with `real`: wrong UUID rejected.
     let _held = hold_exclusive_lock_with_uuid(&server, Some(real));
-    let save_err = server.client.save_config(other).await.unwrap_err();
-    assert!(
-        save_err.message().contains("session UUID mismatch"),
-        "save mismatch: got {}",
-        save_err.message()
-    );
     let commit_err = server
         .client
         .commit_config(text(), other)
