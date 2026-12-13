@@ -40,7 +40,7 @@ use crate::conf::bgp::{BgpConfig, TelemetrySink};
 use crate::conf::fs::{write_service_block, WRITE_LOCK_TIMEOUT};
 use crate::conf::language::{remove_stmts, set_stmt};
 use crate::conf::language_bgp::{
-    is_printable_name, AsSegment, AsSegmentType, BgpServiceBody, BodyStmt, LsAttrItem, LsLinkBlock,
+    is_printable_word, AsSegment, AsSegmentType, BgpServiceBody, BodyStmt, LsAttrItem, LsLinkBlock,
     LsNlriKind, LsNodeBlock, LsPrefixBlock, LsTlvEntry, OriginateLsBlock, OriginateLsRoute,
     OriginateRoute, RouteOrigin, Setting,
 };
@@ -769,7 +769,7 @@ fn attr_item(tlv: &LsAttrTlv) -> LsAttrItem {
         LsAttrTlv::Node(node) => match node {
             NodeAttrTlv::FlagBits(val) => LsAttrItem::NodeFlags(*val),
             NodeAttrTlv::Opaque(val) => LsAttrItem::NodeOpaque(val.clone()),
-            NodeAttrTlv::Name(val) if is_printable_name(val) => LsAttrItem::NodeName(val.clone()),
+            NodeAttrTlv::Name(val) if is_printable_word(val) => LsAttrItem::NodeName(val.clone()),
             NodeAttrTlv::Name(val) => raw_name(LsAttrTlvType::NodeName, val),
             NodeAttrTlv::IsisAreaId(val) => LsAttrItem::IsisAreaId(val.clone()),
             NodeAttrTlv::Ipv4RouterId(val) => LsAttrItem::LocalIpv4RouterId(*val),
@@ -790,7 +790,7 @@ fn attr_item(tlv: &LsAttrTlv) -> LsAttrItem {
             LinkAttrTlv::IgpMetric(val) => LsAttrItem::IgpMetric(*val),
             LinkAttrTlv::Srlg(val) => LsAttrItem::Srlg(val.clone()),
             LinkAttrTlv::Opaque(val) => LsAttrItem::LinkOpaque(val.clone()),
-            LinkAttrTlv::Name(val) if is_printable_name(val) => LsAttrItem::LinkName(val.clone()),
+            LinkAttrTlv::Name(val) if is_printable_word(val) => LsAttrItem::LinkName(val.clone()),
             LinkAttrTlv::Name(val) => raw_name(LsAttrTlvType::LinkName, val),
         },
         LsAttrTlv::Prefix(prefix) => match prefix {
