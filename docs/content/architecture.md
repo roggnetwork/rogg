@@ -241,7 +241,11 @@ peer task owns both and picks one:
 A malformed attribute doesn't reset the session:
 
 - Bad ORIGIN, AS_PATH, NEXT_HOP and similar: the routes in the UPDATE are
-  treated as withdrawn.
+  treated as withdrawn. So is an MP_REACH_NLRI next hop that can't be a
+  host, like `::` or a multicast address (RFC 4760 Section 3, RFC 4271
+  Section 6.3). `::` followed by a link-local address is accepted. A next
+  hop of the wrong length still resets the session, as we can't find the
+  NLRI after it (RFC 7606 Section 7.11).
 - Most bad optional attributes: the attribute is dropped and the route
   kept.
 - LOCAL_PREF from an eBGP peer is ignored.

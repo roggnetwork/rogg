@@ -214,21 +214,18 @@ async fn test_max_prefix_over_limit_keeps_accepted_prefixes() {
 
         server1.add_peer(&server2).await;
         server2
-            .client
-            .add_peer(
-                "127.0.0.1".to_string(),
-                Some(SessionConfig {
-                    port: Some(server1.bgp_port as u32),
+            .add_peer_with_config(
+                &server1,
+                SessionConfig {
                     max_prefix: Some(MaxPrefixSetting {
                         limit: 2,
                         action: action as i32,
                     }),
                     allow_automatic_stop,
                     ..Default::default()
-                }),
+                },
             )
-            .await
-            .expect("Failed to add peer");
+            .await;
         apply_permit_all_routes(&server1, &server2).await;
         poll_until(
             || async { verify_peers(&server2, vec![server1.to_peer(BgpState::Established)]).await },
