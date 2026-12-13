@@ -718,25 +718,34 @@ async fn test_addpath_graceful_restart_stale_sweep() {
 }
 
 /// ADD-PATH must be negotiated per AFI/SAFI: path_id only on the AFI that was negotiated.
-/// Tests both directions: ADD-PATH for IPv4-only and IPv6-only.
+/// Entries from multiple ADD-PATH capabilities are merged.
 #[tokio::test]
 async fn test_addpath_per_afi_safi_negotiation() {
     let cases = [
         (
             "ipv4_only",
-            build_addpath_capability_ipv4_unicast(),
+            vec![build_addpath_capability_ipv4_unicast()],
             true,  // v4 has path_id
             false, // v6 does not
         ),
         (
             "ipv6_only",
-            build_addpath_capability_ipv6_unicast(),
+            vec![build_addpath_capability_ipv6_unicast()],
             false, // v4 does not
             true,  // v6 has path_id
         ),
+        (
+            "both_separate_caps",
+            vec![
+                build_addpath_capability_ipv4_unicast(),
+                build_addpath_capability_ipv6_unicast(),
+            ],
+            true,
+            true,
+        ),
     ];
 
-    for (name, addpath_cap, expect_v4_path_id, expect_v6_path_id) in cases {
+    for (name, addpath_caps, expect_v4_path_id, expect_v6_path_id) in cases {
         let server = start_test_server(bgp_config(
             65001,
             "127.0.0.1:0",
@@ -761,17 +770,13 @@ async fn test_addpath_per_afi_safi_negotiation() {
             .await
             .unwrap();
 
-        // FakePeer: MP for both v4+v6, ADD-PATH for one AFI only
-        fake.accept_and_handshake(
-            65001,
-            Ipv4Addr::new(2, 2, 2, 2),
-            Some(vec![
-                build_multiprotocol_capability_ipv4_unicast(),
-                build_multiprotocol_capability_ipv6_unicast(),
-                addpath_cap,
-            ]),
-        )
-        .await;
+        let mut caps = vec![
+            build_multiprotocol_capability_ipv4_unicast(),
+            build_multiprotocol_capability_ipv6_unicast(),
+        ];
+        caps.extend(addpath_caps);
+        fake.accept_and_handshake(65001, Ipv4Addr::new(2, 2, 2, 2), Some(caps))
+            .await;
 
         poll_until(
             || async {
