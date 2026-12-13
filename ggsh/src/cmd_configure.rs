@@ -973,6 +973,7 @@ fn flatten(root: &Root) -> Vec<String> {
             | BodyStmt::CommunitySet(_)
             | BodyStmt::ExtCommunitySet(_)
             | BodyStmt::LargeCommunitySet(_)
+            | BodyStmt::TunnelSet(_)
             | BodyStmt::OriginateLs(_) => {}
         }
     }

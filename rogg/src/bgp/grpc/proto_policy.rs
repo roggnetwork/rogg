@@ -137,6 +137,9 @@ pub(super) fn proto_to_statement_config(
             ls_instance_id: c.ls_instance_id,
             ls_node_as: c.ls_node_as,
             ls_node_router_id: c.ls_node_router_id,
+            match_tunnel_encap: None,
+            match_tunnel_type: None,
+            match_tunnel_color: None,
         }
     });
 
@@ -153,6 +156,7 @@ pub(super) fn proto_to_statement_config(
             .collect(),
         ext_community: Vec::new(),
         large_community: Vec::new(),
+        tunnel_encap: None,
         set_rpki_state: a
             .set_rpki_state
             .and_then(|v| match ProtoRpkiValidation::try_from(v) {

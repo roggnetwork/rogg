@@ -62,6 +62,8 @@ A `tunnel-set` is not matched against: it lists the tunnels that `set tunnel-enc
 | `protocol <ipv4\|ipv6>` | Allowed payload, may repeat. Both when absent. |
 | `ds <N>` | DS byte of the outer IP header. |
 
+An endpoint in a special-purpose block that can't be a destination (RFC 6890, such as loopback or documentation addresses) is a config error. A `tunnel-set` can't be named `remove` or `remove-type`.
+
 See [Tunnel Encapsulation](tunnel-encapsulation.md).
 
 ## Policy Blocks
@@ -116,7 +118,7 @@ Each kind of `match` clause can appear once per statement. To require several co
 | `match community <AA:NN>` | Inline community match. |
 | `match rpki <valid\|invalid\|not-found>` | RFC 8097 origin validation state. |
 | `match tunnel-encap` | Route has a tunnel (Tunnel Encapsulation attribute or Encapsulation extended community). |
-| `match tunnel-type <ip-in-ip\|N>` | Route has a tunnel of this type, IP-in-IP or any type number. |
+| `match tunnel-type ip-in-ip` | Route has an IP-in-IP tunnel. |
 | `match tunnel-color <N>` | Route has an IP-in-IP tunnel with this color. |
 | `match afi-safi <afi-safi>` | |
 | `match ls-nlri-type <type>` | BGP-LS NLRI type. |
@@ -145,7 +147,7 @@ The `any` / `all` / `invert` modifier on set matches:
 | `set rpki-state <valid\|invalid\|not-found>` | Override RPKI state. |
 | `set tunnel-encap <tunnel-set>` | Replace the route's tunnels with those of a `tunnel-set`. |
 | `set tunnel-encap remove` | Remove all tunnels: the attribute and Encapsulation extended communities. |
-| `set tunnel-encap remove-type <ip-in-ip\|N>` | Remove tunnels of one type, any type number. |
+| `set tunnel-encap remove-type ip-in-ip` | Remove IP-in-IP tunnels. |
 
 ### Disposition
 
