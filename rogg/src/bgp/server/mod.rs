@@ -63,7 +63,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -169,6 +169,8 @@ pub struct GetPeersResponse {
     pub admin_state: AdminState,
     pub import_policies: Vec<String>,
     pub export_policies: Vec<String>,
+    /// When the session reached Established.
+    pub established_at: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +181,8 @@ pub struct GetPeerResponse {
     pub admin_state: AdminState,
     pub import_policies: Vec<String>,
     pub export_policies: Vec<String>,
+    /// When the session reached Established.
+    pub established_at: Option<SystemTime>,
     pub statistics: PeerStatistics,
     pub config: PeerConfig,
 }
@@ -276,6 +280,8 @@ pub struct ConnectionState {
     /// When this connection entered its current state. None until the first
     /// state change.
     pub state_changed_at: Option<Instant>,
+    /// Wall-clock time the session reached Established. None when it isn't.
+    pub established_at: Option<SystemTime>,
     /// The peer task's session number.
     pub session: u64,
 }
@@ -290,6 +296,7 @@ impl ConnectionState {
         self.conn_info = None;
         self.capabilities = None;
         self.state_changed_at = Some(Instant::now());
+        self.established_at = None;
     }
 
     pub fn supports_four_octet_asn(&self) -> bool {

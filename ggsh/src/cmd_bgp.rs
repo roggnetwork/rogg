@@ -19,6 +19,7 @@ use rogg::bgp::grpc::proto::{
     LsProtocolId, Path, RibType, Route,
 };
 use rogg::bgp::grpc::BgpClient;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub async fn show_summary(client: &BgpClient) -> Result<(), Box<dyn std::error::Error>> {
     let info = client.get_server_info().await?;
@@ -141,6 +142,11 @@ pub async fn show_peer(
             println!(
                 "  Admin State:    {}",
                 format_admin_state(peer.admin_state())
+            );
+            println!(
+                "  Uptime:         {}",
+                peer.established_at_ms
+                    .map_or("-".to_string(), format_uptime)
             );
 
             if !peer.import_policies.is_empty() {
@@ -372,6 +378,21 @@ fn print_routes(routes: &[Route]) {
     println!("\nTotal routes: {}", routes.len());
 }
 
+/// Time since `established_at_ms`, as `[Nd ]hh:mm:ss`.
+fn format_uptime(established_at_ms: u64) -> String {
+    let established = UNIX_EPOCH + Duration::from_millis(established_at_ms);
+    let secs = SystemTime::now()
+        .duration_since(established)
+        .map_or(0, |uptime| uptime.as_secs());
+    let (days, hours, mins, secs) = (secs / 86400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    let hms = format!("{:02}:{:02}:{:02}", hours, mins, secs);
+    if days > 0 {
+        format!("{}d {}", days, hms)
+    } else {
+        hms
+    }
+}
+
 fn format_admin_state(state: AdminState) -> &'static str {
     match state {
         AdminState::Up => "Up",
@@ -550,4 +571,29 @@ fn format_large_community(lc: &LargeCommunity) -> String {
         "{}:{}:{}",
         lc.global_admin, lc.local_data_1, lc.local_data_2
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_uptime() {
+        let now_ms = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+        };
+        let cases = [
+            (0, "00:00:00"),
+            (3_723, "01:02:03"),
+            (2 * 86_400 + 5, "2d 00:00:05"),
+        ];
+        for (ago_secs, expected) in cases {
+            assert_eq!(format_uptime(now_ms() - ago_secs * 1000), expected);
+        }
+        // A time in the future reads as zero.
+        assert_eq!(format_uptime(now_ms() + 60_000), "00:00:00");
+    }
 }

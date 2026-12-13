@@ -36,7 +36,7 @@ use crate::telemetry::{MetricRecord, Unit};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 // Server operations sent from peer tasks to the main server loop
@@ -257,6 +257,7 @@ impl BgpServer {
         peer.conn.state = state;
         peer.conn.session = session;
         peer.conn.state_changed_at = Some(Instant::now());
+        peer.conn.established_at = (state == BgpState::Established).then(SystemTime::now);
         info!(%peer_ip, ?state, "peer state changed");
 
         // When peer becomes Established, send BMP PeerUp and propagate all routes

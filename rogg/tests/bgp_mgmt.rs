@@ -599,6 +599,9 @@ async fn test_disable_enable_peer() {
         &[],
     )
     .await;
+    let established_at = server1.client.get_peers().await.unwrap()[0]
+        .established_at_ms
+        .expect("established_at_ms on an Established peer");
 
     // Disable peer
     server1
@@ -614,6 +617,7 @@ async fn test_disable_enable_peer() {
             peers.len() == 1
                 && peers[0].state == BgpState::Idle as i32
                 && peers[0].admin_state == AdminState::Down as i32
+                && peers[0].established_at_ms.is_none()
         },
         "Peer should be Idle with admin_state Down",
     )
@@ -684,6 +688,7 @@ async fn test_disable_enable_peer() {
             peers1.len() == 1
                 && peers1[0].state == BgpState::Established as i32
                 && peers1[0].admin_state == AdminState::Up as i32
+                && peers1[0].established_at_ms > Some(established_at)
         },
         "Peer should be Established with admin_state Up",
         Duration::from_secs(30),

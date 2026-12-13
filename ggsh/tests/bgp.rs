@@ -136,7 +136,11 @@ async fn show_bgp_peers() {
 #[tokio::test]
 async fn show_bgp_peer() {
     let rogg = Rogg::new(SEED_WITH_PEER).await;
-    assert_all_modes(&rogg, "show bgp peers 192.0.2.1", &["65043"]);
+    assert_all_modes(
+        &rogg,
+        "show bgp peers 192.0.2.1",
+        &["65043", "Uptime:         -"],
+    );
 }
 
 #[tokio::test]

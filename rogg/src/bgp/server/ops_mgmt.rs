@@ -883,6 +883,7 @@ impl BgpServer {
                     admin_state: entry.admin_state,
                     import_policies: cfg.map(|c| c.import_policy_names()).unwrap_or_default(),
                     export_policies: cfg.map(|c| c.export_policy_names()).unwrap_or_default(),
+                    established_at: entry.conn.established_at,
                 }
             })
             .collect();
@@ -910,6 +911,7 @@ impl BgpServer {
             admin_state: entry.admin_state,
             import_policies: cfg.import_policy_names(),
             export_policies: cfg.export_policy_names(),
+            established_at: entry.conn.established_at,
             statistics: PeerStatistics::default(),
             config: cfg.clone(),
         };
@@ -952,6 +954,7 @@ impl BgpServer {
                 admin_state: entry.admin_state,
                 import_policies: cfg.map(|c| c.import_policy_names()).unwrap_or_default(),
                 export_policies: cfg.map(|c| c.export_policy_names()).unwrap_or_default(),
+                established_at: entry.conn.established_at,
             };
             if tx.send(peer).is_err() {
                 break;
