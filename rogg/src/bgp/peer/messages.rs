@@ -229,14 +229,29 @@ impl Peer {
     /// RFC 4271 6.8 / RFC 6286 2.3: true if the connection we initiated wins
     /// the collision. Higher BGP Identifier wins; on equal IDs, higher AS wins.
     pub(super) fn local_wins_collision(&self, open: &OpenMessage) -> bool {
-        let local_id = u32::from(self.local_config.bgp_id);
-        let remote_id = open.bgp_identifier;
-        if local_id != remote_id {
-            return local_id > remote_id;
-        }
         let remote_asn = extract_capabilities(open)
             .four_octet_asn
             .unwrap_or(open.asn);
+        self.local_wins_collision_with(open.bgp_identifier, remote_asn)
+    }
+
+    /// True if the established session is one we dialed and would win a
+    /// collision, so the peer closes any connection it dials to us
+    /// (RFC 4271 6.8).
+    pub(super) fn established_conn_wins_collision(&self) -> bool {
+        match (self.bgp_id, self.asn) {
+            (Some(remote_id), Some(remote_asn)) => {
+                self.conn_dialed && self.local_wins_collision_with(u32::from(remote_id), remote_asn)
+            }
+            _ => false,
+        }
+    }
+
+    fn local_wins_collision_with(&self, remote_id: u32, remote_asn: u32) -> bool {
+        let local_id = u32::from(self.local_config.bgp_id);
+        if local_id != remote_id {
+            return local_id > remote_id;
+        }
         self.local_config.asn > remote_asn
     }
 

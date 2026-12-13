@@ -297,6 +297,12 @@ impl Peer {
                     Self::reject_connection(tcp_tx, tcp_rx);
                     return false;
                 }
+                if self.established_conn_wins_collision() {
+                    // A late collision loser the peer is closing, not a restart.
+                    info!(peer_ip = %self.addr, "rejecting connection: established session wins the collision");
+                    Self::reject_connection(tcp_tx, tcp_rx);
+                    return false;
+                }
                 // RFC 4724: reconnect from a restarting peer. Drop the old
                 // session without NOTIFICATION so routes are preserved,
                 // adopt the new connection.

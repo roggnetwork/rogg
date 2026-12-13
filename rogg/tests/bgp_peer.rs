@@ -22,7 +22,7 @@ use rogg::bgp::grpc::proto::{
     Origin, Peer, RemoveRouteRequest, ResetType, RibType, Safi, SessionConfig,
 };
 use rogg::bgp::wire::community;
-use rogg::bgp::wire::msg_notification::{BgpError, OpenMessageError};
+use rogg::bgp::wire::msg_notification::{BgpError, CeaseSubcode, OpenMessageError};
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
 use rogg::net::IpNetwork;
@@ -1984,6 +1984,54 @@ async fn test_gr_reconnection_accepts_new_connection() {
         .await
         .unwrap();
     assert_eq!(routes.len(), 1, "route should survive GR reconnection");
+}
+
+/// RFC 4271 6.8: a connection the peer dials while the GR session we dialed is
+/// Established, with our BGP ID higher, is a late collision loser the peer is
+/// closing. Reject it and keep the session instead of adopting it as a restart.
+#[tokio::test]
+async fn test_gr_established_rejects_collision_loser() {
+    let mut peer = FakePeer::new("127.0.0.2:0", 65002).await;
+    let peer_port = peer.port();
+
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(3, 3, 3, 3), 90);
+    config
+        .insert_peer(rogg::conf::bgp::PeerConfig {
+            address: "127.0.0.2".to_string(),
+            port: peer_port,
+            graceful_restart: rogg::conf::bgp::GracefulRestartConfig {
+                enabled: true,
+                restart_time: 120,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let server = start_test_server(config).await;
+
+    peer.accept().await;
+    peer.read_open().await;
+    peer.send_open_with_gr(65002, Ipv4Addr::new(2, 2, 2, 2), 90, 120, false)
+        .await;
+    peer.asn = 65002;
+    peer.send_keepalive().await;
+    peer.read_keepalive().await;
+    poll_peers(&server, vec![peer.to_peer(BgpState::Established)]).await;
+
+    let mut loser = FakePeer::connect(Some("127.0.0.2"), &server).await;
+    let notif = loser.read_notification().await;
+    assert_eq!(
+        notif.error(),
+        &BgpError::Cease(CeaseSubcode::ConnectionRejected)
+    );
+
+    poll_while(
+        || async { verify_peers(&server, vec![peer.to_peer(BgpState::Established)]).await },
+        Duration::from_secs(1),
+        "session must stay Established",
+    )
+    .await;
+    peer.send_keepalive().await;
+    peer.read_keepalive().await;
 }
 
 /// When the session is Established without GR capability, a new incoming
