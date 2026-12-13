@@ -15,15 +15,16 @@
 use crate::conf::fs::read_service_block;
 use crate::conf::language::{self, lines, stmts, Item, Root, Service};
 use crate::conf::language_bgp::{
-    AddPathSendMode as LangAddPathSendMode, AsPathSetBlock, BgpLsBlock, BgpLsStmt, BgpServiceBody,
-    BmpServerBlock, BmpServerStmt, BodyStmt, CloudwatchEmfBlock, CloudwatchEmfStmt, CommunityOp,
-    CommunityOpKind, CommunitySetBlock, Disposition, ExtCommunitySetBlock, FamilyBlock,
-    FamilyDirective, GracefulRestartBlock, GracefulRestartStmt, JsonBlock, LargeCommunitySetBlock,
-    LlgrBlock, LlgrStmt, MasklengthRange, MatchClause, MatchOptionKind, MatchSetRef,
-    MaxPrefixActionKind, MedSet, NeighborSetBlock, OriginateLsBlock, OriginateLsRoute,
-    OriginateRoute, PeerBlock, PeerStmt, PolicyBlock, PolicyRule, PrefixListBlock, PrefixListEntry,
-    PrometheusBlock, PrometheusStmt, RpkiCacheBlock, RpkiCacheStmt, RpkiValidationKind, SetClause,
-    Setting, StatementBlock, StatementStmt, TelemetryBlock, TelemetryStmt,
+    is_printable_word, AddPathSendMode as LangAddPathSendMode, AsPathSetBlock, BgpLsBlock,
+    BgpLsStmt, BgpServiceBody, BmpServerBlock, BmpServerStmt, BodyStmt, CloudwatchEmfBlock,
+    CloudwatchEmfStmt, CommunityOp, CommunityOpKind, CommunitySetBlock, Disposition,
+    ExtCommunitySetBlock, FamilyBlock, FamilyDirective, GracefulRestartBlock, GracefulRestartStmt,
+    JsonBlock, LargeCommunitySetBlock, LlgrBlock, LlgrStmt, MasklengthRange, MatchClause,
+    MatchOptionKind, MatchSetRef, MaxPrefixActionKind, MedSet, NeighborSetBlock, OriginateLsBlock,
+    OriginateLsRoute, OriginateRoute, PeerBlock, PeerStmt, PolicyBlock, PolicyRule,
+    PrefixListBlock, PrefixListEntry, PrometheusBlock, PrometheusStmt, RpkiCacheBlock,
+    RpkiCacheStmt, RpkiValidationKind, SetClause, Setting, StatementBlock, StatementStmt,
+    TelemetryBlock, TelemetryStmt,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -1373,6 +1374,12 @@ impl BgpConfig {
         if let Some(llgr) = &self.llgr {
             validate_llgr_stale_time(llgr)?;
         }
+        if let Some(name) = self.names().find(|name| !is_printable_word(name)) {
+            return Err(format!(
+                "name {:?} can't contain '\"' or control characters",
+                name
+            ));
+        }
         for peer in &self.peers {
             peer.validate()
                 .map_err(|e| format!("peer {}: {}", peer.addr, e))?;
@@ -1401,6 +1408,28 @@ impl BgpConfig {
             })?;
         }
         Ok(())
+    }
+
+    /// Names of peers, policies, statements and defined sets.
+    fn names(&self) -> impl Iterator<Item = &String> {
+        let sets = &self.defined_sets;
+        let policies = &self.policy_definitions;
+        self.peers
+            .iter()
+            .map(|peer| &peer.name)
+            .chain(policies.iter().map(|policy| &policy.name))
+            .chain(
+                policies
+                    .iter()
+                    .flat_map(|policy| &policy.statements)
+                    .filter_map(|statement| statement.name.as_ref()),
+            )
+            .chain(sets.prefix_sets.iter().map(|set| &set.name))
+            .chain(sets.neighbor_sets.iter().map(|set| &set.name))
+            .chain(sets.as_path_sets.iter().map(|set| &set.name))
+            .chain(sets.community_sets.iter().map(|set| &set.name))
+            .chain(sets.ext_community_sets.iter().map(|set| &set.name))
+            .chain(sets.large_community_sets.iter().map(|set| &set.name))
     }
 
     /// Parse a rogg.conf string into a BgpConfig.
@@ -3081,39 +3110,40 @@ service bgp {
 
     #[test]
     fn test_defined_set_round_trip() {
-        // All five non-prefix defined-set types round-trip end-to-end.
+        // All five non-prefix defined-set types round-trip end-to-end, names
+        // with spaces included.
         let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
             .with_listen_addr("127.0.0.1:179".parse().unwrap())
             .with_hold_time(90);
         config.defined_sets.neighbor_sets.push(NeighborSetConfig {
-            name: "peers".to_string(),
+            name: "my peers".to_string(),
             neighbors: vec!["10.0.0.1".to_string(), "10.0.0.2".to_string()],
         });
         config.defined_sets.as_path_sets.push(AsPathSetConfig {
-            name: "ribbons".to_string(),
+            name: "my ribbons".to_string(),
             patterns: vec!["^65001 65002$".to_string(), "^65003".to_string()],
         });
         config.defined_sets.community_sets.push(CommunitySetConfig {
-            name: "comm".to_string(),
+            name: "my comm".to_string(),
             communities: vec!["65000:100".to_string(), "65000:200".to_string()],
         });
         config
             .defined_sets
             .ext_community_sets
             .push(ExtCommunitySetConfig {
-                name: "ext".to_string(),
+                name: "my ext".to_string(),
                 ext_communities: vec!["rt:65000:100".to_string()],
             });
         config
             .defined_sets
             .large_community_sets
             .push(LargeCommunitySetConfig {
-                name: "lc".to_string(),
+                name: "my lc".to_string(),
                 large_communities: vec!["65000:1:1".to_string()],
             });
         let rendered = config.to_conf_str().unwrap();
         let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
-        assert_eq!(reparsed.defined_sets.neighbor_sets.len(), 1);
+        assert_eq!(reparsed.defined_sets, config.defined_sets);
         assert_eq!(
             reparsed.defined_sets.neighbor_sets[0].neighbors,
             vec!["10.0.0.1".to_string(), "10.0.0.2".to_string()]
