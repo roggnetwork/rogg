@@ -65,6 +65,7 @@ impl Peer {
             (BgpState::Established, FsmEvent::BgpKeepaliveReceived) => {
                 self.fsm.timers.reset_hold_timer();
                 self.established_at = Some(Instant::now());
+                self.session = self.session.wrapping_add(1);
                 self.convergence_reported.clear();
                 self.cancel_gr_restart_timer();
                 self.metric(
@@ -124,6 +125,7 @@ mod tests {
     };
     use std::collections::{HashMap, HashSet};
     use std::future::pending;
+    use tokio::sync::mpsc;
     use tokio::task::yield_now;
 
     #[tokio::test]
@@ -572,6 +574,9 @@ mod tests {
             eor_sent: HashSet::new(),
             loc_rib_received: HashMap::new(),
         });
+        let (server_tx, mut server_rx) = mpsc::unbounded_channel();
+        peer.server_tx = server_tx;
+        peer.session = 1;
 
         peer.process_event(&FsmEvent::BgpKeepaliveReceived)
             .await
@@ -579,6 +584,14 @@ mod tests {
 
         assert_eq!(peer.state(), BgpState::Established);
         assert!(peer.established_at.is_some());
+        assert_eq!(peer.session, 2);
+        let mut reported = None;
+        while let Ok(op) = server_rx.try_recv() {
+            if let ServerOp::PeerStateChanged { state, session, .. } = op {
+                reported = Some((state, session));
+            }
+        }
+        assert_eq!(reported, Some((BgpState::Established, 2)));
         // RFC 4724 Section 4.2
         assert!(peer.gr_state.unwrap().restart_timer.is_none());
         yield_now().await;

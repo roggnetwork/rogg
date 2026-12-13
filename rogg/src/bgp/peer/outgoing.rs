@@ -88,6 +88,8 @@ impl AnnouncementBatch {
 pub struct PeerExportContext<'a> {
     pub peer_addr: IpAddr,
     pub peer_tx: &'a mpsc::UnboundedSender<PeerOp>,
+    /// Peer session the UPDATEs are for.
+    pub session: u64,
     pub local_asn: u32,
     pub peer_asn: u32,
     /// Our addresses for NEXT_HOP, one per family
@@ -394,7 +396,10 @@ fn send_withdrawals(ctx: &PeerExportContext, withdrawn: Vec<Withdrawal>, format:
         ));
     let mut sent = 0;
     for update in updates {
-        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(update.serialize())) {
+        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate {
+            session: ctx.session,
+            update: update.serialize(),
+        }) {
             error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send withdrawals to peer");
             return;
         }
@@ -785,7 +790,10 @@ fn encode_announcements(
 fn send_announcements(ctx: &PeerExportContext, updates: Vec<Vec<u8>>, count: usize) {
     let sent = updates.len();
     for update in updates {
-        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate(update)) {
+        if let Err(e) = ctx.peer_tx.send(PeerOp::SendUpdate {
+            session: ctx.session,
+            update,
+        }) {
             error!(peer_addr = %ctx.peer_addr, error = %e, "failed to send UPDATE to peer");
             return;
         }
@@ -1026,6 +1034,7 @@ mod tests {
         PeerExportContext {
             peer_addr: test_ip(1),
             peer_tx: tx_static,
+            session: 0,
             local_asn,
             peer_asn,
             local_ipv4: Some(Ipv4Addr::new(1, 1, 1, 1)),
@@ -2289,6 +2298,7 @@ mod tests {
         let ctx = PeerExportContext {
             peer_addr,
             peer_tx: &tx,
+            session: 0,
             local_asn: 65000,
             peer_asn: 65001,
             local_ipv4: Some(Ipv4Addr::new(1, 1, 1, 1)),
@@ -2636,6 +2646,7 @@ mod tests {
         let ctx = PeerExportContext {
             peer_addr: test_ip(2),
             peer_tx: &tokio::sync::mpsc::unbounded_channel().0,
+            session: 0,
             local_asn: 65000,
             peer_asn: 65000,
             local_ipv4: Some(Ipv4Addr::new(1, 1, 1, 1)),
