@@ -186,6 +186,7 @@ message SessionConfig {
 message AddPeerRequest {
     string address = 1;              // Peer IP address (e.g., "192.168.1.1")
     optional SessionConfig config = 2;  // Omit for all defaults
+    string name = 3;                 // Peer name. Empty uses the address.
 }
 
 message AddPeerResponse {
@@ -301,7 +302,8 @@ message Peer {
     repeated string import_policies = 5;  // Names of import policies assigned to this peer
     repeated string export_policies = 6;  // Names of export policies assigned to this peer
     optional SessionConfig session_config = 7;
-    optional uint64 established_at_ms = 8;  // Unix time in ms the session reached Established
+    string name = 8;
+    optional uint64 established_at_ms = 9;  // Unix time in ms the session reached Established
 }
 
 // Add route request/response

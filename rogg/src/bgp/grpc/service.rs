@@ -321,6 +321,7 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
     };
 
     Ok(PeerConfig {
+        name: String::new(),
         address: String::new(),
         port: cfg.port.map(|p| p as u16).unwrap_or(defaults.port),
         idle_hold_time_secs: cfg.idle_hold_time_secs.or(defaults.idle_hold_time_secs),
@@ -573,6 +574,7 @@ fn unix_ms(time: SystemTime) -> u64 {
 
 fn peer_to_proto(peer: GetPeersResponse) -> ProtoPeer {
     ProtoPeer {
+        name: peer.name,
         address: peer.address,
         asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
         state: to_proto_state(peer.state),
@@ -708,6 +710,7 @@ impl BgpService for BgpGrpcService {
         let addr = parse_peer_addr(&inner.address).map_err(Status::invalid_argument)?;
         let mut config = proto_to_peer_config(inner.config).map_err(Status::invalid_argument)?;
         config.address = addr.to_string();
+        config.name = inner.name;
         let (success, message) = reply(self.server.add_peer(config).await, || {
             format!("Peer {} added", addr)
         });
@@ -803,6 +806,7 @@ impl BgpService for BgpGrpcService {
         let peer = self.server.peer(addr).await?;
 
         let proto_peer = ProtoPeer {
+            name: peer.name.clone(),
             address: peer.address.clone(),
             asn: peer.asn.unwrap_or(0), // 0 for peers still in handshake
             state: to_proto_state(peer.state),

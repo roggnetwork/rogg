@@ -123,6 +123,7 @@ pub(crate) async fn establish_upstream_peers(
                     passive_mode: Some(true),
                     ..Default::default()
                 }),
+                ..Default::default()
             })
             .await
             .expect("Failed to add peer");

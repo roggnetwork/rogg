@@ -535,7 +535,10 @@ impl BgpServer {
         }
         config.address = peer_ip.to_string();
         let mut new_config = self.config.clone();
-        new_config.peers.push(config);
+        if let Err(e) = new_config.insert_peer(config) {
+            let _ = response.send(Err(Error::InvalidArgument(e)));
+            return;
+        }
         let _ = response.send(change_config(self, new_config, bind_addr).await);
     }
 
@@ -797,23 +800,25 @@ impl BgpServer {
         let _ = response.send(Ok(()));
     }
 
+    fn peer_summary(&self, addr: IpAddr, entry: &PeerInfo) -> GetPeersResponse {
+        let cfg = self.config.find_peer(addr);
+        GetPeersResponse {
+            name: cfg.map(|c| c.name.clone()).unwrap_or_default(),
+            address: addr.to_string(),
+            asn: entry.conn.asn.or_else(|| cfg.and_then(|c| c.asn)),
+            state: entry.conn.state,
+            admin_state: entry.admin_state,
+            import_policies: cfg.map(|c| c.import_policy_names()).unwrap_or_default(),
+            export_policies: cfg.map(|c| c.export_policy_names()).unwrap_or_default(),
+            established_at: entry.conn.established_at,
+        }
+    }
+
     fn handle_get_peers(&self, response: oneshot::Sender<Result<Vec<GetPeersResponse>, Error>>) {
         let peers: Vec<GetPeersResponse> = self
             .peers
             .iter()
-            .map(|(addr, entry)| {
-                let (asn, state) = (entry.conn.asn, entry.conn.state);
-                let cfg = self.config.find_peer(*addr);
-                GetPeersResponse {
-                    address: addr.to_string(),
-                    asn: asn.or_else(|| cfg.and_then(|c| c.asn)),
-                    state,
-                    admin_state: entry.admin_state,
-                    import_policies: cfg.map(|c| c.import_policy_names()).unwrap_or_default(),
-                    export_policies: cfg.map(|c| c.export_policy_names()).unwrap_or_default(),
-                    established_at: entry.conn.established_at,
-                }
-            })
+            .map(|(addr, entry)| self.peer_summary(*addr, entry))
             .collect();
         let _ = response.send(Ok(peers));
     }
@@ -833,6 +838,7 @@ impl BgpServer {
         let adj_rib_in_count = self.adj_rib_in_count(peer_ip);
         let (asn, state) = (entry.conn.asn, entry.conn.state);
         let mut reply = GetPeerResponse {
+            name: cfg.name.clone(),
             address: peer_ip.to_string(),
             asn: asn.or(cfg.asn),
             state,
@@ -873,18 +879,7 @@ impl BgpServer {
 
     fn handle_get_peers_stream(&self, tx: mpsc::UnboundedSender<GetPeersResponse>) {
         for (addr, entry) in self.peers.iter() {
-            let (asn, state) = (entry.conn.asn, entry.conn.state);
-            let cfg = self.config.find_peer(*addr);
-            let peer = GetPeersResponse {
-                address: addr.to_string(),
-                asn: asn.or_else(|| cfg.and_then(|c| c.asn)),
-                state,
-                admin_state: entry.admin_state,
-                import_policies: cfg.map(|c| c.import_policy_names()).unwrap_or_default(),
-                export_policies: cfg.map(|c| c.export_policy_names()).unwrap_or_default(),
-                established_at: entry.conn.established_at,
-            };
-            if tx.send(peer).is_err() {
+            if tx.send(self.peer_summary(*addr, entry)).is_err() {
                 break;
             }
         }

@@ -635,12 +635,7 @@ impl Peer {
                     warn!(peer_ip = %self.addr, "BoRR received but enhanced route refresh not negotiated");
                     return;
                 }
-                // RFC 7313 Section 4: If GR is negotiated, ignore BoRR before EoR
-                let eor_received = self
-                    .gr_state
-                    .as_ref()
-                    .is_none_or(|state| state.eor_received.contains(&requested));
-                if self.capabilities.graceful_restart.is_some() && !eor_received {
+                if self.awaiting_gr_eor(&requested) {
                     warn!(peer_ip = %self.addr, ?afi, ?safi,
                           "ignoring BoRR received before EoR (RFC 7313)");
                     return;
@@ -658,6 +653,12 @@ impl Peer {
                     warn!(peer_ip = %self.addr, "EoRR received but enhanced route refresh not negotiated");
                     return;
                 }
+                // Its BoRR was ignored, so only End-of-RIB may sweep GR-stale routes.
+                if self.awaiting_gr_eor(&requested) {
+                    warn!(peer_ip = %self.addr, ?afi, ?safi,
+                          "ignoring EoRR received before EoR (RFC 7313)");
+                    return;
+                }
                 // Flush pending routes so the server processes them
                 // before the stale sweep triggered by EoRR.
                 self.flush_pending_routes();
@@ -672,6 +673,16 @@ impl Peer {
                 debug!(peer_ip = %self.addr, subtype = val, "ignoring ROUTE_REFRESH with unknown subtype");
             }
         }
+    }
+
+    /// GR is negotiated and End-of-RIB is not yet received for the AFI/SAFI
+    /// (RFC 7313 Section 4).
+    fn awaiting_gr_eor(&self, afi_safi: &AfiSafi) -> bool {
+        let eor_received = self
+            .gr_state
+            .as_ref()
+            .is_none_or(|state| state.eor_received.contains(afi_safi));
+        self.capabilities.graceful_restart.is_some() && !eor_received
     }
 
     /// Send UPDATE message bytes and reset keepalive timer (RFC 4271 requirement)

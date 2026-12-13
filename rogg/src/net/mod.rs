@@ -367,12 +367,6 @@ pub async fn create_and_bind_tcp_socket(
     Ok(stream)
 }
 
-/// Extract the peer IP address from a TcpStream.
-/// Returns None if peer_addr() fails.
-pub fn peer_ip(stream: &TcpStream) -> Option<IpAddr> {
-    stream.peer_addr().ok().map(|addr| addr.ip())
-}
-
 /// Extract the local IP address from a TcpStream.
 /// Returns None if local_addr() fails.
 pub fn local_ip(stream: &TcpStream) -> Option<IpAddr> {
@@ -487,20 +481,6 @@ mod tests {
 
         assert!(parse_sockaddr("invalid", 179).is_err());
         assert!(parse_sockaddr("999.999.999.999", 179).is_err());
-    }
-
-    #[tokio::test]
-    async fn test_peer_ip() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let client = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
-        let (server_stream, _) = listener.accept().await.unwrap();
-
-        assert_eq!(peer_ip(&server_stream), Some(ipv4(127, 0, 0, 1)));
-
-        let client_stream = client.await.unwrap();
-        assert_eq!(peer_ip(&client_stream), Some(ipv4(127, 0, 0, 1)));
     }
 
     #[tokio::test]

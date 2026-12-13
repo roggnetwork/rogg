@@ -190,6 +190,15 @@ async fn test_bgp_handle() {
             ApiError::InvalidArgument("peer 192.0.2.1: unsupported family: ipv4 multicast".into()),
         ),
         (
+            bgp.add_peer(ConfPeerConfig {
+                name: peer_ip.to_string(),
+                ..ConfPeerConfig::new(unknown, 65003)
+            })
+            .await
+            .unwrap_err(),
+            ApiError::InvalidArgument(format!("duplicate peer name '{}'", peer_ip)),
+        ),
+        (
             bgp.peer(unknown).await.unwrap_err(),
             ApiError::PeerNotFound(unknown),
         ),
@@ -2201,10 +2210,10 @@ async fn test_ggsh_set_then_commit_persists() {
             Setting::SysDescr("test bgpgg router".to_string()),
         ],
         peers: vec![PeerBlock {
-            address: "10.0.0.1".to_string(),
+            name: "peer1".to_string(),
             settings: vec![
+                Setting::Address("10.0.0.1".to_string()),
                 Setting::RemoteAs(65002),
-                Setting::Interface("eth0".to_string()),
                 Setting::NextHopSelf(true),
             ],
             families: vec![FamilyBlock {
@@ -2257,9 +2266,9 @@ async fn test_ggsh_set_then_commit_persists() {
     let after = server.read_conf();
     assert_eq!(after.peers.len(), 1, "peer added");
     let added = after.peers.first().unwrap();
+    assert_eq!(added.name, "peer1");
     assert_eq!(added.address, "10.0.0.1");
     assert_eq!(added.asn, Some(65002));
-    assert_eq!(added.interface.as_deref(), Some("eth0"));
     assert!(added.next_hop_self);
 
     // policy / prefix-list / family blocks now survive the round-trip.

@@ -32,7 +32,8 @@ const SEED_WITH_PEER: &str = "service bgp {
   listen-addr 127.0.0.1:0
   grpc-listen-addr 127.0.0.1:0
 
-  peer 192.0.2.1 {
+  peer edge1 {
+    address 192.0.2.1
     remote-as 65043
   }
 }
@@ -130,7 +131,7 @@ async fn show_bgp_summary() {
 #[tokio::test]
 async fn show_bgp_peers() {
     let rogg = Rogg::new(SEED_WITH_PEER).await;
-    assert_all_modes(&rogg, "show bgp peers", &["192.0.2.1"]);
+    assert_all_modes(&rogg, "show bgp peers", &["edge1", "192.0.2.1"]);
 }
 
 #[tokio::test]
@@ -138,9 +139,10 @@ async fn show_bgp_peer() {
     let rogg = Rogg::new(SEED_WITH_PEER).await;
     assert_all_modes(
         &rogg,
-        "show bgp peers 192.0.2.1",
-        &["65043", "Uptime:         -"],
+        "show bgp peers edge1",
+        &["Address:        192.0.2.1", "65043", "Uptime:         -"],
     );
+    assert_all_modes(&rogg, "show bgp peers 192.0.2.1", &["Peer: edge1", "65043"]);
 }
 
 #[tokio::test]
@@ -211,14 +213,17 @@ async fn configure_peer_lifecycle() {
     rogg.ggsh(
         "configure
 service bgp
-peer 192.0.2.10 remote-as 65099
+peer edge10 address 192.0.2.10
+peer edge10 remote-as 65099
 commit
 ",
     );
 
     let cfg = rogg.read_rogg_conf();
     assert!(
-        cfg.peers.iter().any(|p| p.address == "192.0.2.10"),
+        cfg.peers
+            .iter()
+            .any(|p| p.name == "edge10" && p.address == "192.0.2.10"),
         "peer not in rogg.conf: {:?}",
         cfg.peers
     );
@@ -232,7 +237,7 @@ commit
     rogg.ggsh(
         "configure
 service bgp
-peer 192.0.2.10 remote-as 65100
+peer edge10 remote-as 65100
 commit
 ",
     );
@@ -247,7 +252,7 @@ commit
     rogg.ggsh(
         "configure
 service bgp
-unset peer 192.0.2.10
+unset peer edge10
 commit
 ",
     );
@@ -339,8 +344,14 @@ async fn commit_rollback_lifecycle() {
     let rogg = Rogg::new(SEED_EMPTY).await;
 
     let trunk = SEED_EMPTY.trim_end_matches("}\n");
-    let text_a = format!("{}  peer 192.0.2.50 {{ remote-as 65060 }}\n}}\n", trunk);
-    let text_b = format!("{}  peer 192.0.2.51 {{ remote-as 65061 }}\n}}\n", trunk);
+    let text_a = format!(
+        "{}  peer a {{ address 192.0.2.50\n remote-as 65060 }}\n}}\n",
+        trunk
+    );
+    let text_b = format!(
+        "{}  peer b {{ address 192.0.2.51\n remote-as 65061 }}\n}}\n",
+        trunk
+    );
 
     {
         let session = rogg.session();
@@ -491,7 +502,8 @@ async fn configure_recovers_after_holder_sigkilled() {
     rogg.ggsh(
         "configure
 service bgp
-peer 192.0.2.61 remote-as 65043
+peer edge61 address 192.0.2.61
+peer edge61 remote-as 65043
 commit
 ",
     );

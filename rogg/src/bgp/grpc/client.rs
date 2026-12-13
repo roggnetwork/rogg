@@ -178,7 +178,11 @@ impl BgpClient {
         let resp = self
             .inner
             .clone()
-            .add_peer(AddPeerRequest { address, config })
+            .add_peer(AddPeerRequest {
+                address,
+                config,
+                name: String::new(),
+            })
             .await?
             .into_inner();
 

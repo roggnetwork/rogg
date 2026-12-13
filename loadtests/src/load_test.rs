@@ -444,6 +444,7 @@ async fn test_route_convergence() {
                     passive_mode: Some(true),
                     ..Default::default()
                 }),
+                ..Default::default()
             })
             .await
             .expect("Failed to add downstream peer");

@@ -29,6 +29,8 @@ bgp.shutdown().await?;
 
 `Server::start` runs on the current tokio runtime and returns once the BGP listener is bound. `Config` holds the same settings as `service bgp { ... }` in [`rogg.conf`](configuration.md); `with_listen_addr` and `with_hold_time` set the common ones.
 
+`PeerConfig::new` names the peer after its address. Set `name` to give it another name, and `interface` for a link-local peer.
+
 `Server` is a cheap-to-clone handle. Calls return `rogg::bgp::Error`, and fail with `Error::Stopped` once the server is gone. `shutdown` sends a Cease NOTIFICATION to every peer and waits for the peer tasks to exit.
 
 eBGP peers send and accept no routes until you assign a policy (RFC 8212). See [`rogg/examples/add_peer.rs`](../../rogg/examples/add_peer.rs) for a peer with an export policy:
