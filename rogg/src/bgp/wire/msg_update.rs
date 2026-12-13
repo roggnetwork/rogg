@@ -31,8 +31,9 @@ use super::msg_update_types::{
     make_nlri_list, MpReachNlri, MpUnreachNlri, Nlri, AS_TRANS, MAX_2BYTE_ASN,
 };
 use super::multiprotocol::{Afi, AfiSafi, Safi};
+use super::tunnel_encap::TunnelEncap;
 use super::utils::{parse_nlri_list, ParserError};
-use crate::bgp::log::warn;
+use crate::bgp::log::{debug, warn};
 use crate::bgp::table::Path;
 use crate::net::IpNetwork;
 use std::collections::HashSet;
@@ -404,6 +405,20 @@ impl UpdateMessage {
             });
         }
 
+        if let Some(tunnel_encap) = &path.attrs.tunnel_encap {
+            attrs.push(PathAttribute {
+                flags: PathAttrFlag(PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE),
+                value: PathAttrValue::TunnelEncap(TunnelEncap::clone(tunnel_encap)),
+            });
+        }
+
+        // RFC 4271 Section 5: Partial set by a previous AS stays set
+        for attr in &mut attrs {
+            if path.attrs.partial_attrs.contains(&attr.type_code()) {
+                attr.flags.0 |= PathAttrFlag::PARTIAL;
+            }
+        }
+
         attrs.extend(path.unknown_attrs().clone());
 
         attrs
@@ -735,6 +750,20 @@ impl UpdateMessage {
             .any(|attr| attr.value == PathAttrValue::AtomicAggregate)
     }
 
+    /// Type codes of recognized optional transitive attributes received with
+    /// Partial set.
+    pub fn partial_attrs(&self) -> Vec<u8> {
+        let partial = PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE | PathAttrFlag::PARTIAL;
+        self.path_attributes
+            .iter()
+            .filter(|attr| {
+                !matches!(attr.value, PathAttrValue::Unknown { .. })
+                    && attr.flags.0 & partial == partial
+            })
+            .map(PathAttribute::type_code)
+            .collect()
+    }
+
     pub fn unknown_attrs(&self) -> Vec<PathAttribute> {
         self.path_attributes
             .iter()
@@ -800,6 +829,16 @@ impl UpdateMessage {
         })
     }
 
+    /// RFC 9012: Get Tunnel Encapsulation attribute (type 23) if present
+    pub fn tunnel_encap(&self) -> Option<TunnelEncap> {
+        self.path_attributes
+            .iter()
+            .find_map(|attr| match &attr.value {
+                PathAttrValue::TunnelEncap(tunnel_encap) => Some(tunnel_encap.clone()),
+                _ => None,
+            })
+    }
+
     /// RFC 9552: Get BGP-LS Attribute (type 29) if present
     pub fn ls_attr(&self) -> Option<LsAttr> {
         self.path_attributes
@@ -848,7 +887,7 @@ impl UpdateMessage {
                 }
             };
 
-        let (path_attributes, attr_treat_as_withdraw) = read_path_attributes(attrs, format)?;
+        let (mut path_attributes, attr_treat_as_withdraw) = read_path_attributes(attrs, format)?;
         treat_as_withdraw |= attr_treat_as_withdraw;
 
         let nlri_list: Vec<Nlri> = match total_path_attributes_len {
@@ -864,6 +903,10 @@ impl UpdateMessage {
         if !nlri_list.is_empty() || has_mp_reach_nlri {
             treat_as_withdraw |=
                 !validate_well_known_mandatory_attributes(&path_attributes, !nlri_list.is_empty());
+        }
+        if !nlri_list.is_empty() || has_unicast_mp_reach(&path_attributes) {
+            treat_as_withdraw |= !validate_tunnel_encap(&path_attributes);
+            remove_invalid_tunnels(&mut path_attributes);
         }
 
         if treat_as_withdraw {
@@ -1076,6 +1119,43 @@ fn should_escalate_to_session_reset(
         && matches!(path_attributes[0].value, PathAttrValue::MpUnreachNlri(_)))
 }
 
+/// Whether MP_REACH_NLRI carries IPv4 or IPv6 unicast routes.
+fn has_unicast_mp_reach(path_attributes: &[PathAttribute]) -> bool {
+    path_attributes.iter().any(|attr| {
+        matches!(&attr.value, PathAttrValue::MpReachNlri(mp)
+            if mp.safi == Safi::Unicast && !mp.nlri.is_empty())
+    })
+}
+
+/// RFC 9012 Section 13: false when the Tunnel Encapsulation attribute has no
+/// valid tunnel.
+fn validate_tunnel_encap(path_attributes: &[PathAttribute]) -> bool {
+    let valid = path_attributes.iter().all(|attr| match &attr.value {
+        PathAttrValue::TunnelEncap(tunnel_encap) => tunnel_encap.is_valid(),
+        _ => true,
+    });
+    if !valid {
+        warn!("Tunnel Encapsulation attribute without a valid tunnel, treat-as-withdraw per RFC 9012 Section 13");
+    }
+    valid
+}
+
+/// RFC 9012 Section 13: remove tunnels with a malformed egress endpoint from
+/// the Tunnel Encapsulation attribute.
+fn remove_invalid_tunnels(path_attributes: &mut [PathAttribute]) {
+    for attr in path_attributes {
+        if let PathAttrValue::TunnelEncap(tunnel_encap) = &mut attr.value {
+            let removed = tunnel_encap.remove_invalid_tunnels();
+            if removed > 0 {
+                debug!(
+                    removed,
+                    "removed tunnels with a malformed egress endpoint per RFC 9012 Section 13"
+                );
+            }
+        }
+    }
+}
+
 /// Collect all NLRI from MP_REACH_NLRI and MP_UNREACH_NLRI attributes.
 fn collect_mp_nlri(path_attributes: &[PathAttribute]) -> Vec<Nlri> {
     let mut nlri = Vec::new();
@@ -1138,6 +1218,8 @@ mod tests {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         }
     }
@@ -2313,6 +2395,98 @@ mod tests {
             let parsed_attr = result.unwrap();
             assert_eq!(parsed_attr, attr);
         }
+    }
+
+    #[test]
+    fn test_tunnel_encap_attribute() {
+        // RFC 9012 Sections 2 and 13 on a received UPDATE
+        let ip_in_ip = |endpoint: [u8; 4]| {
+            let mut tlv = vec![0, 7, 0, 12, 6, 10, 9, 9, 9, 9, 0, 1];
+            tlv.extend_from_slice(&endpoint);
+            tlv
+        };
+        let attr = |flags: u8, value: &[u8]| {
+            let mut bytes = vec![
+                flags,
+                attr_type_code::TUNNEL_ENCAPSULATION,
+                value.len() as u8,
+            ];
+            bytes.extend_from_slice(value);
+            bytes
+        };
+        let opt_trans = PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE;
+        let good = ip_in_ip([10, 0, 0, 1]);
+        let martian = ip_in_ip([127, 0, 0, 1]);
+        // (name, attribute, tunnels after validation; None = treat-as-withdraw)
+        let cases = vec![
+            ("valid", attr(opt_trans, &good), Some(good.clone())),
+            (
+                "Partial kept",
+                attr(opt_trans | PathAttrFlag::PARTIAL, &good),
+                Some(good.clone()),
+            ),
+            (
+                "bad tunnel removed",
+                attr(opt_trans, &[martian.clone(), good.clone()].concat()),
+                Some(good.clone()),
+            ),
+            (
+                "Transitive clear",
+                attr(PathAttrFlag::OPTIONAL, &good),
+                None,
+            ),
+            ("no valid tunnel", attr(opt_trans, &martian), None),
+            ("no tunnel", attr(opt_trans, &[]), None),
+            ("TLV overrun", attr(opt_trans, &good[..10]), None),
+        ];
+        for (name, tunnel_attr, want) in cases {
+            let body = build_update_body(
+                &[
+                    PATH_ATTR_ORIGIN_IGP,
+                    PATH_ATTR_AS_PATH_EMPTY,
+                    PATH_ATTR_NEXT_HOP,
+                    &tunnel_attr,
+                ],
+                NLRI_SINGLE,
+            );
+            let msg = UpdateMessage::from_bytes(body, DEFAULT_FORMAT).unwrap();
+            let Some(want) = want else {
+                assert!(msg.nlri_list().is_empty(), "{name}");
+                assert_eq!(msg.withdrawn_routes().len(), 1, "{name}");
+                continue;
+            };
+            let tunnel_encap = msg.tunnel_encap().unwrap();
+            assert_eq!(tunnel_encap.to_bytes(), want, "{name}");
+            assert!(msg.unknown_attrs().is_empty(), "{name}");
+
+            // Sent on with the flags as received, removed tunnels left out
+            let path =
+                Path::from_update_msg(&msg, NlriField::Classic, RouteSource::Local, true).unwrap();
+            let sent = UpdateMessage::new(&path, msg.nlri_prefixes(), DEFAULT_FORMAT);
+            let sent = UpdateMessage::from_bytes(sent.to_bytes(), DEFAULT_FORMAT).unwrap();
+            let sent_attr = sent
+                .path_attributes()
+                .iter()
+                .find(|attr| attr.type_code() == attr_type_code::TUNNEL_ENCAPSULATION)
+                .unwrap();
+            assert_eq!(
+                write_path_attribute(sent_attr, true),
+                attr(tunnel_attr[0], &want),
+                "{name}"
+            );
+        }
+
+        // Over 255 bytes: extended length
+        let big = [good.clone(), vec![0, 8, 0, 254], vec![0; 254]].concat();
+        let encap = TunnelEncap::from_bytes(&big).unwrap();
+        let attr = PathAttribute {
+            flags: PathAttrFlag(opt_trans),
+            value: PathAttrValue::TunnelEncap(encap),
+        };
+        let bytes = write_path_attribute(&attr, true);
+        assert_eq!(bytes[0], opt_trans | PathAttrFlag::EXTENDED_LENGTH);
+        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+        assert_eq!(result.unwrap().value, attr.value);
     }
 
     #[test]

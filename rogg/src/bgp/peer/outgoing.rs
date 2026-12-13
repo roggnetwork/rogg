@@ -619,6 +619,8 @@ fn build_export_attrs(
         originator_id,
         cluster_list,
         ls_attr: path.attrs.ls_attr.clone(),
+        tunnel_encap: path.attrs.tunnel_encap.clone(),
+        partial_attrs: path.attrs.partial_attrs.clone(),
     }))
 }
 
@@ -974,6 +976,8 @@ mod tests {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         }
     }
@@ -2016,6 +2020,8 @@ mod tests {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
 
@@ -2221,6 +2227,8 @@ mod tests {
                     originator_id: None,
                     cluster_list: vec![],
                     ls_attr: None,
+                    tunnel_encap: None,
+                    partial_attrs: vec![],
                 }),
             };
 
@@ -2515,6 +2523,8 @@ mod tests {
                     originator_id: None,
                     cluster_list: vec![],
                     ls_attr: None,
+                    tunnel_encap: None,
+                    partial_attrs: vec![],
                 }),
             };
 
@@ -2773,6 +2783,8 @@ mod tests {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
 

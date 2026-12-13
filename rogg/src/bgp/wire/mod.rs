@@ -29,6 +29,7 @@ pub mod msg_update;
 mod msg_update_codec;
 pub mod msg_update_types;
 pub mod multiprotocol;
+pub mod tunnel_encap;
 pub mod utils;
 
 // Re-export AS4_PATH merge function for use by rib module

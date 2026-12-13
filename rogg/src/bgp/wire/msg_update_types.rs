@@ -16,6 +16,7 @@ use super::bgpls_attr::LsAttr;
 use super::bgpls_nlri::LsNlri;
 use super::msg_notification::{BgpError, UpdateMessageError};
 use super::multiprotocol::{Afi, Safi};
+use super::tunnel_encap::TunnelEncap;
 use super::utils::ParserError;
 use crate::net::IpNetwork;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -74,6 +75,8 @@ pub fn malformed_attr_action(attr_type_code: u8, is_ebgp: bool) -> PathAttrError
         attr_type_code::CLUSTER_LIST => PathAttrError::TreatAsWithdraw,
         // Section 7.12 / 3(j): simple layout, NLRI position is deterministic
         attr_type_code::MP_UNREACH_NLRI => PathAttrError::TreatAsWithdraw,
+        // RFC 9012 Section 13
+        attr_type_code::TUNNEL_ENCAPSULATION => PathAttrError::TreatAsWithdraw,
         // RFC 6793: attribute-discard
         attr_type_code::AS4_PATH => PathAttrError::Discard,
         attr_type_code::AS4_AGGREGATOR => PathAttrError::Discard,
@@ -145,6 +148,7 @@ pub mod attr_type_code {
     pub const EXTENDED_COMMUNITIES: u8 = 16;
     pub const AS4_PATH: u8 = 17;
     pub const AS4_AGGREGATOR: u8 = 18;
+    pub const TUNNEL_ENCAPSULATION: u8 = 23;
     pub const LINK_STATE: u8 = 29;
     pub const LARGE_COMMUNITIES: u8 = 32;
 }
@@ -207,6 +211,7 @@ pub enum PathAttrValue {
     As4Aggregator(Aggregator),
     LargeCommunities(Vec<LargeCommunity>),
     LsAttr(LsAttr),
+    TunnelEncap(TunnelEncap),
     Unknown {
         type_code: u8,
         flags: u8,
@@ -216,7 +221,7 @@ pub enum PathAttrValue {
 
 #[derive(Debug, PartialEq, Clone, Eq, Hash)]
 pub struct PathAttribute {
-    pub(super) flags: PathAttrFlag,
+    pub flags: PathAttrFlag,
     pub value: PathAttrValue,
 }
 
@@ -233,7 +238,7 @@ impl PathAttribute {
         }
     }
 
-    pub(super) fn type_code(&self) -> u8 {
+    pub fn type_code(&self) -> u8 {
         match &self.value {
             PathAttrValue::Origin(_) => attr_type_code::ORIGIN,
             PathAttrValue::AsPath(_) => attr_type_code::AS_PATH,
@@ -252,6 +257,7 @@ impl PathAttribute {
             PathAttrValue::As4Aggregator(_) => attr_type_code::AS4_AGGREGATOR,
             PathAttrValue::LargeCommunities(_) => attr_type_code::LARGE_COMMUNITIES,
             PathAttrValue::LsAttr(_) => attr_type_code::LINK_STATE,
+            PathAttrValue::TunnelEncap(_) => attr_type_code::TUNNEL_ENCAPSULATION,
             PathAttrValue::Unknown { type_code, .. } => *type_code,
         }
     }
@@ -274,6 +280,7 @@ pub(crate) enum AttrType {
     ExtendedCommunities = 16,
     As4Path = 17,
     As4Aggregator = 18,
+    TunnelEncap = 23,
     LinkState = 29,
     LargeCommunities = 32,
 }
@@ -298,6 +305,7 @@ impl TryFrom<u8> for AttrType {
             16 => Ok(AttrType::ExtendedCommunities),
             17 => Ok(AttrType::As4Path),
             18 => Ok(AttrType::As4Aggregator),
+            23 => Ok(AttrType::TunnelEncap),
             29 => Ok(AttrType::LinkState),
             32 => Ok(AttrType::LargeCommunities),
             _ => Err(ParserError::BgpError {
@@ -327,6 +335,8 @@ impl AttrType {
             AttrType::ExtendedCommunities => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
             AttrType::As4Path => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
             AttrType::As4Aggregator => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
+            // RFC 9012 Section 2: optional transitive
+            AttrType::TunnelEncap => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
             // RFC 9552 Section 5.3: optional, non-transitive
             AttrType::LinkState => PathAttrFlag::OPTIONAL,
             AttrType::LargeCommunities => PathAttrFlag::OPTIONAL | PathAttrFlag::TRANSITIVE,
@@ -357,6 +367,7 @@ impl AttrType {
                 | AttrType::ExtendedCommunities
                 | AttrType::As4Path
                 | AttrType::As4Aggregator
+                | AttrType::TunnelEncap
                 | AttrType::LinkState
                 | AttrType::LargeCommunities
         )
