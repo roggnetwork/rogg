@@ -165,7 +165,7 @@ impl Peer {
                     match result {
                         Some(Ok(bytes)) => {
                             let format = self.capabilities.receive_format(self.session_type);
-                            match Self::parse_bgp_message(&bytes, format) {
+                            match Self::parse_bgp_message(&bytes, format, self.skip_attrs()) {
                                 Ok(message) => {
                                     if let Err(e) = self.handle_received_message(message).await {
                                         error!(peer_ip = %peer_ip, error = %e, "error processing message");

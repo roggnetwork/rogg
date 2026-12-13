@@ -192,6 +192,7 @@ impl BgpMessage {
         body: Vec<u8>,
         full_msg: &[u8],
         format: MessageFormat,
+        skip_attrs: &[u8],
     ) -> Result<Self, ParserError> {
         let message_type = MessageType::try_from(msg_type)?;
 
@@ -201,7 +202,7 @@ impl BgpMessage {
                 Ok(BgpMessage::Open(message))
             }
             MessageType::Update => {
-                let message = UpdateMessage::from_bytes(body, format)?;
+                let message = UpdateMessage::from_bytes(body, format, skip_attrs)?;
                 Ok(BgpMessage::Update(message))
             }
             MessageType::Keepalive => Ok(BgpMessage::Keepalive(KeepaliveMessage {})),
@@ -268,7 +269,7 @@ pub async fn read_bgp_message<R: AsyncReadExt + Unpin>(
     let full_msg = read_bgp_message_bytes(stream).await?;
     let message_type = full_msg[18];
     let body = full_msg[BGP_HEADER_SIZE_BYTES..].to_vec();
-    BgpMessage::from_bytes(message_type, body, &full_msg, format)
+    BgpMessage::from_bytes(message_type, body, &full_msg, format, &[])
 }
 
 fn validate_marker(header: &[u8]) -> Result<(), ParserError> {

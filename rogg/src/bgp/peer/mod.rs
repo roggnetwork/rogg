@@ -25,6 +25,7 @@ use crate::bgp::wire::msg_open_types::{
 };
 use crate::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
 use crate::bgp::wire::msg_update::UpdateMessage;
+use crate::bgp::wire::msg_update_types::attr_type_code;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::bgp::wire::utils::ParserError;
 use crate::conf::bgp::{LlgrConfig, PeerConfig};
@@ -647,6 +648,17 @@ impl Peer {
         let _ = self.server_tx.send(ServerOp::Metric(record));
     }
 
+    /// Attribute types skipped unparsed in UPDATEs from this peer.
+    /// RFC 9012 Section 11: a filtered Tunnel Encapsulation attribute is
+    /// neither processed nor distributed.
+    fn skip_attrs(&self) -> &'static [u8] {
+        if self.config.tunnel_encap_accept {
+            &[]
+        } else {
+            &[attr_type_code::TUNNEL_ENCAPSULATION]
+        }
+    }
+
     fn pending_route_count(&self) -> usize {
         self.pending_routes.len()
     }
@@ -1006,10 +1018,14 @@ impl Peer {
     /// - RFC 6793: OPEN messages always use 2-byte ASN encoding
     /// - If peer ASN > 65535, OPEN uses AS_TRANS (23456) and real ASN goes in capability
     /// - Only after OPEN negotiation can we determine if peer supports 4-byte ASNs
-    fn parse_bgp_message(bytes: &[u8], format: MessageFormat) -> Result<BgpMessage, ParserError> {
+    fn parse_bgp_message(
+        bytes: &[u8],
+        format: MessageFormat,
+        skip_attrs: &[u8],
+    ) -> Result<BgpMessage, ParserError> {
         let message_type = bytes[18];
         let body = bytes[19..].to_vec();
-        BgpMessage::from_bytes(message_type, body, bytes, format)
+        BgpMessage::from_bytes(message_type, body, bytes, format, skip_attrs)
     }
 
     /// Convert BGP parse error to FSM event for error handling.
@@ -1036,7 +1052,7 @@ impl Peer {
     /// OPEN message to reduce resource consumption from connection collisions.
     async fn handle_delay_open_message(&mut self, result: Option<Result<Vec<u8>, ParserError>>) {
         match result {
-            Some(Ok(bytes)) => match Self::parse_bgp_message(&bytes, PRE_OPEN_FORMAT) {
+            Some(Ok(bytes)) => match Self::parse_bgp_message(&bytes, PRE_OPEN_FORMAT, &[]) {
                 Ok(message) => {
                     self.track_received_message(&message);
                     match message {

@@ -930,6 +930,8 @@ pub(super) enum PathAttrResult {
     /// MP_REACH_NLRI or MP_UNREACH_NLRI for an AFI/SAFI that wasn't
     /// negotiated, discarded. Holds the type code.
     Unnegotiated(u8),
+    /// Attribute whose type is in the skip list, discarded unparsed.
+    Skipped,
 }
 
 impl PathAttrResult {
@@ -971,13 +973,15 @@ fn read_attr_header(reader: &mut ByteReader) -> Result<(PathAttrFlag, u8, u16), 
     Ok((flags, type_code, len))
 }
 
-/// Returns `(result, bytes_consumed)`.
+/// Returns `(result, bytes_consumed)`. Attributes whose type is in
+/// `skip_attrs` are skipped without being parsed.
 ///
 /// Only returns Err for session-reset-level errors (unrecognized well-known
 /// attributes, or malformed MP_REACH_NLRI per RFC 7606 Section 7.11).
 pub(super) fn read_path_attribute(
     bytes: &[u8],
     format: MessageFormat,
+    skip_attrs: &[u8],
 ) -> Result<(PathAttrResult, u16), ParserError> {
     let mut reader = ByteReader::new(bytes);
 
@@ -1012,6 +1016,10 @@ pub(super) fn read_path_attribute(
     };
     // Header and value, for NOTIFICATION data and logs
     let attr_bytes = bytes.get(..total_offset).unwrap_or(bytes);
+
+    if skip_attrs.contains(&attr_type_code) {
+        return Ok((PathAttrResult::Skipped, total_offset as u16));
+    }
 
     // Unrecognized well-known attribute -> always session reset
     let known_type = parse_attr_type(attr_bytes, &attribute_flag, attr_type_code)?;
@@ -1153,6 +1161,7 @@ fn first_of_type(seen_type_codes: &mut HashSet<u8>, type_code: u8) -> Result<boo
 pub(super) fn read_path_attributes(
     bytes: &[u8],
     format: MessageFormat,
+    skip_attrs: &[u8],
 ) -> Result<(Vec<PathAttribute>, bool), ParserError> {
     let mut reader = ByteReader::new(bytes);
     let mut path_attributes: Vec<PathAttribute> = Vec::new();
@@ -1160,7 +1169,7 @@ pub(super) fn read_path_attributes(
     let mut treat_as_withdraw = false;
 
     while !reader.is_empty() {
-        let (result, consumed) = read_path_attribute(reader.rest(), format)?;
+        let (result, consumed) = read_path_attribute(reader.rest(), format, skip_attrs)?;
         // read_path_attribute consumes at least one byte and never more than it got
         if consumed == 0 || reader.bytes(consumed.into()).is_err() {
             break;
@@ -1181,7 +1190,7 @@ pub(super) fn read_path_attributes(
                 }
                 treat_as_withdraw = true;
             }
-            PathAttrResult::Malformed(PathAttrError::Discard) => {}
+            PathAttrResult::Malformed(PathAttrError::Discard) | PathAttrResult::Skipped => {}
             PathAttrResult::Unnegotiated(type_code) => {
                 first_of_type(&mut seen_type_codes, type_code)?;
             }
@@ -1424,7 +1433,8 @@ mod tests {
 
     #[test]
     fn test_read_path_attribute_origin() {
-        let (result, offset) = read_path_attribute(PATH_ATTR_ORIGIN_EGP, DEFAULT_FORMAT).unwrap();
+        let (result, offset) =
+            read_path_attribute(PATH_ATTR_ORIGIN_EGP, DEFAULT_FORMAT, &[]).unwrap();
         let attribute = result.unwrap();
 
         assert_eq!(
@@ -1442,7 +1452,7 @@ mod tests {
         let input: &[u8] = &[PathAttrFlag::TRANSITIVE, AttrType::Origin as u8, 0x01, 0x03];
 
         // RFC 7606: invalid ORIGIN value -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1453,7 +1463,7 @@ mod tests {
     #[test]
     fn test_read_path_attribute_communities() {
         let (result, offset) =
-            read_path_attribute(PATH_ATTR_COMMUNITIES_TWO, DEFAULT_FORMAT).unwrap();
+            read_path_attribute(PATH_ATTR_COMMUNITIES_TWO, DEFAULT_FORMAT, &[]).unwrap();
         let attr = result.unwrap();
 
         assert_eq!(
@@ -1486,7 +1496,7 @@ mod tests {
         };
 
         let bytes = write_path_attribute(&attr, false);
-        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT, &[]).unwrap();
         let parsed_attr = result.unwrap();
 
         if let PathAttrValue::Communities(communities) = parsed_attr.value {
@@ -1524,7 +1534,7 @@ mod tests {
     fn test_read_path_attribute_communities_empty() {
         // RFC 7606 Section 7.8: length must be non-zero multiple of 4
         let (result, offset) =
-            read_path_attribute(PATH_ATTR_COMMUNITIES_EMPTY, DEFAULT_FORMAT).unwrap();
+            read_path_attribute(PATH_ATTR_COMMUNITIES_EMPTY, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1535,7 +1545,7 @@ mod tests {
     #[test]
     fn test_read_path_attribute_communities_well_known() {
         let (result, _) =
-            read_path_attribute(PATH_ATTR_COMMUNITIES_WELL_KNOWN, DEFAULT_FORMAT).unwrap();
+            read_path_attribute(PATH_ATTR_COMMUNITIES_WELL_KNOWN, DEFAULT_FORMAT, &[]).unwrap();
         let attr = result.unwrap();
 
         if let PathAttrValue::Communities(communities) = attr.value {
@@ -1561,7 +1571,7 @@ mod tests {
         ];
 
         // RFC 7606: COMMUNITIES length error -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1614,7 +1624,7 @@ mod tests {
         };
 
         let bytes = write_path_attribute(&attr, false);
-        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT, &[]).unwrap();
         let parsed_attr = result.unwrap();
 
         if let PathAttrValue::ExtendedCommunities(ext_communities) = parsed_attr.value {
@@ -1643,7 +1653,7 @@ mod tests {
 
     #[test]
     fn test_read_path_attribute_as_path() {
-        let (result, offset) = read_path_attribute(PATH_ATTR_AS_PATH, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(PATH_ATTR_AS_PATH, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         let segments = vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSet,
@@ -1686,7 +1696,7 @@ mod tests {
 
         for attr in &attrs {
             let bytes = write_path_attribute(attr, true);
-            let (parsed, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+            let (parsed, _) = read_path_attribute(&bytes, DEFAULT_FORMAT, &[]).unwrap();
             let segments = match parsed.unwrap().value {
                 PathAttrValue::AsPath(p) | PathAttrValue::As4Path(p) => p.segments,
                 other => panic!("unexpected attribute {:?}", other),
@@ -1705,7 +1715,7 @@ mod tests {
         ];
 
         // RFC 7606: malformed AS_PATH -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1726,7 +1736,7 @@ mod tests {
         ];
 
         // RFC 7606: malformed AS_PATH -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1738,7 +1748,7 @@ mod tests {
     fn test_read_path_attribute_as_path_empty() {
         let input: &[u8] = &[PathAttrFlag::TRANSITIVE, AttrType::AsPath as u8, 0x00];
 
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -1774,7 +1784,7 @@ mod tests {
             0x1e, // ASN 30
         ];
 
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -1811,7 +1821,7 @@ mod tests {
     #[test]
     fn test_read_path_attribute_next_hop_ipv4() {
         let (result, offset) =
-            read_path_attribute(PATH_ATTR_NEXT_HOP_IPV4, DEFAULT_FORMAT).unwrap();
+            read_path_attribute(PATH_ATTR_NEXT_HOP_IPV4, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -1837,7 +1847,7 @@ mod tests {
         ];
 
         // RFC 7606: NEXT_HOP length error -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1866,7 +1876,7 @@ mod tests {
             ];
 
             // RFC 7606: invalid NEXT_HOP address -> treat-as-withdraw
-            let (result, offset) = read_path_attribute(&input, DEFAULT_FORMAT).unwrap();
+            let (result, offset) = read_path_attribute(&input, DEFAULT_FORMAT, &[]).unwrap();
             assert!(
                 matches!(
                     result,
@@ -1892,7 +1902,7 @@ mod tests {
             0x01,
         ];
 
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -1916,7 +1926,7 @@ mod tests {
         ];
 
         // RFC 7606 Section 7.4: MED error -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1937,7 +1947,7 @@ mod tests {
             0x01,
         ];
 
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -1961,7 +1971,7 @@ mod tests {
         ];
 
         // RFC 7606: LOCAL_PREF length error -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -1978,7 +1988,7 @@ mod tests {
             0x00,
         ];
 
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -2000,7 +2010,7 @@ mod tests {
         ];
 
         // RFC 7606: ATOMIC_AGGREGATE length error -> attribute-discard (not treat-as-withdraw)
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::Discard)
@@ -2031,7 +2041,7 @@ mod tests {
             0x0d,
         ];
 
-        let (result, offset) = read_path_attribute(input, format_2byte).unwrap();
+        let (result, offset) = read_path_attribute(input, format_2byte, &[]).unwrap();
         let as_path = result.unwrap();
         assert_eq!(
             as_path,
@@ -2066,7 +2076,7 @@ mod tests {
         ];
 
         // RFC 7606: AGGREGATOR length error -> attribute-discard (not treat-as-withdraw)
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::Discard)
@@ -2077,7 +2087,7 @@ mod tests {
     #[test]
     fn test_read_path_attribute_extended_communities() {
         let (result, offset) =
-            read_path_attribute(PATH_ATTR_EXTENDED_COMMUNITIES_TWO, DEFAULT_FORMAT).unwrap();
+            read_path_attribute(PATH_ATTR_EXTENDED_COMMUNITIES_TWO, DEFAULT_FORMAT, &[]).unwrap();
         let attr = result.unwrap();
 
         assert_eq!(
@@ -2106,7 +2116,7 @@ mod tests {
         };
 
         let bytes = write_path_attribute(&attr, false);
-        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT, &[]).unwrap();
         let parsed_attr = result.unwrap();
 
         if let PathAttrValue::LargeCommunities(large_communities) = parsed_attr.value {
@@ -2134,7 +2144,7 @@ mod tests {
         assert_ne!(bytes[0] & PathAttrFlag::EXTENDED_LENGTH, 0);
         assert_eq!(u16::from_be_bytes([bytes[2], bytes[3]]), 360);
 
-        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&bytes, DEFAULT_FORMAT, &[]).unwrap();
         let parsed_attr = result.unwrap();
         if let PathAttrValue::LargeCommunities(large_communities) = parsed_attr.value {
             assert_eq!(large_communities, original_large_communities);
@@ -2560,7 +2570,7 @@ mod tests {
                 PathAttrValue::LsAttr(ls_attr.clone()),
             );
             let wire = write_path_attribute(&attr, true);
-            let (result, consumed) = read_path_attribute(&wire, DEFAULT_FORMAT).unwrap();
+            let (result, consumed) = read_path_attribute(&wire, DEFAULT_FORMAT, &[]).unwrap();
             assert_eq!(consumed as usize, wire.len(), "{name}: all bytes consumed");
             let parsed = result.unwrap();
             assert_eq!(parsed.value, PathAttrValue::LsAttr(ls_attr), "{name}");
@@ -2581,7 +2591,7 @@ mod tests {
         wire.push(value.len() as u8); // length
         wire.extend_from_slice(&value);
 
-        let (result, _) = read_path_attribute(&wire, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(&wire, DEFAULT_FORMAT, &[]).unwrap();
         assert_eq!(result, PathAttrResult::Malformed(PathAttrError::Discard));
     }
 
@@ -2761,7 +2771,7 @@ mod tests {
         ]);
         attrs_bytes.extend_from_slice(MP_REACH_IPV4_SAMPLE);
 
-        let (attrs, _) = read_path_attributes(&attrs_bytes, DEFAULT_FORMAT).unwrap();
+        let (attrs, _) = read_path_attributes(&attrs_bytes, DEFAULT_FORMAT, &[]).unwrap();
 
         // MP_REACH next-hop is used, not the NEXT_HOP attribute
         let mp_reach = attrs.iter().find_map(|attr| match &attr.value {
@@ -2772,6 +2782,27 @@ mod tests {
             mp_reach.unwrap().next_hop,
             NextHopAddr::Ipv4(Ipv4Addr::new(192, 168, 1, 1))
         );
+    }
+
+    #[test]
+    fn test_skipped_attr_is_not_parsed() {
+        // A malformed Tunnel Encapsulation attribute is treat-as-withdraw
+        // (RFC 9012 Section 13) unless it is skipped.
+        let mut attrs_bytes = vec![0xc0, attr_type_code::TUNNEL_ENCAPSULATION, 2, 0xff, 0xff];
+        attrs_bytes.extend_from_slice(&[0x40, attr_type_code::ORIGIN, 1, 0]);
+
+        // (skip_attrs, expected type codes, treat-as-withdraw)
+        let cases: [(&[u8], Vec<u8>, bool); 2] = [
+            (&[attr_type_code::TUNNEL_ENCAPSULATION], vec![1], false),
+            (&[], vec![1], true),
+        ];
+        for (skip_attrs, expected_types, expected_withdraw) in cases {
+            let (attrs, treat_as_withdraw) =
+                read_path_attributes(&attrs_bytes, DEFAULT_FORMAT, skip_attrs).unwrap();
+            let types: Vec<u8> = attrs.iter().map(|attr| attr.type_code()).collect();
+            assert_eq!(types, expected_types, "skip {skip_attrs:?}");
+            assert_eq!(treat_as_withdraw, expected_withdraw, "skip {skip_attrs:?}");
+        }
     }
 
     // RFC 6793 Attribute Discard Tests
@@ -2909,7 +2940,7 @@ mod tests {
         ];
 
         for test in tests {
-            let result = read_path_attribute(test.input, DEFAULT_FORMAT);
+            let result = read_path_attribute(test.input, DEFAULT_FORMAT, &[]);
             assert!(result.is_ok(), "{}: should return Ok", test.name);
             let (result, offset) = result.unwrap();
             assert!(
@@ -2942,7 +2973,7 @@ mod tests {
             0x14, // Second ASN: 20
         ];
 
-        let (result, _) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, _) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         let attr = result.unwrap();
         if let PathAttrValue::As4Path(as_path) = attr.value {
             assert_eq!(as_path.segments.len(), 1);
@@ -2968,7 +2999,7 @@ mod tests {
         ];
 
         // RFC 7606: malformed AS_PATH -> treat-as-withdraw
-        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT).unwrap();
+        let (result, offset) = read_path_attribute(input, DEFAULT_FORMAT, &[]).unwrap();
         assert!(matches!(
             result,
             PathAttrResult::Malformed(PathAttrError::TreatAsWithdraw)
@@ -3040,7 +3071,7 @@ mod tests {
         ];
 
         for test in tests {
-            let result = read_path_attribute(test.input, DEFAULT_FORMAT);
+            let result = read_path_attribute(test.input, DEFAULT_FORMAT, &[]);
             assert!(result.is_ok(), "{}: should return Ok", test.name);
             let (result, _) = result.unwrap();
             let attr = result.unwrap();

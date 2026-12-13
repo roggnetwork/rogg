@@ -148,7 +148,7 @@ fuzz_target!(|data: &[u8]| {
     let msg_type = data[1];
     let body = &data[2..];
     let input = full(msg_type, body);
-    let Ok(msg) = BgpMessage::from_bytes(msg_type, body.to_vec(), &input, fmt) else {
+    let Ok(msg) = BgpMessage::from_bytes(msg_type, body.to_vec(), &input, fmt, &[]) else {
         return;
     };
     let out = msg.serialize();
@@ -167,7 +167,7 @@ fuzz_target!(|data: &[u8]| {
         input.len(),
         out.len()
     );
-    let again = BgpMessage::from_bytes(out[18], out[19..].to_vec(), &out, fmt);
+    let again = BgpMessage::from_bytes(out[18], out[19..].to_vec(), &out, fmt, &[]);
     check!(
         "reparse",
         again.is_ok(),

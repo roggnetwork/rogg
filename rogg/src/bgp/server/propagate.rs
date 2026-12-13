@@ -99,6 +99,7 @@ impl BgpServer {
                 graceful_shutdown: peer_cfg.graceful_shutdown,
                 capabilities: &capabilities,
                 send_rpki_community: peer_cfg.send_rpki_community,
+                tunnel_encap_send: peer_cfg.tunnel_encap_send,
             };
 
             let (loc_rib, adj_rib_out) = self.rib.export_tables(*peer_addr);
@@ -178,6 +179,7 @@ impl BgpServer {
             graceful_shutdown: peer_cfg.graceful_shutdown,
             capabilities: &capabilities,
             send_rpki_community: peer_cfg.send_rpki_community,
+            tunnel_encap_send: peer_cfg.tunnel_encap_send,
         };
 
         let all_keys: Vec<RouteKey> = self

@@ -26,7 +26,7 @@ use crate::bgp::table::{
 use crate::bgp::wire::bgpls_nlri::LsNlri;
 use crate::bgp::wire::community;
 use crate::bgp::wire::ext_community::{
-    from_rpki_state_community, is_rpki_state_community, is_transitive,
+    from_rpki_state_community, is_encapsulation, is_rpki_state_community, is_transitive,
 };
 use crate::bgp::wire::msg::{AfiSafiMask, Message, MessageFormat, MAX_MESSAGE_SIZE};
 use crate::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, UpdateMessage};
@@ -111,6 +111,9 @@ pub struct PeerExportContext<'a> {
     pub capabilities: &'a PeerCapabilities,
     /// RFC 8097: attach RPKI state extended community on export
     pub send_rpki_community: bool,
+    /// RFC 9012 Section 11: send the Tunnel Encapsulation attribute and
+    /// Encapsulation extended communities.
+    pub tunnel_encap_send: bool,
 }
 
 impl<'a> PeerExportContext<'a> {
@@ -317,33 +320,26 @@ pub fn build_export_med(path: &Path, ctx: &PeerExportContext) -> Option<u32> {
     }
 }
 
-/// Filter extended communities for export to peer
-/// RFC 4360: Non-transitive extended communities (bit 6 = 1) must be filtered when advertising to eBGP peers
-/// RFC 7947: Route servers preserve ALL communities (both transitive and non-transitive)
+/// Build extended communities for export to peer.
+/// RFC 4360 Section 6: non-transitive extended communities are not sent to
+/// eBGP peers.
+/// RFC 7947: route servers preserve all extended communities.
+/// RFC 8097: attach the RPKI state extended community toward iBGP peers.
+/// RFC 9012 Section 11: Encapsulation communities only to peers we send
+/// tunnels to, route server clients included.
 pub fn build_export_extended_communities(path: &Path, ctx: &PeerExportContext) -> Vec<u64> {
-    // RFC 7947: Route servers preserve ALL communities
-    if ctx.rs_client {
-        return path.extended_communities().clone();
+    let mut communities: Vec<u64> = path
+        .extended_communities()
+        .iter()
+        .filter(|&&extcomm| ctx.rs_client || !ctx.is_ebgp() || is_transitive(extcomm))
+        .filter(|&&extcomm| ctx.tunnel_encap_send || !is_encapsulation(extcomm))
+        .copied()
+        .collect();
+    if ctx.send_rpki_community && !ctx.rs_client && !ctx.is_ebgp() {
+        communities.retain(|extcomm| !is_rpki_state_community(*extcomm));
+        communities.push(from_rpki_state_community(path.rpki_state.to_u8()));
     }
-
-    if ctx.is_ebgp() {
-        // Filter out non-transitive extended communities (RFC 4360 Section 6)
-        path.extended_communities()
-            .iter()
-            .filter(|&&extcomm| is_transitive(extcomm))
-            .copied()
-            .collect()
-    } else {
-        let mut communities = path.extended_communities().clone();
-
-        // RFC 8097: attach RPKI state extended community
-        if ctx.send_rpki_community {
-            communities.retain(|ec| !is_rpki_state_community(*ec));
-            communities.push(from_rpki_state_community(path.rpki_state.to_u8()));
-        }
-
-        communities
-    }
+    communities
 }
 
 /// Build communities for export to peer.
@@ -619,7 +615,12 @@ fn build_export_attrs(
         originator_id,
         cluster_list,
         ls_attr: path.attrs.ls_attr.clone(),
-        tunnel_encap: path.attrs.tunnel_encap.clone(),
+        // RFC 9012 Section 11
+        tunnel_encap: path
+            .attrs
+            .tunnel_encap
+            .clone()
+            .filter(|_| ctx.tunnel_encap_send),
         partial_attrs: path.attrs.partial_attrs.clone(),
     }))
 }
@@ -942,8 +943,12 @@ mod tests {
     use crate::bgp::policy::statement::{Action, Condition};
     use crate::bgp::policy::Statement;
     use crate::bgp::table::{PathAttrs, Rib, RouteKey, RoutePath, RouteSource};
+    use crate::bgp::wire::ext_community::{
+        from_encapsulation, from_two_octet_as, SUBTYPE_ROUTE_TARGET,
+    };
     use crate::bgp::wire::msg_update::{attr_flags, Origin, PathAttrFlag, PathAttrValue};
     use crate::bgp::wire::multiprotocol::Safi;
+    use crate::bgp::wire::tunnel_encap::TunnelEncap;
     use crate::net::{IpNetwork, Ipv4Net};
 
     fn test_ip(last: u8) -> IpAddr {
@@ -1056,6 +1061,7 @@ mod tests {
             graceful_shutdown: false,
             capabilities,
             send_rpki_community,
+            tunnel_encap_send: false,
         }
     }
 
@@ -2324,6 +2330,7 @@ mod tests {
             graceful_shutdown: false,
             capabilities: &PeerCapabilities::default(),
             send_rpki_community: false,
+            tunnel_encap_send: false,
         };
         let filtered = compute_routes_for_peer(&routes, &ctx);
         let encoded = encode_announcements(&ctx, &filtered, ctx.send_format);
@@ -2627,6 +2634,51 @@ mod tests {
     }
 
     #[test]
+    fn test_tunnel_encap_sent_only_with_tunnel_encap_send() {
+        // IP-in-IP with Tunnel Egress Endpoint 10.0.0.10 (RFC 9012 Section 3.1)
+        let tunnel =
+            TunnelEncap::from_bytes(&[0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 10, 0, 0, 10]).unwrap();
+        let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+
+        // (name, local ASN, peer ASN, rs-client, tunnel-encap-send)
+        let cases = [
+            ("eBGP", 65000, 65001, false, false),
+            ("iBGP", 65000, 65000, false, false),
+            ("RS client", 65000, 65001, true, false),
+            ("eBGP send", 65000, 65001, false, true),
+            ("iBGP send", 65000, 65000, false, true),
+            ("RS client send", 65000, 65001, true, true),
+        ];
+        for (name, local_asn, peer_asn, rs_client, tunnel_encap_send) in cases {
+            let mut path = make_path(
+                RouteSource::Ebgp {
+                    peer_ip: test_ip(1),
+                    bgp_id: test_bgp_id(1),
+                },
+                vec![],
+                NextHopAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1)),
+            );
+            path.attrs_mut().tunnel_encap = Some(Arc::new(tunnel.clone()));
+            path.attrs_mut().extended_communities = vec![route_target, from_encapsulation(7)];
+
+            let mut ctx = make_peer_export_ctx(local_asn, peer_asn, rs_client, false, false);
+            ctx.tunnel_encap_send = tunnel_encap_send;
+            let route_key = RouteKey::Prefix(IpNetwork::V4(Ipv4Net {
+                addr: Ipv4Addr::new(10, 1, 0, 0),
+                prefix_length: 24,
+            }));
+            let attrs = build_export_attrs(&path, &ctx, &route_key).unwrap();
+            assert_eq!(attrs.tunnel_encap.is_some(), tunnel_encap_send, "{name}");
+            let expected = if tunnel_encap_send {
+                vec![route_target, from_encapsulation(7)]
+            } else {
+                vec![route_target]
+            };
+            assert_eq!(attrs.extended_communities, expected, "{name}");
+        }
+    }
+
+    #[test]
     fn test_apply_rr_attributes() {
         let cluster_id = Ipv4Addr::new(1, 1, 1, 1);
         let peer_bgp_id = Ipv4Addr::new(2, 2, 2, 2);
@@ -2674,6 +2726,7 @@ mod tests {
             graceful_shutdown: false,
             capabilities: &PeerCapabilities::default(),
             send_rpki_community: false,
+            tunnel_encap_send: false,
         };
         let (originator_id, cluster_list) = build_export_rr_attrs(&path, &ctx, true);
         assert_eq!(originator_id, Some(peer_bgp_id));

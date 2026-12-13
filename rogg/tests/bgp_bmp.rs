@@ -613,7 +613,8 @@ async fn read_route_monitoring_update(
     };
     let bgp = &body[PEER_HEADER_SIZE..];
     let length = u16::from_be_bytes([bgp[16], bgp[17]]);
-    let update = UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format).unwrap();
+    let update =
+        UpdateMessage::from_bytes(bgp[BGP_HEADER_SIZE_BYTES..].to_vec(), format, &[]).unwrap();
     Some((length, update))
 }
 
