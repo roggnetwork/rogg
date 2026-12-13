@@ -169,6 +169,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FakeCache<S> {
         stream.write_all(&msg.serialize()).await.unwrap();
     }
 
+    /// Send raw bytes, e.g. a malformed PDU.
+    pub async fn send_raw(&mut self, bytes: &[u8]) {
+        let stream = self.stream.as_mut().expect("not connected");
+        stream.write_all(bytes).await.unwrap();
+    }
+
     /// Drop the TCP connection.
     pub fn disconnect(&mut self) {
         self.stream = None;
@@ -233,6 +239,10 @@ impl FakeTcpCache {
 
     pub async fn send_cache_response(&mut self, session_id: u16) {
         self.cache.send_cache_response(session_id).await;
+    }
+
+    pub async fn send_raw(&mut self, bytes: &[u8]) {
+        self.cache.send_raw(bytes).await;
     }
 
     pub fn disconnect(&mut self) {

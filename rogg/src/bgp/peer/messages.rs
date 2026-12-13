@@ -681,14 +681,10 @@ impl Peer {
         }
     }
 
-    /// GR is negotiated and End-of-RIB is not yet received for the AFI/SAFI
-    /// (RFC 7313 Section 4).
+    /// GR is negotiated and End-of-RIB for the AFI/SAFI has not arrived in
+    /// this session (RFC 7313 Section 4).
     fn awaiting_gr_eor(&self, afi_safi: &AfiSafi) -> bool {
-        let eor_received = self
-            .gr_state
-            .as_ref()
-            .is_none_or(|state| state.eor_received.contains(afi_safi));
-        self.capabilities.graceful_restart.is_some() && !eor_received
+        self.capabilities.graceful_restart.is_some() && !self.eor_received.contains(afi_safi)
     }
 
     /// Send UPDATE message bytes and reset keepalive timer (RFC 4271 requirement)
@@ -723,6 +719,7 @@ impl Peer {
                     self.send_update(bytes).await?;
                     sent_update = true;
                 }
+                QueuedMessage::EndOfRib(bytes) => self.send_update(bytes).await?,
                 QueuedMessage::RouteRefresh(bytes) => self.send_route_refresh(bytes).await?,
             }
         }
