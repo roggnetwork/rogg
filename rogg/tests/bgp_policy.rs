@@ -29,7 +29,11 @@ use rogg::bgp::grpc::proto::{
 };
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::community;
-use rogg::bgp::wire::ext_community::from_rpki_state_community;
+use rogg::bgp::wire::ext_community::{
+    from_encapsulation, from_rpki_state_community, from_two_octet_as, SUBTYPE_ROUTE_TARGET,
+};
+use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code, UpdateMessage};
+use rogg::bgp::wire::tunnel_encap::{Tunnel, TunnelEncap, TunnelEndpoint, IP_IN_IP};
 use rogg::conf::bgp::{
     ActionsConfig as ConfActions, Afi, BgpConfig, ExtCommunityActionConfig, RpkiCacheConfig, Safi,
     StatementConfig as ConfStatement,
@@ -1152,5 +1156,399 @@ async fn test_add_policy_same_name() {
 
         let result = target.client.remove_policy("filter".to_string()).await;
         assert!(result.is_err(), "{direction}: policy is still assigned");
+    }
+}
+
+/// RFC 9012 Section 6: policy attaches, matches and removes tunnels.
+/// The server is AS 65001. 127.0.0.2 (AS 65002) sends one route with
+/// `tunnels` and `ext_communities` through the import policy `import`;
+/// 127.0.0.3 (AS 65003) gets it through the export policy `export`.
+#[tokio::test]
+async fn test_policy_tunnel_encap() {
+    let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+    let encap_ip_in_ip = from_encapsulation(IP_IN_IP);
+    let encap_vxlan = from_encapsulation(8);
+    let ip_in_ip = Tunnel::new_ip_in_ip(TunnelEndpoint::Addr("10.0.0.10".parse().unwrap()));
+    let colored = ip_in_ip.clone().with_color(10);
+    // Tunnel type 8, kept as raw sub-TLVs
+    let vxlan = TunnelEncap::from_bytes(&[0, 8, 0, 3, 50, 1, 0xff])
+        .unwrap()
+        .tunnels
+        .remove(0);
+    let accept_all = "statement { accept }";
+
+    // (name, import statements, export statements, tunnels sent, ext
+    //  communities sent, tunnels received, ext communities received,
+    //  communities received)
+    let cases = [
+        (
+            "set",
+            "statement { set tunnel-encap edge-tunnels\n accept }",
+            accept_all,
+            vec![],
+            vec![route_target],
+            vec![colored.clone()],
+            vec![route_target, encap_ip_in_ip],
+            None,
+        ),
+        (
+            "set replaces",
+            "statement { set tunnel-encap edge-tunnels\n accept }",
+            accept_all,
+            vec![vxlan.clone()],
+            vec![encap_vxlan],
+            vec![colored.clone()],
+            vec![encap_ip_in_ip],
+            None,
+        ),
+        (
+            "remove",
+            "statement { set tunnel-encap remove\n accept }",
+            accept_all,
+            vec![ip_in_ip.clone(), vxlan.clone()],
+            vec![route_target, encap_vxlan],
+            vec![],
+            vec![route_target],
+            None,
+        ),
+        (
+            "remove-type",
+            accept_all,
+            "statement { set tunnel-encap remove-type ip-in-ip\n accept }",
+            vec![ip_in_ip.clone(), vxlan.clone()],
+            vec![route_target, encap_vxlan, encap_ip_in_ip],
+            vec![vxlan.clone()],
+            vec![route_target, encap_vxlan],
+            None,
+        ),
+        (
+            "match tunnel-encap: community",
+            "statement { match tunnel-encap\n set community add 65001:1\n accept }\n default accept",
+            accept_all,
+            vec![],
+            vec![encap_vxlan],
+            vec![],
+            vec![encap_vxlan],
+            Some(vec![0xfde9_0001]),
+        ),
+        (
+            "match tunnel-encap: none",
+            "statement { match tunnel-encap\n set community add 65001:1\n accept }\n default accept",
+            accept_all,
+            vec![],
+            vec![route_target],
+            vec![],
+            vec![route_target],
+            None,
+        ),
+        (
+            "match tunnel-type",
+            accept_all,
+            "statement { match tunnel-type ip-in-ip\n set community add 65001:2\n accept }\n default accept",
+            vec![ip_in_ip.clone()],
+            vec![],
+            vec![ip_in_ip.clone()],
+            vec![],
+            Some(vec![0xfde9_0002]),
+        ),
+        (
+            "match tunnel-color",
+            accept_all,
+            "statement { match tunnel-color 10\n set community add 65001:3\n accept }\n default accept",
+            vec![colored.clone()],
+            vec![],
+            vec![colored.clone()],
+            vec![],
+            Some(vec![0xfde9_0003]),
+        ),
+        (
+            "match tunnel-color: other color",
+            accept_all,
+            "statement { match tunnel-color 11\n set community add 65001:3\n accept }\n default accept",
+            vec![colored.clone()],
+            vec![],
+            vec![colored.clone()],
+            vec![],
+            None,
+        ),
+    ];
+
+    for (
+        name,
+        import,
+        export,
+        tunnels,
+        ext_communities,
+        want_tunnels,
+        want_ext,
+        want_communities,
+    ) in cases
+    {
+        let text = format!(
+            "service bgp {{
+  asn 65001
+  router-id 1.1.1.1
+  listen-addr 127.0.0.1:0
+  tunnel-set edge-tunnels {{
+    tunnel ip-in-ip {{
+      endpoint 10.0.0.10
+      color 10
+    }}
+    tunnel ip-in-ip {{
+      endpoint next-hop
+    }}
+  }}
+  policy from-sender {{
+    {import}
+  }}
+  policy to-receiver {{
+    {export}
+  }}
+  peer sender {{
+    addr 127.0.0.2
+    passive true
+    tunnel-encap-accept true
+    family ipv4 unicast {{
+      import policy from-sender
+    }}
+  }}
+  peer receiver {{
+    addr 127.0.0.3
+    passive true
+    tunnel-encap-send true
+    family ipv4 unicast {{
+      export policy to-receiver
+    }}
+  }}
+}}
+"
+        );
+        let config = BgpConfig::from_conf_str(&text).unwrap();
+        let server = start_test_server(config).await;
+        let mut sender = FakePeer::connect_and_handshake(
+            Some("127.0.0.2"),
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            None,
+        )
+        .await;
+        let mut receiver = FakePeer::connect_and_handshake(
+            Some("127.0.0.3"),
+            &server,
+            65003,
+            Ipv4Addr::new(3, 3, 3, 3),
+            None,
+        )
+        .await;
+
+        let flags = attr_flags::OPTIONAL | attr_flags::TRANSITIVE;
+        let mut attrs = vec![
+            attr_origin_igp(),
+            attr_as_path_2byte(vec![65002]),
+            attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+        ];
+        if !ext_communities.is_empty() {
+            let value: Vec<u8> = ext_communities
+                .iter()
+                .flat_map(|ec| ec.to_be_bytes())
+                .collect();
+            attrs.push(build_attr_bytes(
+                flags,
+                attr_type_code::EXTENDED_COMMUNITIES,
+                value.len() as u8,
+                &value,
+            ));
+        }
+        if !tunnels.is_empty() {
+            let value = TunnelEncap { tunnels }.to_bytes();
+            attrs.push(build_attr_bytes(
+                flags,
+                attr_type_code::TUNNEL_ENCAPSULATION,
+                value.len() as u8,
+                &value,
+            ));
+        }
+        let attr_refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+        sender
+            .send_raw(&build_raw_update(&[], &attr_refs, &[24, 192, 168, 1], None))
+            .await;
+
+        let update = receiver.read_update().await;
+        assert_eq!(
+            update.tunnel_encap().map(|encap| encap.tunnels),
+            (!want_tunnels.is_empty()).then_some(want_tunnels),
+            "{name}"
+        );
+        assert_eq!(
+            update.extended_communities(),
+            (!want_ext.is_empty()).then_some(want_ext),
+            "{name}"
+        );
+        assert_eq!(update.communities(), want_communities, "{name}");
+    }
+}
+
+/// RFC 4271 Section 5: a Tunnel Encapsulation attribute that policy
+/// attaches to a learned route has Partial set; on a route we originate it
+/// is clear.
+#[tokio::test]
+async fn test_policy_tunnel_encap_partial() {
+    let text = "service bgp {
+  asn 65001
+  router-id 1.1.1.1
+  listen-addr 127.0.0.1:0
+  tunnel-set edge-tunnels {
+    tunnel ip-in-ip {
+      endpoint 10.0.0.10
+    }
+  }
+  policy accept-all {
+    default accept
+  }
+  policy attach {
+    statement {
+      set tunnel-encap edge-tunnels
+      accept
+    }
+  }
+  peer sender {
+    addr 127.0.0.2
+    passive true
+    family ipv4 unicast {
+      import policy accept-all
+    }
+  }
+  peer receiver {
+    addr 127.0.0.3
+    passive true
+    tunnel-encap-send true
+    family ipv4 unicast {
+      export policy attach
+    }
+  }
+}
+";
+    let config = BgpConfig::from_conf_str(text).unwrap();
+    let server = start_test_server(config).await;
+    let mut sender = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        None,
+    )
+    .await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    let partial = |update: &UpdateMessage| {
+        let attr = update
+            .path_attributes()
+            .iter()
+            .find(|attr| attr.type_code() == attr_type_code::TUNNEL_ENCAPSULATION)
+            .expect("Tunnel Encapsulation attribute");
+        attr.flags.0 & attr_flags::PARTIAL != 0
+    };
+
+    sender
+        .send_raw(&build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_2byte(vec![65002]),
+                &attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+            ],
+            &[24, 192, 168, 1],
+            None,
+        ))
+        .await;
+    assert!(partial(&receiver.read_update().await), "learned route");
+
+    announce_route(
+        &server,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.1.0.0/24".to_string(),
+            next_hop: "192.168.1.1".to_string(),
+            ..Default::default()
+        })),
+    )
+    .await;
+    assert!(!partial(&receiver.read_update().await), "originated route");
+}
+
+/// An `originate` line attaches a tunnel-set's tunnels, with Partial clear
+/// (RFC 4271 Section 5). Changing the tunnel-set resends the route.
+#[tokio::test]
+async fn test_originate_tunnel_encap() {
+    let config_text = |endpoint: &str| {
+        format!(
+            "service bgp {{
+  asn 65001
+  router-id 1.1.1.1
+  listen-addr 127.0.0.1:0
+  tunnel-set edge-tunnels {{
+    tunnel ip-in-ip {{
+      endpoint {endpoint}
+    }}
+    tunnel ip-in-ip {{
+      endpoint next-hop
+    }}
+  }}
+  originate 10.1.0.0/24 nexthop 192.168.1.1 tunnel-encap edge-tunnels
+  policy accept-all {{
+    default accept
+  }}
+  peer receiver {{
+    addr 127.0.0.3
+    passive true
+    tunnel-encap-send true
+    family ipv4 unicast {{
+      export policy accept-all
+    }}
+  }}
+}}
+"
+        )
+    };
+    let config = BgpConfig::from_conf_str(&config_text("10.0.0.10")).unwrap();
+    let server = start_test_server(config).await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    for endpoint in ["10.0.0.10", "10.0.0.20"] {
+        if endpoint != "10.0.0.10" {
+            server.apply_config(config_text(endpoint)).await.unwrap();
+        }
+        let update = receiver.read_update().await;
+        let tunnel = Tunnel::new_ip_in_ip(TunnelEndpoint::Addr(endpoint.parse().unwrap()));
+        assert_eq!(
+            update.tunnel_encap().map(|encap| encap.tunnels),
+            Some(vec![tunnel]),
+            "{endpoint}"
+        );
+        assert_eq!(
+            update.extended_communities(),
+            Some(vec![from_encapsulation(IP_IN_IP)]),
+            "{endpoint}"
+        );
+        let attr = update
+            .path_attributes()
+            .iter()
+            .find(|attr| attr.type_code() == attr_type_code::TUNNEL_ENCAPSULATION)
+            .expect("Tunnel Encapsulation attribute");
+        assert_eq!(attr.flags.0 & attr_flags::PARTIAL, 0, "{endpoint}");
     }
 }

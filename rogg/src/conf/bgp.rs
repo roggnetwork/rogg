@@ -24,12 +24,14 @@ use crate::conf::language_bgp::{
     OriginateLsRoute, OriginateRoute, PeerBlock, PeerStmt, PolicyBlock, PolicyRule,
     PrefixListBlock, PrefixListEntry, PrometheusBlock, PrometheusStmt, RpkiCacheBlock,
     RpkiCacheStmt, RpkiValidationKind, SetClause, Setting, StatementBlock, StatementStmt,
-    TelemetryBlock, TelemetryStmt,
+    TelemetryBlock, TelemetryStmt, TunnelBlock, TunnelEncapSet, TunnelEndpointConfig,
+    TunnelProtocol, TunnelSetBlock, TunnelStmt,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
+use std::iter;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
@@ -907,6 +909,8 @@ pub struct DefinedSetsConfig {
     pub ext_community_sets: Vec<ExtCommunitySetConfig>,
     #[serde(default)]
     pub large_community_sets: Vec<LargeCommunitySetConfig>,
+    #[serde(default)]
+    pub tunnel_sets: Vec<TunnelSetConfig>,
 }
 
 /// Named prefix set with masklength range support (YAML representation)
@@ -960,6 +964,26 @@ pub struct ExtCommunitySetConfig {
 pub struct LargeCommunitySetConfig {
     pub name: String,
     pub large_communities: Vec<String>,
+}
+
+/// Named set of IP-in-IP tunnels (RFC 9012) for policy and origination.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct TunnelSetConfig {
+    pub name: String,
+    pub tunnels: Vec<TunnelConfig>,
+}
+
+/// One IP-in-IP tunnel of a tunnel-set.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct TunnelConfig {
+    pub endpoint: TunnelEndpointConfig,
+    #[serde(default)]
+    pub colors: Vec<u32>,
+    #[serde(default)]
+    pub protocols: Vec<TunnelProtocol>,
+    #[serde(default)]
+    pub ds: Option<u8>,
 }
 
 /// Enum wrapper for any defined set config type (used in management API)
@@ -1077,6 +1101,15 @@ pub struct ConditionsConfig {
     pub ls_node_as: Option<u32>,
     #[serde(default)]
     pub ls_node_router_id: Option<String>,
+
+    /// Has a tunnel: the attribute or an Encapsulation extended community.
+    #[serde(default)]
+    pub match_tunnel_encap: Option<bool>,
+    /// `ip-in-ip`.
+    #[serde(default)]
+    pub match_tunnel_type: Option<String>,
+    #[serde(default)]
+    pub match_tunnel_color: Option<u32>,
 }
 
 /// Reference to a defined set with match option
@@ -1133,6 +1166,20 @@ pub struct ActionsConfig {
     pub large_community: Vec<LargeCommunityActionConfig>,
     #[serde(default)]
     pub set_rpki_state: Option<RpkiValidationConfig>,
+    #[serde(default)]
+    pub tunnel_encap: Option<TunnelEncapActionConfig>,
+}
+
+/// Tunnel Encapsulation action (RFC 9012).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunnelEncapActionConfig {
+    /// Replace the tunnels with those of the named tunnel-set.
+    Set(String),
+    /// Remove every tunnel.
+    Remove,
+    /// Remove tunnels of a type: `ip-in-ip`.
+    RemoveType(String),
 }
 
 /// MED action
@@ -1441,6 +1488,7 @@ impl BgpConfig {
             .chain(sets.ext_community_sets.iter().map(|set| &set.name))
             .chain(sets.large_community_sets.iter().map(|set| &set.name))
             .chain(sets.as_path_sets.iter().flat_map(|set| &set.patterns))
+            .chain(sets.tunnel_sets.iter().map(|set| &set.name))
     }
 
     /// Parse a rogg.conf string into a BgpConfig.
@@ -1546,6 +1594,12 @@ impl BgpConfig {
                 .defined_sets
                 .large_community_sets
                 .push(large_community_set_block_to_config(block));
+        }
+        for block in bgp.tunnel_sets() {
+            config
+                .defined_sets
+                .tunnel_sets
+                .push(tunnel_set_block_to_config(block));
         }
 
         for policy_block in bgp.policies() {
@@ -1698,6 +1752,11 @@ impl BgpConfig {
         for set in defined_sets {
             blocks.push(set.block()?);
         }
+        blocks.extend(
+            sets.tunnel_sets
+                .iter()
+                .map(|set| BodyStmt::TunnelSet(tunnel_set_to_block(set))),
+        );
         let bgp_ls = [
             (self.bgp_ls.instance_id != 0)
                 .then_some(BgpLsStmt::InstanceId(self.bgp_ls.instance_id)),
@@ -2163,6 +2222,9 @@ fn apply_match_clause(
         MatchClause::LsInstanceId(v) => conditions.ls_instance_id = Some(*v),
         MatchClause::LsNodeAs(v) => conditions.ls_node_as = Some(*v),
         MatchClause::LsNodeRouterId(s) => conditions.ls_node_router_id = Some(s.clone()),
+        MatchClause::TunnelEncap => conditions.match_tunnel_encap = Some(true),
+        MatchClause::TunnelType(s) => conditions.match_tunnel_type = Some(s.clone()),
+        MatchClause::TunnelColor(v) => conditions.match_tunnel_color = Some(*v),
     }
     Ok(())
 }
@@ -2193,6 +2255,13 @@ fn apply_set_clause(actions: &mut ActionsConfig, clause: &SetClause) {
             });
         }
         SetClause::SetRpkiState(v) => actions.set_rpki_state = Some(rpki_kind_to_config(*v)),
+        SetClause::TunnelEncap(op) => {
+            actions.tunnel_encap = Some(match op {
+                TunnelEncapSet::Set(name) => TunnelEncapActionConfig::Set(name.clone()),
+                TunnelEncapSet::Remove => TunnelEncapActionConfig::Remove,
+                TunnelEncapSet::RemoveType(s) => TunnelEncapActionConfig::RemoveType(s.clone()),
+            })
+        }
     }
 }
 
@@ -2297,7 +2366,10 @@ fn shorthand_for(stmt: &StatementConfig) -> Option<PolicyRule> {
         || conds.ls_protocol_id.is_some()
         || conds.ls_instance_id.is_some()
         || conds.ls_node_as.is_some()
-        || conds.ls_node_router_id.is_some();
+        || conds.ls_node_router_id.is_some()
+        || conds.match_tunnel_encap.is_some()
+        || conds.match_tunnel_type.is_some()
+        || conds.match_tunnel_color.is_some();
     if has_other_conditions {
         return None;
     }
@@ -2373,6 +2445,15 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Result<StatementBlock, S
     if let Some(s) = &conds.ls_node_router_id {
         matches.push(MatchClause::LsNodeRouterId(s.clone()));
     }
+    if conds.match_tunnel_encap == Some(true) {
+        matches.push(MatchClause::TunnelEncap);
+    }
+    if let Some(s) = &conds.match_tunnel_type {
+        matches.push(MatchClause::TunnelType(s.clone()));
+    }
+    if let Some(v) = conds.match_tunnel_color {
+        matches.push(MatchClause::TunnelColor(v));
+    }
 
     let mut sets = Vec::new();
     let acts = &stmt.actions;
@@ -2405,6 +2486,13 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Result<StatementBlock, S
     }
     if let Some(v) = acts.set_rpki_state {
         sets.push(SetClause::SetRpkiState(rpki_config_to_kind(v)));
+    }
+    if let Some(op) = &acts.tunnel_encap {
+        sets.push(SetClause::TunnelEncap(match op {
+            TunnelEncapActionConfig::Set(name) => TunnelEncapSet::Set(name.clone()),
+            TunnelEncapActionConfig::Remove => TunnelEncapSet::Remove,
+            TunnelEncapActionConfig::RemoveType(s) => TunnelEncapSet::RemoveType(s.clone()),
+        }));
     }
 
     let disposition = match (acts.accept.unwrap_or(false), acts.reject.unwrap_or(false)) {
@@ -2450,7 +2538,8 @@ fn config_to_action(actions: &ActionsConfig) -> Option<String> {
         || !actions.community.is_empty()
         || !actions.ext_community.is_empty()
         || !actions.large_community.is_empty()
-        || actions.set_rpki_state.is_some();
+        || actions.set_rpki_state.is_some()
+        || actions.tunnel_encap.is_some();
     if has_transform {
         return None;
     }
@@ -2542,6 +2631,39 @@ fn large_community_set_block_to_config(block: &LargeCommunitySetBlock) -> LargeC
     LargeCommunitySetConfig {
         name: block.name.clone(),
         large_communities: stmts(&block.items).cloned().collect(),
+    }
+}
+
+fn tunnel_set_block_to_config(block: &TunnelSetBlock) -> TunnelSetConfig {
+    TunnelSetConfig {
+        name: block.name.clone(),
+        tunnels: block
+            .tunnels()
+            .filter_map(|tunnel| {
+                Some(TunnelConfig {
+                    endpoint: tunnel.endpoint()?,
+                    colors: tunnel.colors().collect(),
+                    protocols: tunnel.protocols().collect(),
+                    ds: tunnel.ds(),
+                })
+            })
+            .collect(),
+    }
+}
+
+fn tunnel_set_to_block(set: &TunnelSetConfig) -> TunnelSetBlock {
+    let tunnels = set.tunnels.iter().map(|tunnel| {
+        let tunnel_stmts = iter::once(TunnelStmt::Endpoint(tunnel.endpoint))
+            .chain(tunnel.colors.iter().copied().map(TunnelStmt::Color))
+            .chain(tunnel.protocols.iter().copied().map(TunnelStmt::Protocol))
+            .chain(tunnel.ds.map(TunnelStmt::Ds));
+        TunnelBlock {
+            items: lines(tunnel_stmts),
+        }
+    });
+    TunnelSetBlock {
+        name: set.name.clone(),
+        items: lines(tunnels),
     }
 }
 
@@ -2957,7 +3079,7 @@ service bgp {
   router-id 1.1.1.1
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
-  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" med 50 local-pref 200 atomic-aggregate aggregator 65010:1.1.1.1 community 65000:100,65535:65281 ext-community rt:65000:1 large-community 65000:1:2 originator-id 1.1.1.1 cluster-list 2.2.2.2,3.3.3.3
+  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" med 50 local-pref 200 atomic-aggregate aggregator 65010:1.1.1.1 community 65000:100,65535:65281 ext-community rt:65000:1 large-community 65000:1:2 originator-id 1.1.1.1 cluster-list 2.2.2.2,3.3.3.3 tunnel-encap edge-tunnels
   originate 2001:db8:1::/48 nexthop 2001:db8::1 link-local fe80::1
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
@@ -2985,6 +3107,7 @@ service bgp {
             large_communities: vec![(65000, 1, 2)],
             originator_id: Some(Ipv4Addr::new(1, 1, 1, 1)),
             cluster_list: vec![Ipv4Addr::new(2, 2, 2, 2), Ipv4Addr::new(3, 3, 3, 3)],
+            tunnel_encap: Some("edge-tunnels".to_string()),
         };
         assert_eq!(config.originate[2], full);
         assert_eq!(
@@ -3190,6 +3313,91 @@ service bgp {
     }
 
     #[test]
+    fn test_tunnel_encap_round_trip() {
+        let text = "\
+service bgp {
+  asn 65001
+  router-id 1.1.1.1
+  tunnel-set \"edge tunnels\" {
+    tunnel ip-in-ip {
+      endpoint 10.0.0.10
+      color 10
+      color 20
+      protocol ipv4
+      protocol ipv6
+      ds 46
+    }
+    tunnel ip-in-ip {
+      endpoint next-hop
+    }
+  }
+  policy p {
+    statement {
+      match tunnel-encap
+      set tunnel-encap remove
+      accept
+    }
+    statement {
+      match tunnel-type ip-in-ip
+      set tunnel-encap remove-type ip-in-ip
+      accept
+    }
+    statement {
+      match tunnel-color 10
+      set tunnel-encap \"edge tunnels\"
+      accept
+    }
+  }
+}
+";
+        let config = BgpConfig::from_conf_str(text).unwrap();
+        assert_eq!(
+            config.defined_sets.tunnel_sets,
+            vec![TunnelSetConfig {
+                name: "edge tunnels".to_string(),
+                tunnels: vec![
+                    TunnelConfig {
+                        endpoint: TunnelEndpointConfig::Addr("10.0.0.10".parse().unwrap()),
+                        colors: vec![10, 20],
+                        protocols: vec![TunnelProtocol::Ipv4, TunnelProtocol::Ipv6],
+                        ds: Some(46),
+                    },
+                    TunnelConfig {
+                        endpoint: TunnelEndpointConfig::NextHop,
+                        colors: vec![],
+                        protocols: vec![],
+                        ds: None,
+                    },
+                ],
+            }]
+        );
+        let statements = &config.policy_definitions[0].statements;
+        assert_eq!(statements[0].conditions.match_tunnel_encap, Some(true));
+        assert_eq!(
+            statements[0].actions.tunnel_encap,
+            Some(TunnelEncapActionConfig::Remove)
+        );
+        assert_eq!(
+            statements[1].conditions.match_tunnel_type,
+            Some("ip-in-ip".to_string())
+        );
+        assert_eq!(
+            statements[1].actions.tunnel_encap,
+            Some(TunnelEncapActionConfig::RemoveType("ip-in-ip".to_string()))
+        );
+        assert_eq!(statements[2].conditions.match_tunnel_color, Some(10));
+        assert_eq!(
+            statements[2].actions.tunnel_encap,
+            Some(TunnelEncapActionConfig::Set("edge tunnels".to_string()))
+        );
+
+        let rendered = config.to_conf_str().unwrap();
+        let reparsed = BgpConfig::from_conf_str(&rendered).unwrap();
+        assert_eq!(reparsed.defined_sets, config.defined_sets);
+        assert_eq!(reparsed.policy_definitions, config.policy_definitions);
+    }
+
+    #[test]
     fn test_per_family_max_prefix_round_trip() {
         let mut config = BgpConfig::new(65001, Ipv4Addr::new(1, 1, 1, 1))
             .with_listen_addr("127.0.0.1:179".parse().unwrap())
@@ -3296,6 +3504,9 @@ service bgp {
                     ls_instance_id: Some(7),
                     ls_node_as: Some(65001),
                     ls_node_router_id: Some("1.1.1.1".to_string()),
+                    match_tunnel_encap: Some(true),
+                    match_tunnel_type: Some("ip-in-ip".to_string()),
+                    match_tunnel_color: Some(10),
                 },
                 actions: ActionsConfig {
                     accept: Some(true),
@@ -3321,6 +3532,7 @@ service bgp {
                         large_communities: vec!["65000:1:1".to_string()],
                     }],
                     set_rpki_state: Some(RpkiValidationConfig::Invalid),
+                    tunnel_encap: Some(TunnelEncapActionConfig::RemoveType("ip-in-ip".to_string())),
                 },
             }],
         });
@@ -3356,6 +3568,9 @@ service bgp {
         assert_eq!(conds.ls_instance_id, Some(7));
         assert_eq!(conds.ls_node_as, Some(65001));
         assert_eq!(conds.ls_node_router_id.as_deref(), Some("1.1.1.1"));
+        assert_eq!(conds.match_tunnel_encap, Some(true));
+        assert_eq!(conds.match_tunnel_type.as_deref(), Some("ip-in-ip"));
+        assert_eq!(conds.match_tunnel_color, Some(10));
         // Actions
         let acts = &stmt.actions;
         assert_eq!(acts.accept, Some(true));
@@ -3371,6 +3586,10 @@ service bgp {
         assert_eq!(acts.ext_community[0].operation, "remove");
         assert_eq!(acts.large_community[0].operation, "replace");
         assert_eq!(acts.set_rpki_state, Some(RpkiValidationConfig::Invalid));
+        assert_eq!(
+            acts.tunnel_encap,
+            Some(TunnelEncapActionConfig::RemoveType("ip-in-ip".to_string()))
+        );
     }
 
     #[test]

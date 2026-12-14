@@ -16,10 +16,46 @@
 
 use super::byte_reader::{ByteReader, Truncated};
 use crate::net::is_martian;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
 
 /// IP-in-IP tunnel type (RFC 9012 Section 14.3).
 pub const IP_IN_IP: u16 = 7;
+
+/// Tunnel types config can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelType {
+    IpInIp,
+}
+
+impl TunnelType {
+    /// Tunnel type code (RFC 9012 Section 14.3).
+    pub fn code(self) -> u16 {
+        match self {
+            TunnelType::IpInIp => IP_IN_IP,
+        }
+    }
+}
+
+impl FromStr for TunnelType {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "ip-in-ip" => Ok(TunnelType::IpInIp),
+            _ => Err(format!("invalid tunnel type '{}': expected ip-in-ip", name)),
+        }
+    }
+}
+
+impl fmt::Display for TunnelType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunnelType::IpInIp => write!(f, "ip-in-ip"),
+        }
+    }
+}
 
 /// Sub-TLV type codes we decode.
 pub mod sub_tlv_code {
@@ -33,8 +69,8 @@ pub mod sub_tlv_code {
     pub const DS: u8 = 7;
 }
 
-const ETHERTYPE_IPV4: u16 = 0x0800;
-const ETHERTYPE_IPV6: u16 = 0x86dd;
+pub const ETHERTYPE_IPV4: u16 = 0x0800;
+pub const ETHERTYPE_IPV6: u16 = 0x86dd;
 const AFI_IPV4: u16 = 1;
 const AFI_IPV6: u16 = 2;
 /// Color extended community type and subtype (RFC 9012 Section 4.3).

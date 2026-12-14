@@ -14,17 +14,20 @@
 
 use crate::bgp::policy::sets::{
     AsPathSet, CommunitySet, DefinedSets, ExtCommunitySet, LargeCommunitySet, NeighborSet,
-    PrefixSet,
+    PrefixSet, TunnelSet,
 };
 use crate::bgp::rpki::vrp::rpki_validation_to_config;
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::table::{Path, RouteKey, RouteSource};
 use crate::bgp::wire::bgpls_nlri::LsProtocolId;
+use crate::bgp::wire::ext_community::is_encapsulation;
+use crate::bgp::wire::msg_update_types::attr_type_code;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
+use crate::bgp::wire::tunnel_encap::{TunnelEncap, TunnelType};
 use crate::conf::bgp::{
     ActionsConfig, CommunityActionConfig, ConditionsConfig, ExtCommunityActionConfig,
     LargeCommunityActionConfig, MatchOptionConfig, MatchSetRefConfig, MedActionConfig,
-    StatementConfig,
+    StatementConfig, TunnelEncapActionConfig,
 };
 use crate::net::IpNetwork;
 use std::net::IpAddr;
@@ -236,6 +239,15 @@ impl Statement {
                 Condition::LsNodeRouterId(ip) => {
                     conditions.ls_node_router_id = Some(ip.to_string());
                 }
+                Condition::TunnelEncap => {
+                    conditions.match_tunnel_encap = Some(true);
+                }
+                Condition::TunnelType(tunnel_type) => {
+                    conditions.match_tunnel_type = Some(tunnel_type.to_string());
+                }
+                Condition::TunnelColor(color) => {
+                    conditions.match_tunnel_color = Some(*color);
+                }
             }
         }
 
@@ -354,6 +366,16 @@ impl Statement {
                 Action::SetRpkiState(state) => {
                     actions.set_rpki_state = Some(rpki_validation_to_config(*state));
                 }
+                Action::SetTunnelEncap(set) => {
+                    actions.tunnel_encap = Some(TunnelEncapActionConfig::Set(set.name.clone()));
+                }
+                Action::RemoveTunnelEncap => {
+                    actions.tunnel_encap = Some(TunnelEncapActionConfig::Remove);
+                }
+                Action::RemoveTunnelType(tunnel_type) => {
+                    actions.tunnel_encap =
+                        Some(TunnelEncapActionConfig::RemoveType(tunnel_type.to_string()));
+                }
             }
         }
 
@@ -408,6 +430,12 @@ pub enum Action {
     SetExtCommunity(ExtCommunityOp),
     SetLargeCommunity(LargeCommunityOp),
     SetRpkiState(RpkiValidation),
+    /// Replace the tunnels with a tunnel-set's (RFC 9012 Section 6).
+    SetTunnelEncap(Arc<TunnelSet>),
+    /// Remove the attribute and Encapsulation extended communities.
+    RemoveTunnelEncap,
+    /// Remove tunnels and Encapsulation extended communities of a type.
+    RemoveTunnelType(TunnelType),
 }
 
 impl Action {
@@ -487,8 +515,79 @@ impl Action {
                 path.rpki_state = *state;
                 true
             }
+            Action::SetTunnelEncap(set) => {
+                let local = path.source() == RouteSource::Local;
+                let attrs = path.attrs_mut();
+                set.attach(attrs);
+                let partial = attrs.tunnel_encap.is_some() && !local;
+                set_partial(&mut attrs.partial_attrs, partial);
+                true
+            }
+            Action::RemoveTunnelEncap => {
+                let has_tunnels = path.attrs.tunnel_encap.is_some()
+                    || path
+                        .extended_communities()
+                        .iter()
+                        .any(|ec| is_encapsulation(*ec));
+                if has_tunnels {
+                    let attrs = path.attrs_mut();
+                    attrs.tunnel_encap = None;
+                    attrs
+                        .extended_communities
+                        .retain(|ec| !is_encapsulation(*ec));
+                    set_partial(&mut attrs.partial_attrs, false);
+                }
+                true
+            }
+            Action::RemoveTunnelType(tunnel_type) => {
+                let in_attr = path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
+                    encap
+                        .tunnels
+                        .iter()
+                        .any(|tunnel| tunnel.tunnel_type == tunnel_type.code())
+                });
+                let in_communities = path
+                    .extended_communities()
+                    .iter()
+                    .any(|ec| encapsulation_type(*ec) == Some(tunnel_type.code()));
+                if in_attr || in_communities {
+                    let attrs = path.attrs_mut();
+                    if let Some(encap) = &attrs.tunnel_encap {
+                        let tunnels: Vec<_> = encap
+                            .tunnels
+                            .iter()
+                            .filter(|tunnel| tunnel.tunnel_type != tunnel_type.code())
+                            .cloned()
+                            .collect();
+                        attrs.tunnel_encap =
+                            (!tunnels.is_empty()).then(|| Arc::new(TunnelEncap { tunnels }));
+                    }
+                    if attrs.tunnel_encap.is_none() {
+                        set_partial(&mut attrs.partial_attrs, false);
+                    }
+                    attrs
+                        .extended_communities
+                        .retain(|ec| encapsulation_type(*ec) != Some(tunnel_type.code()));
+                }
+                true
+            }
         }
     }
+}
+
+/// Set or clear Partial on the Tunnel Encapsulation attribute (RFC 4271
+/// Section 5).
+fn set_partial(partial_attrs: &mut Vec<u8>, partial: bool) {
+    let code = attr_type_code::TUNNEL_ENCAPSULATION;
+    partial_attrs.retain(|other| *other != code);
+    if partial {
+        partial_attrs.push(code);
+    }
+}
+
+/// Tunnel type of an Encapsulation extended community (RFC 9012 Section 4.1).
+fn encapsulation_type(ec: u64) -> Option<u16> {
+    is_encapsulation(ec).then_some(ec as u16)
 }
 
 // ============================================================================
@@ -516,6 +615,13 @@ pub enum Condition {
     LsInstanceId(u64),
     LsNodeAs(u32),
     LsNodeRouterId(IpAddr),
+    /// Has a tunnel: the attribute or an Encapsulation extended community.
+    TunnelEncap,
+    /// Has a tunnel of this type, in the attribute or an Encapsulation
+    /// extended community.
+    TunnelType(TunnelType),
+    /// Has an IP-in-IP tunnel with this color.
+    TunnelColor(u32),
 }
 
 impl Condition {
@@ -684,6 +790,36 @@ impl Condition {
                 }),
                 _ => false,
             },
+            Condition::TunnelEncap => {
+                path.attrs
+                    .tunnel_encap
+                    .as_ref()
+                    .is_some_and(|encap| !encap.tunnels.is_empty())
+                    || path
+                        .extended_communities()
+                        .iter()
+                        .any(|ec| is_encapsulation(*ec))
+            }
+            Condition::TunnelType(tunnel_type) => {
+                path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
+                    encap
+                        .tunnels
+                        .iter()
+                        .any(|tunnel| tunnel.tunnel_type == tunnel_type.code())
+                }) || path
+                    .extended_communities()
+                    .iter()
+                    .any(|ec| encapsulation_type(*ec) == Some(tunnel_type.code()))
+            }
+            Condition::TunnelColor(color) => {
+                path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
+                    encap.tunnels.iter().any(|tunnel| {
+                        tunnel
+                            .ip_in_ip()
+                            .is_some_and(|ip_in_ip| ip_in_ip.colors.contains(color))
+                    })
+                })
+            }
         }
     }
 }
@@ -703,7 +839,7 @@ pub(super) fn build_statement(
     stmt = add_conditions(stmt, &def.conditions, defined_sets)?;
 
     // Add actions
-    stmt = add_actions(stmt, &def.actions)?;
+    stmt = add_actions(stmt, &def.actions, defined_sets)?;
 
     Ok(stmt)
 }
@@ -891,11 +1027,27 @@ fn add_conditions(
         stmt = stmt.when(Condition::LsNodeRouterId(router_id));
     }
 
+    if cond.match_tunnel_encap == Some(true) {
+        stmt = stmt.when(Condition::TunnelEncap);
+    }
+
+    if let Some(ref tunnel_type) = cond.match_tunnel_type {
+        stmt = stmt.when(Condition::TunnelType(tunnel_type.parse()?));
+    }
+
+    if let Some(color) = cond.match_tunnel_color {
+        stmt = stmt.when(Condition::TunnelColor(color));
+    }
+
     Ok(stmt)
 }
 
 /// Add actions to a statement
-fn add_actions(mut stmt: Statement, actions: &ActionsConfig) -> Result<Statement, String> {
+fn add_actions(
+    mut stmt: Statement,
+    actions: &ActionsConfig,
+    defined_sets: &DefinedSets,
+) -> Result<Statement, String> {
     // Local preference
     if let Some(value) = actions.local_pref {
         stmt = stmt.then(Action::SetLocalPref(value));
@@ -989,6 +1141,21 @@ fn add_actions(mut stmt: Statement, actions: &ActionsConfig) -> Result<Statement
         stmt = stmt.then(Action::SetRpkiState(rpki_config.into()));
     }
 
+    if let Some(ref tunnel_action) = actions.tunnel_encap {
+        let action = match tunnel_action {
+            TunnelEncapActionConfig::Set(name) => {
+                let set = defined_sets
+                    .tunnel_sets
+                    .get(name)
+                    .ok_or_else(|| format!("tunnel-set '{}' not found", name))?;
+                Action::SetTunnelEncap(Arc::new(set.clone()))
+            }
+            TunnelEncapActionConfig::Remove => Action::RemoveTunnelEncap,
+            TunnelEncapActionConfig::RemoveType(s) => Action::RemoveTunnelType(s.parse()?),
+        };
+        stmt = stmt.then(action);
+    }
+
     // Accept/Reject (should be last)
     if actions.accept == Some(true) {
         stmt = stmt.then(Action::Accept);
@@ -1033,7 +1200,12 @@ mod tests {
     use crate::bgp::wire::bgpls_nlri::{
         LsDescriptors, LsNlri, LsNlriBody, LsNlriType, NodeDescriptor,
     };
-    use crate::conf::bgp::PolicyDefinitionConfig;
+    use crate::bgp::wire::ext_community::{
+        from_encapsulation, from_two_octet_as, SUBTYPE_ROUTE_TARGET,
+    };
+    use crate::bgp::wire::tunnel_encap::{Tunnel, TunnelEndpoint, IP_IN_IP};
+    use crate::conf::bgp::{PolicyDefinitionConfig, TunnelConfig, TunnelSetConfig};
+    use crate::conf::language_bgp::TunnelEndpointConfig;
     use crate::net::Ipv4Net;
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -1587,6 +1759,273 @@ mod tests {
                 "expected error for invalid {}",
                 field
             );
+        }
+    }
+
+    fn ebgp_path() -> Path {
+        create_path(RouteSource::Ebgp {
+            peer_ip: test_ip(1),
+            bgp_id: Ipv4Addr::new(1, 1, 1, 1),
+        })
+    }
+
+    fn ip_in_ip(last: u8) -> Tunnel {
+        Tunnel::new_ip_in_ip(TunnelEndpoint::Addr(test_ip(last)))
+    }
+
+    /// A tunnel of type 8, kept raw.
+    fn vxlan() -> Tunnel {
+        TunnelEncap::from_bytes(&[0, 8, 0, 3, 50, 1, 0xff])
+            .unwrap()
+            .tunnels
+            .remove(0)
+    }
+
+    fn set_tunnels(path: &mut Path, tunnels: Vec<Tunnel>) {
+        path.attrs_mut().tunnel_encap = Some(Arc::new(TunnelEncap { tunnels }));
+    }
+
+    fn tunnels(path: &Path) -> Option<Vec<Tunnel>> {
+        path.attrs
+            .tunnel_encap
+            .as_ref()
+            .map(|encap| encap.tunnels.clone())
+    }
+
+    fn edge_tunnels() -> Arc<TunnelSet> {
+        let config = TunnelSetConfig {
+            name: "edge".to_string(),
+            tunnels: vec![
+                TunnelConfig {
+                    endpoint: TunnelEndpointConfig::Addr(test_ip(10)),
+                    colors: vec![10],
+                    protocols: vec![],
+                    ds: None,
+                },
+                TunnelConfig {
+                    endpoint: TunnelEndpointConfig::NextHop,
+                    colors: vec![],
+                    protocols: vec![],
+                    ds: None,
+                },
+            ],
+        };
+        Arc::new(TunnelSet::new(&config).unwrap())
+    }
+
+    #[test]
+    fn test_tunnel_conditions() {
+        let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+        let colored = ip_in_ip(10).with_color(10);
+        // (name, tunnels, ext communities, condition, matches)
+        let cases = [
+            ("none", None, vec![], Condition::TunnelEncap, false),
+            (
+                "route target only",
+                None,
+                vec![route_target],
+                Condition::TunnelEncap,
+                false,
+            ),
+            (
+                "attribute",
+                Some(vec![ip_in_ip(10)]),
+                vec![],
+                Condition::TunnelEncap,
+                true,
+            ),
+            (
+                "community",
+                None,
+                vec![from_encapsulation(8)],
+                Condition::TunnelEncap,
+                true,
+            ),
+            (
+                "type in attribute",
+                Some(vec![ip_in_ip(10)]),
+                vec![],
+                Condition::TunnelType(TunnelType::IpInIp),
+                true,
+            ),
+            (
+                "type in community",
+                None,
+                vec![from_encapsulation(IP_IN_IP)],
+                Condition::TunnelType(TunnelType::IpInIp),
+                true,
+            ),
+            (
+                "other type",
+                Some(vec![vxlan()]),
+                vec![from_encapsulation(8)],
+                Condition::TunnelType(TunnelType::IpInIp),
+                false,
+            ),
+            (
+                "color",
+                Some(vec![ip_in_ip(11), colored.clone()]),
+                vec![],
+                Condition::TunnelColor(10),
+                true,
+            ),
+            (
+                "other color",
+                Some(vec![colored]),
+                vec![],
+                Condition::TunnelColor(11),
+                false,
+            ),
+        ];
+        for (name, tunnel_list, ext_communities, condition, want) in cases {
+            let mut path = ebgp_path();
+            if let Some(tunnel_list) = tunnel_list {
+                set_tunnels(&mut path, tunnel_list);
+            }
+            path.attrs_mut().extended_communities = ext_communities;
+            assert_eq!(condition.matches(&test_prefix_key(), &path), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_set_tunnel_encap() {
+        let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+        let action = Action::SetTunnelEncap(edge_tunnels());
+
+        // A learned route: tunnels and Encapsulation communities replaced,
+        // the barebones tunnel sent as a community, Partial set
+        let mut path = ebgp_path();
+        set_tunnels(&mut path, vec![vxlan()]);
+        path.attrs_mut().extended_communities = vec![route_target, from_encapsulation(8)];
+        assert!(action.apply(&mut path));
+        assert_eq!(tunnels(&path), Some(vec![ip_in_ip(10).with_color(10)]));
+        assert_eq!(
+            path.extended_communities(),
+            &vec![route_target, from_encapsulation(IP_IN_IP)]
+        );
+        assert_eq!(
+            path.attrs.partial_attrs,
+            vec![attr_type_code::TUNNEL_ENCAPSULATION]
+        );
+
+        // A route we originate: Partial clear
+        let mut path = create_path(RouteSource::Local);
+        assert!(action.apply(&mut path));
+        assert!(tunnels(&path).is_some());
+        assert!(path.attrs.partial_attrs.is_empty());
+    }
+
+    #[test]
+    fn test_remove_tunnel_encap() {
+        let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+        let mut path = ebgp_path();
+        set_tunnels(&mut path, vec![ip_in_ip(10), vxlan()]);
+        path.attrs_mut().extended_communities = vec![from_encapsulation(8), route_target];
+        path.attrs_mut().partial_attrs = vec![attr_type_code::TUNNEL_ENCAPSULATION];
+        assert!(Action::RemoveTunnelEncap.apply(&mut path));
+        assert_eq!(tunnels(&path), None);
+        assert_eq!(path.extended_communities(), &vec![route_target]);
+        assert!(path.attrs.partial_attrs.is_empty());
+    }
+
+    #[test]
+    fn test_remove_tunnel_type() {
+        let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+        let mut path = ebgp_path();
+        set_tunnels(&mut path, vec![vxlan(), ip_in_ip(10), vxlan()]);
+        path.attrs_mut().extended_communities = vec![
+            from_encapsulation(8),
+            route_target,
+            from_encapsulation(IP_IN_IP),
+        ];
+        path.attrs_mut().partial_attrs = vec![attr_type_code::TUNNEL_ENCAPSULATION];
+
+        let remove = Action::RemoveTunnelType(TunnelType::IpInIp);
+        assert!(remove.apply(&mut path));
+        assert_eq!(tunnels(&path), Some(vec![vxlan(), vxlan()]));
+        assert_eq!(
+            path.extended_communities(),
+            &vec![from_encapsulation(8), route_target]
+        );
+        assert_eq!(
+            path.attrs.partial_attrs,
+            vec![attr_type_code::TUNNEL_ENCAPSULATION]
+        );
+
+        // The last tunnel goes: no attribute left
+        set_tunnels(&mut path, vec![ip_in_ip(10)]);
+        assert!(remove.apply(&mut path));
+        assert_eq!(tunnels(&path), None);
+        assert!(path.attrs.partial_attrs.is_empty());
+    }
+
+    #[test]
+    fn test_tunnel_statement_config() {
+        let mut defined_sets = DefinedSets::default();
+        defined_sets
+            .tunnel_sets
+            .insert("edge".to_string(), (*edge_tunnels()).clone());
+        let cases = [
+            (
+                Some("ip-in-ip"),
+                TunnelEncapActionConfig::Set("edge".to_string()),
+            ),
+            (None, TunnelEncapActionConfig::Remove),
+            (
+                None,
+                TunnelEncapActionConfig::RemoveType("ip-in-ip".to_string()),
+            ),
+        ];
+        for (tunnel_type, action) in cases {
+            let config = StatementConfig {
+                name: None,
+                conditions: ConditionsConfig {
+                    match_tunnel_encap: Some(true),
+                    match_tunnel_type: tunnel_type.map(str::to_string),
+                    match_tunnel_color: Some(10),
+                    ..Default::default()
+                },
+                actions: ActionsConfig {
+                    tunnel_encap: Some(action),
+                    accept: Some(true),
+                    ..Default::default()
+                },
+            };
+            let statement = build_statement(&config, &defined_sets).unwrap();
+            assert_eq!(statement.to_config(), config);
+        }
+
+        let errors = [
+            (
+                ConditionsConfig {
+                    match_tunnel_type: Some("vxlan".to_string()),
+                    ..Default::default()
+                },
+                None,
+                "invalid tunnel type 'vxlan'",
+            ),
+            (
+                ConditionsConfig::default(),
+                Some(TunnelEncapActionConfig::Set("missing".to_string())),
+                "tunnel-set 'missing' not found",
+            ),
+            (
+                ConditionsConfig::default(),
+                Some(TunnelEncapActionConfig::RemoveType("7".to_string())),
+                "invalid tunnel type '7'",
+            ),
+        ];
+        for (conditions, tunnel_encap, want) in errors {
+            let config = StatementConfig {
+                name: None,
+                conditions,
+                actions: ActionsConfig {
+                    tunnel_encap,
+                    ..Default::default()
+                },
+            };
+            let err = build_statement(&config, &defined_sets).unwrap_err();
+            assert!(err.contains(want), "{err}");
         }
     }
 }
