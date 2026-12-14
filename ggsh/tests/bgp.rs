@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use common::{poll_until_ok, Rogg};
 use rogg::bgp::grpc::proto::{
-    add_route_request, AddIpRouteRequest, AddRouteRequest, LargeCommunity, Origin, SessionConfig,
+    add_route_request, extended_community, AddIpRouteRequest, AddRouteRequest, ExtendedCommunity,
+    LargeCommunity, Origin, SessionConfig,
 };
 use tonic::Code;
 
@@ -35,6 +36,7 @@ const SEED_WITH_PEER: &str = "service bgp {
   peer edge1 {
     addr 192.0.2.1
     remote-as 65043
+    tunnel-encap-accept true
   }
 }
 ";
@@ -139,7 +141,12 @@ async fn show_bgp_peer() {
     assert_all_modes(
         &rogg,
         "show bgp peers edge1",
-        &["Address:        192.0.2.1", "65043", "Uptime:         -"],
+        &[
+            "Address:        192.0.2.1",
+            "65043",
+            "Uptime:         -",
+            "Tunnel Encap:   accept in, filter out",
+        ],
     );
     assert_all_modes(&rogg, "show bgp peers 192.0.2.1", &["Peer: edge1", "65043"]);
 }
@@ -150,6 +157,69 @@ async fn show_bgp_routes() {
     // No assertion on content -- empty RIB, just verify the command runs
     // cleanly in every mode (the harness asserts exit 0).
     assert_all_modes(&rogg, "show bgp routes", &[]);
+}
+
+/// The Encapsulation extended community shows its tunnel type by name for
+/// IP-in-IP (RFC 9012 Section 4.1), and each tunnel of the Tunnel
+/// Encapsulation attribute gets a line.
+#[tokio::test]
+async fn show_bgp_routes_encapsulation() {
+    let rogg = Rogg::new(
+        "service bgp {
+  asn 65000
+  router-id 5.5.5.5
+  listen-addr 127.0.0.1:0
+  tunnel-set edge {
+    tunnel ip-in-ip {
+      endpoint 10.0.0.10
+      color 10
+      protocol ipv6
+      ds 46
+    }
+    tunnel ip-in-ip {
+      endpoint next-hop
+      color 20
+    }
+  }
+  originate 10.3.0.0/16 nexthop 192.0.2.1 tunnel-encap edge
+}
+",
+    )
+    .await;
+    let encap = |tunnel_type| ExtendedCommunity {
+        community: Some(extended_community::Community::Encapsulation(
+            extended_community::Encapsulation {
+                is_transitive: true,
+                tunnel_type,
+            },
+        )),
+    };
+    let routes: Vec<AddRouteRequest> = [("10.1.0.0/16", 7), ("10.2.0.0/16", 8)]
+        .into_iter()
+        .map(|(prefix, tunnel_type)| AddRouteRequest {
+            route: Some(add_route_request::Route::Ip(Box::new(AddIpRouteRequest {
+                prefix: prefix.to_string(),
+                next_hop: "192.0.2.1".to_string(),
+                origin: Origin::Igp as i32,
+                extended_communities: vec![encap(tunnel_type)],
+                ..Default::default()
+            }))),
+        })
+        .collect();
+    rogg.client.add_route_stream(routes).await.unwrap();
+    assert_all_modes(
+        &rogg,
+        "show bgp routes",
+        &[
+            "10.1.0.0/16",
+            "communities: encap:ip-in-ip(7)",
+            "10.2.0.0/16",
+            "communities: encap:8",
+            "10.3.0.0/16",
+            "tunnel: ip-in-ip  endpoint 10.0.0.10  color 10  protocol ipv6  ds 46",
+            "tunnel: ip-in-ip  endpoint next-hop  color 20",
+        ],
+    );
 }
 
 #[tokio::test]

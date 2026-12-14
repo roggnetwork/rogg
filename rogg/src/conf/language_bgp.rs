@@ -34,6 +34,7 @@
 //! setting      = KEY VALUE NEWLINE
 //! ```
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -63,6 +64,7 @@ pub enum BodyStmt {
     CommunitySet(CommunitySetBlock),
     ExtCommunitySet(ExtCommunitySetBlock),
     LargeCommunitySet(LargeCommunitySetBlock),
+    TunnelSet(TunnelSetBlock),
     BmpServer(BmpServerBlock),
     RpkiCache(RpkiCacheBlock),
     BgpLs(BgpLsBlock),
@@ -152,6 +154,13 @@ impl BgpServiceBody {
     pub fn large_community_sets(&self) -> impl Iterator<Item = &LargeCommunitySetBlock> {
         stmts(&self.items).filter_map(|stmt| match stmt {
             BodyStmt::LargeCommunitySet(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn tunnel_sets(&self) -> impl Iterator<Item = &TunnelSetBlock> {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            BodyStmt::TunnelSet(value) => Some(value),
             _ => None,
         })
     }
@@ -273,13 +282,15 @@ pub enum Setting {
     EnforceFirstAs(bool),
     SendRpkiCommunity(bool),
     ExtendedNextHop(bool),
+    TunnelEncapAccept(bool),
+    TunnelEncapSend(bool),
     AdminDown(bool),
     AddPathReceive(bool),
 }
 
 /// Static route origination entry: `originate <prefix> nexthop <addr>
 /// [<attribute> <value>]...`.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OriginateRoute {
     pub prefix: String,
@@ -300,10 +311,12 @@ pub struct OriginateRoute {
     pub large_communities: Vec<(u32, u32, u32)>,
     pub originator_id: Option<Ipv4Addr>,
     pub cluster_list: Vec<Ipv4Addr>,
+    /// Name of a tunnel-set.
+    pub tunnel_encap: Option<String>,
 }
 
 /// ORIGIN of an `originate` entry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteOrigin {
     #[default]
     Igp,
@@ -312,13 +325,13 @@ pub enum RouteOrigin {
 }
 
 /// AS_PATH segment of an `originate` entry.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsSegment {
     pub segment_type: AsSegmentType,
     pub asns: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AsSegmentType {
     Sequence,
     Set,
@@ -384,7 +397,11 @@ impl fmt::Display for OriginateRoute {
         if let Some(id) = &self.originator_id {
             write!(f, " originator-id {}", id)?;
         }
-        write_list(f, "cluster-list", &self.cluster_list, |id| id.to_string())
+        write_list(f, "cluster-list", &self.cluster_list, |id| id.to_string())?;
+        if let Some(name) = &self.tunnel_encap {
+            write!(f, " tunnel-encap {}", quote_word(name))?;
+        }
+        Ok(())
     }
 }
 
@@ -513,7 +530,7 @@ fn parse_aggregator(value: &str) -> Option<(u32, Ipv4Addr)> {
 
 /// `originate-ls <type> { ... }` block: a BGP-LS route we originate. Its
 /// Identifier is the `bgp-ls` instance-id.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OriginateLsRoute {
     pub nlri_type: LsNlriKind,
     /// Protocol-ID, RFC 9552 Section 5.2.
@@ -532,7 +549,7 @@ pub struct OriginateLsRoute {
     pub attribute: Option<Vec<LsAttrItem>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LsNlriKind {
     Node,
     Link,
@@ -562,14 +579,14 @@ const LS_PROTOCOLS: [(u8, &str); 6] = [
 ];
 
 /// A TLV kept as type and raw value.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsTlvEntry {
     pub tlv_type: u16,
     pub value: Vec<u8>,
 }
 
 /// `local-node` / `remote-node` block: Node Descriptor sub-TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsNodeBlock {
     pub as_number: Option<u32>,
     pub bgp_ls_id: Option<u32>,
@@ -579,7 +596,7 @@ pub struct LsNodeBlock {
 }
 
 /// `link` block: Link Descriptor TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsLinkBlock {
     /// Link Local and Remote Identifiers.
     pub ids: Option<(u32, u32)>,
@@ -592,7 +609,7 @@ pub struct LsLinkBlock {
 }
 
 /// `prefix` block: Prefix Descriptor TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsPrefixBlock {
     pub multi_topology_id: Vec<u16>,
     pub ospf_route_type: Option<u8>,
@@ -603,7 +620,7 @@ pub struct LsPrefixBlock {
 
 /// One TLV of the BGP-LS attribute, RFC 9552 Section 5.3. Bandwidths are
 /// IEEE floats kept as their bits.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LsAttrItem {
     NodeFlags(u8),
     NodeOpaque(Vec<u8>),
@@ -1395,6 +1412,11 @@ pub enum MatchClause {
     LsInstanceId(u64),
     LsNodeAs(u32),
     LsNodeRouterId(String),
+    /// Has a tunnel: the attribute or an Encapsulation extended community.
+    TunnelEncap,
+    /// `ip-in-ip`.
+    TunnelType(String),
+    TunnelColor(u32),
 }
 
 /// Reference to a defined-set in a match clause.
@@ -1430,6 +1452,17 @@ pub enum SetClause {
     ExtCommunity(CommunityOp),
     LargeCommunity(CommunityOp),
     SetRpkiState(RpkiValidationKind),
+    TunnelEncap(TunnelEncapSet),
+}
+
+/// `set tunnel-encap <tunnel-set|remove|remove-type <type>>`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TunnelEncapSet {
+    /// Name of a tunnel-set.
+    Set(String),
+    Remove,
+    /// `ip-in-ip`.
+    RemoveType(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1527,6 +1560,81 @@ pub struct ExtCommunitySetBlock {
 pub struct LargeCommunitySetBlock {
     pub name: String,
     pub items: Vec<Item<String>>,
+}
+
+/// `tunnel-set <name> { tunnel ip-in-ip { ... } }` block (RFC 9012).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TunnelSetBlock {
+    pub name: String,
+    pub items: Vec<Item<TunnelBlock>>,
+}
+
+impl TunnelSetBlock {
+    pub fn tunnels(&self) -> impl Iterator<Item = &TunnelBlock> {
+        stmts(&self.items)
+    }
+}
+
+/// `tunnel ip-in-ip { ... }` block of a tunnel-set. IP-in-IP is the only
+/// tunnel type a tunnel-set takes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TunnelBlock {
+    pub items: Vec<Item<TunnelStmt>>,
+}
+
+/// A statement of a `tunnel ip-in-ip` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TunnelStmt {
+    Endpoint(TunnelEndpointConfig),
+    Color(u32),
+    Protocol(TunnelProtocol),
+    Ds(u8),
+}
+
+/// Tunnel egress endpoint of a `tunnel` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunnelEndpointConfig {
+    NextHop,
+    Addr(IpAddr),
+}
+
+/// Payload of an IP-in-IP tunnel (RFC 9012 Section 3.4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunnelProtocol {
+    Ipv4,
+    Ipv6,
+}
+
+impl TunnelBlock {
+    pub fn endpoint(&self) -> Option<TunnelEndpointConfig> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            TunnelStmt::Endpoint(endpoint) => Some(*endpoint),
+            _ => None,
+        })
+    }
+
+    pub fn colors(&self) -> impl Iterator<Item = u32> + '_ {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            TunnelStmt::Color(color) => Some(*color),
+            _ => None,
+        })
+    }
+
+    pub fn protocols(&self) -> impl Iterator<Item = TunnelProtocol> + '_ {
+        stmts(&self.items).filter_map(|stmt| match stmt {
+            TunnelStmt::Protocol(protocol) => Some(*protocol),
+            _ => None,
+        })
+    }
+
+    pub fn ds(&self) -> Option<u8> {
+        stmts(&self.items).find_map(|stmt| match stmt {
+            TunnelStmt::Ds(ds) => Some(*ds),
+            _ => None,
+        })
+    }
 }
 
 /// `bmp-server <ADDR> { ... }` block. Mirrors `conf::bgp::BmpConfig`.
@@ -1862,6 +1970,8 @@ impl fmt::Display for Setting {
             }
             Setting::EnforceFirstAs(v) => write!(f, "enforce-first-as {}", v),
             Setting::SendRpkiCommunity(v) => write!(f, "send-rpki-community {}", v),
+            Setting::TunnelEncapAccept(v) => write!(f, "tunnel-encap-accept {}", v),
+            Setting::TunnelEncapSend(v) => write!(f, "tunnel-encap-send {}", v),
             Setting::ExtendedNextHop(v) => write!(f, "extended-next-hop {}", v),
             Setting::AdminDown(v) => write!(f, "admin-down {}", v),
             Setting::AddPathReceive(v) => write!(f, "add-path-receive {}", v),
@@ -2018,6 +2128,9 @@ impl fmt::Display for MatchClause {
             MatchClause::LsNodeRouterId(s) => {
                 write!(f, "match ls-node-router-id {}", quote_word(s))
             }
+            MatchClause::TunnelEncap => write!(f, "match tunnel-encap"),
+            MatchClause::TunnelType(s) => write!(f, "match tunnel-type {}", quote_word(s)),
+            MatchClause::TunnelColor(v) => write!(f, "match tunnel-color {}", v),
         }
     }
 }
@@ -2033,6 +2146,13 @@ impl fmt::Display for SetClause {
             SetClause::LargeCommunity(op) => write_community_set(f, "large-community", op),
             SetClause::SetRpkiState(v) => {
                 write!(f, "set rpki-state {}", rpki_validation_to_str(*v))
+            }
+            SetClause::TunnelEncap(TunnelEncapSet::Set(name)) => {
+                write!(f, "set tunnel-encap {}", quote_word(name))
+            }
+            SetClause::TunnelEncap(TunnelEncapSet::Remove) => write!(f, "set tunnel-encap remove"),
+            SetClause::TunnelEncap(TunnelEncapSet::RemoveType(tunnel_type)) => {
+                write!(f, "set tunnel-encap remove-type {}", tunnel_type)
             }
         }
     }
@@ -2145,6 +2265,77 @@ impl fmt::Display for LargeCommunitySetBlock {
             &format!("large-community-set {}", quote_word(&self.name)),
             &quoted(&self.items),
         )
+    }
+}
+
+impl fmt::Display for TunnelSetBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_block(
+            f,
+            &format!("tunnel-set {}", quote_word(&self.name)),
+            &self.items,
+        )
+    }
+}
+
+impl fmt::Display for TunnelBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_block(f, "tunnel ip-in-ip", &self.items)
+    }
+}
+
+impl fmt::Display for TunnelStmt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunnelStmt::Endpoint(endpoint) => write!(f, "endpoint {}", endpoint),
+            TunnelStmt::Color(color) => write!(f, "color {}", color),
+            TunnelStmt::Protocol(protocol) => write!(f, "protocol {}", protocol),
+            TunnelStmt::Ds(ds) => write!(f, "ds {}", ds),
+        }
+    }
+}
+
+impl fmt::Display for TunnelEndpointConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunnelEndpointConfig::NextHop => write!(f, "next-hop"),
+            TunnelEndpointConfig::Addr(addr) => write!(f, "{}", addr),
+        }
+    }
+}
+
+impl FromStr for TunnelEndpointConfig {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "next-hop" {
+            return Ok(TunnelEndpointConfig::NextHop);
+        }
+        value
+            .parse()
+            .map(TunnelEndpointConfig::Addr)
+            .map_err(|_| "expected an address or next-hop".to_string())
+    }
+}
+
+impl fmt::Display for TunnelProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunnelProtocol::Ipv4 => write!(f, "ipv4"),
+            TunnelProtocol::Ipv6 => write!(f, "ipv6"),
+        }
+    }
+}
+
+impl FromStr for TunnelProtocol {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "ipv4" => Ok(TunnelProtocol::Ipv4),
+            "ipv6" => Ok(TunnelProtocol::Ipv6),
+            _ => Err("expected ipv4 or ipv6".to_string()),
+        }
     }
 }
 
@@ -2282,6 +2473,7 @@ impl fmt::Display for BodyStmt {
             BodyStmt::CommunitySet(stmt) => write!(f, "{}", stmt),
             BodyStmt::ExtCommunitySet(stmt) => write!(f, "{}", stmt),
             BodyStmt::LargeCommunitySet(stmt) => write!(f, "{}", stmt),
+            BodyStmt::TunnelSet(stmt) => write!(f, "{}", stmt),
             BodyStmt::BmpServer(stmt) => write!(f, "{}", stmt),
             BodyStmt::RpkiCache(stmt) => write!(f, "{}", stmt),
             BodyStmt::BgpLs(stmt) => write!(f, "{}", stmt),
@@ -2334,6 +2526,8 @@ impl Setting {
             }
             "enforce-first-as" => Setting::EnforceFirstAs(parse_value(key, value)?),
             "send-rpki-community" => Setting::SendRpkiCommunity(parse_value(key, value)?),
+            "tunnel-encap-accept" => Setting::TunnelEncapAccept(parse_value(key, value)?),
+            "tunnel-encap-send" => Setting::TunnelEncapSend(parse_value(key, value)?),
             "extended-next-hop" => Setting::ExtendedNextHop(parse_value(key, value)?),
             "admin-down" => Setting::AdminDown(parse_value(key, value)?),
             "add-path-receive" => Setting::AddPathReceive(parse_value(key, value)?),
@@ -2414,6 +2608,14 @@ pub(crate) fn parse_bgp_body(
                 BodyStmt::LargeCommunitySet(LargeCommunitySetBlock {
                     name,
                     items: parse_word_list_block(key, tokens, pos)?,
+                })
+            }
+            "tunnel-set" => {
+                let name = expect_arg(key, "a name", line, tokens, pos)?;
+                open_block(tokens, pos)?;
+                BodyStmt::TunnelSet(TunnelSetBlock {
+                    name,
+                    items: parse_tunnel_set_block(tokens, pos)?,
                 })
             }
             "bmp-server" => {
@@ -2852,6 +3054,7 @@ fn parse_originate_setting(
                 route.cluster_list =
                     parse_list(&value, |item| item.parse().ok()).ok_or_else(invalid)?
             }
+            "tunnel-encap" => route.tunnel_encap = Some(value),
             _ => {
                 return Err(parse_err(
                     line,
@@ -3338,6 +3541,17 @@ fn parse_match_clause(
             )
         }
         "ls-node-router-id" => MatchClause::LsNodeRouterId(expect_word(tokens, pos)?.0),
+        "tunnel-encap" => MatchClause::TunnelEncap,
+        "tunnel-type" => MatchClause::TunnelType(expect_word(tokens, pos)?.0),
+        "tunnel-color" => {
+            let (value, _) = expect_word(tokens, pos)
+                .map_err(|_| parse_err(line, "tunnel-color requires a color"))?;
+            MatchClause::TunnelColor(
+                value
+                    .parse()
+                    .map_err(|_| parse_err(line, format!("invalid tunnel-color '{}'", value)))?,
+            )
+        }
         other => {
             return Err(parse_err(
                 line,
@@ -3425,6 +3639,19 @@ fn parse_set_clause(
         "ext-community" => SetClause::ExtCommunity(parse_community_op(line, tokens, pos)?),
         "large-community" => SetClause::LargeCommunity(parse_community_op(line, tokens, pos)?),
         "rpki-state" => SetClause::SetRpkiState(parse_rpki_validation(line, tokens, pos)?),
+        "tunnel-encap" => {
+            let (value, _) = expect_word(tokens, pos).map_err(|_| {
+                parse_err(
+                    line,
+                    "tunnel-encap requires a tunnel-set, remove or remove-type",
+                )
+            })?;
+            SetClause::TunnelEncap(match value.as_str() {
+                "remove" => TunnelEncapSet::Remove,
+                "remove-type" => TunnelEncapSet::RemoveType(expect_word(tokens, pos)?.0),
+                _ => TunnelEncapSet::Set(value),
+            })
+        }
         other => {
             return Err(parse_err(
                 line,
@@ -3541,6 +3768,58 @@ fn parse_optional_masklength_range(
     } else {
         Ok(None)
     }
+}
+
+/// The `tunnel` blocks of a tunnel-set. Only IP-in-IP tunnels.
+fn parse_tunnel_set_block(
+    tokens: &[Token],
+    pos: &mut usize,
+) -> Result<Vec<Item<TunnelBlock>>, ParseError> {
+    parse_items(tokens, pos, "tunnel-set", |key, line, tokens, pos| {
+        if key != "tunnel" {
+            return Err(parse_err(
+                line,
+                format!("unknown tunnel-set directive '{}'", key),
+            ));
+        }
+        let tunnel_type = expect_arg(key, "a tunnel type", line, tokens, pos)?;
+        if tunnel_type != "ip-in-ip" {
+            return Err(parse_err(
+                line,
+                format!(
+                    "tunnel type '{}' is not supported in a tunnel-set: only ip-in-ip",
+                    tunnel_type
+                ),
+            ));
+        }
+        open_block(tokens, pos)?;
+        let block = parse_tunnel_block(tokens, pos)?;
+        if block.endpoint().is_none() {
+            return Err(parse_err(line, "tunnel requires an endpoint"));
+        }
+        Ok(block)
+    })
+}
+
+fn parse_tunnel_block(tokens: &[Token], pos: &mut usize) -> Result<TunnelBlock, ParseError> {
+    let mut seen = Vec::new();
+    let items = parse_items(tokens, pos, "tunnel", |key, line, tokens, pos| match key {
+        "endpoint" => {
+            check_once(&mut seen, key, line)?;
+            Ok(TunnelStmt::Endpoint(parse_scalar(key, line, tokens, pos)?))
+        }
+        "color" => Ok(TunnelStmt::Color(parse_scalar(key, line, tokens, pos)?)),
+        "protocol" => Ok(TunnelStmt::Protocol(parse_scalar(key, line, tokens, pos)?)),
+        "ds" => {
+            check_once(&mut seen, key, line)?;
+            Ok(TunnelStmt::Ds(parse_scalar(key, line, tokens, pos)?))
+        }
+        other => Err(parse_err(
+            line,
+            format!("unknown tunnel directive '{}'", other),
+        )),
+    })?;
+    Ok(TunnelBlock { items })
 }
 
 /// The entries of a defined-set block, one word per line.
@@ -3898,6 +4177,8 @@ pub enum PeerKey {
     EnforceFirstAs,
     SendRpkiCommunity,
     ExtendedNextHop,
+    TunnelEncapAccept,
+    TunnelEncapSend,
     AdminDown,
     AddPathReceive,
 }
@@ -3936,6 +4217,8 @@ impl PeerKey {
                 | (PeerKey::EnforceFirstAs, Setting::EnforceFirstAs(_))
                 | (PeerKey::SendRpkiCommunity, Setting::SendRpkiCommunity(_))
                 | (PeerKey::ExtendedNextHop, Setting::ExtendedNextHop(_))
+                | (PeerKey::TunnelEncapAccept, Setting::TunnelEncapAccept(_))
+                | (PeerKey::TunnelEncapSend, Setting::TunnelEncapSend(_))
                 | (PeerKey::AdminDown, Setting::AdminDown(_))
                 | (PeerKey::AddPathReceive, Setting::AddPathReceive(_))
         )
@@ -3963,6 +4246,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs,
             PeerKey::SendRpkiCommunity,
             PeerKey::ExtendedNextHop,
+            PeerKey::TunnelEncapAccept,
+            PeerKey::TunnelEncapSend,
             PeerKey::AdminDown,
             PeerKey::AddPathReceive,
         ]
@@ -3990,6 +4275,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs => "enforce-first-as",
             PeerKey::SendRpkiCommunity => "send-rpki-community",
             PeerKey::ExtendedNextHop => "extended-next-hop",
+            PeerKey::TunnelEncapAccept => "tunnel-encap-accept",
+            PeerKey::TunnelEncapSend => "tunnel-encap-send",
             PeerKey::AdminDown => "admin-down",
             PeerKey::AddPathReceive => "add-path-receive",
         }
@@ -4017,6 +4304,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs => ValueKind::Bool,
             PeerKey::SendRpkiCommunity => ValueKind::Bool,
             PeerKey::ExtendedNextHop => ValueKind::Bool,
+            PeerKey::TunnelEncapAccept => ValueKind::Bool,
+            PeerKey::TunnelEncapSend => ValueKind::Bool,
             PeerKey::AdminDown => ValueKind::Bool,
             PeerKey::AddPathReceive => ValueKind::Bool,
         }
@@ -4044,6 +4333,8 @@ impl PeerKey {
             PeerKey::EnforceFirstAs => "Reject UPDATE if peer ASN is not first in AS_PATH",
             PeerKey::SendRpkiCommunity => "Append RPKI validation community to outbound",
             PeerKey::ExtendedNextHop => "IPv4 routes with IPv6 next hops (RFC 8950)",
+            PeerKey::TunnelEncapAccept => "Keep tunnel encapsulation on received routes (RFC 9012)",
+            PeerKey::TunnelEncapSend => "Keep tunnel encapsulation on sent routes (RFC 9012)",
             PeerKey::AdminDown => "Administratively disable the peer",
             PeerKey::AddPathReceive => "Accept multiple paths per prefix (RFC 7911)",
         }
@@ -5013,6 +5304,38 @@ service bgp {
     instance-id 0
   }
 }",
+            // tunnel-set and tunnel policy clauses
+            "\
+service bgp {
+  asn 65001
+  router-id 1.1.1.1
+
+  tunnel-set edge-tunnels {
+    tunnel ip-in-ip {
+      endpoint 2001:db8::1
+      color 10
+      protocol ipv6
+      ds 46
+    }
+    tunnel ip-in-ip {
+      endpoint next-hop
+    }
+  }
+
+  policy p {
+    statement {
+      match tunnel-encap
+      match tunnel-type ip-in-ip
+      match tunnel-color 10
+      set tunnel-encap edge-tunnels
+      accept
+    }
+    statement {
+      set tunnel-encap remove-type ip-in-ip
+      reject
+    }
+  }
+}",
             // telemetry variants
             "\
 service bgp {
@@ -5218,6 +5541,54 @@ service bgp {
             (
                 "service bgp { bgp-ls { max-ls-entries -1 } }",
                 "invalid max-ls-entries '-1'",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = parse(input).unwrap_err();
+            assert!(
+                err.message.contains(expected),
+                "for {:?}: expected {:?} in {:?}",
+                input,
+                expected,
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_tunnel_set_errors() {
+        let cases = [
+            (
+                "service bgp { tunnel-set t { tunnel vxlan { endpoint 10.0.0.1 } } }",
+                "tunnel type 'vxlan' is not supported in a tunnel-set: only ip-in-ip",
+            ),
+            (
+                "service bgp { tunnel-set t { tunnel ip-in-ip { color 10 } } }",
+                "tunnel requires an endpoint",
+            ),
+            (
+                "service bgp { tunnel-set t { tunnel ip-in-ip { endpoint 10.0.0.1\n endpoint 10.0.0.2 } } }",
+                "duplicate 'endpoint'",
+            ),
+            (
+                "service bgp { tunnel-set t { tunnel ip-in-ip { endpoint here } } }",
+                "invalid endpoint 'here'",
+            ),
+            (
+                "service bgp { tunnel-set t { tunnel ip-in-ip { endpoint next-hop\n protocol mpls } } }",
+                "invalid protocol 'mpls'",
+            ),
+            (
+                "service bgp { tunnel-set t { tunnel ip-in-ip { endpoint next-hop\n ds 256 } } }",
+                "invalid ds '256'",
+            ),
+            (
+                "service bgp { tunnel-set t { endpoint next-hop } }",
+                "unknown tunnel-set directive 'endpoint'",
+            ),
+            (
+                "service bgp { policy p { statement { match tunnel-color red } } }",
+                "invalid tunnel-color 'red'",
             ),
         ];
         for (input, expected) in cases {

@@ -12,13 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::bgp::table::PathAttrs;
+use crate::bgp::wire::ext_community::{from_encapsulation, is_encapsulation};
 use crate::bgp::wire::msg_update_types::LargeCommunity;
-use crate::conf::bgp::{DefinedSetsConfig, PrefixMatchConfig};
-use crate::net::IpNetwork;
+use crate::bgp::wire::tunnel_encap::{
+    Tunnel, TunnelEncap, TunnelEndpoint, ETHERTYPE_IPV4, ETHERTYPE_IPV6, IP_IN_IP,
+};
+use crate::conf::bgp::{DefinedSetsConfig, PrefixMatchConfig, TunnelConfig, TunnelSetConfig};
+use crate::conf::language_bgp::{TunnelEndpointConfig, TunnelProtocol};
+use crate::net::{is_martian, IpNetwork};
 use regex::Regex;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
 #[cfg(test)]
 use crate::conf::bgp::{AsPathSetConfig, CommunitySetConfig, NeighborSetConfig, PrefixSetConfig};
@@ -70,6 +77,7 @@ pub struct DefinedSets {
     pub community_sets: HashMap<String, CommunitySet>,
     pub ext_community_sets: HashMap<String, ExtCommunitySet>,
     pub large_community_sets: HashMap<String, LargeCommunitySet>,
+    pub tunnel_sets: HashMap<String, TunnelSet>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +180,90 @@ pub struct ExtCommunitySet {
 pub struct LargeCommunitySet {
     pub name: String,
     pub large_communities: Vec<LargeCommunity>,
+}
+
+/// Tunnels that policy and origination attach (RFC 9012).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TunnelSet {
+    pub name: String,
+    /// Tunnels for the Tunnel Encapsulation attribute.
+    pub tunnels: Vec<Tunnel>,
+    /// Barebones tunnels, as Encapsulation extended communities (RFC 9012
+    /// Section 4.1).
+    pub encap_communities: Vec<u64>,
+}
+
+impl TunnelSet {
+    pub fn new(config: &TunnelSetConfig) -> Result<Self, String> {
+        // `set tunnel-encap remove` would name the set
+        if matches!(config.name.as_str(), "remove" | "remove-type") {
+            return Err(format!("tunnel-set name '{}' is reserved", config.name));
+        }
+        let mut set = TunnelSet {
+            name: config.name.clone(),
+            tunnels: Vec::new(),
+            encap_communities: Vec::new(),
+        };
+        for tunnel in &config.tunnels {
+            if is_barebones(tunnel) {
+                let community = from_encapsulation(IP_IN_IP);
+                if !set.encap_communities.contains(&community) {
+                    set.encap_communities.push(community);
+                }
+                continue;
+            }
+            let endpoint = match tunnel.endpoint {
+                TunnelEndpointConfig::NextHop => TunnelEndpoint::NextHop,
+                // RFC 9012 Section 3.1: such an endpoint makes the tunnel invalid
+                TunnelEndpointConfig::Addr(addr) if is_martian(addr) => {
+                    return Err(format!(
+                        "tunnel-set '{}': endpoint {} is a special-purpose address",
+                        config.name, addr
+                    ));
+                }
+                TunnelEndpointConfig::Addr(addr) => TunnelEndpoint::Addr(addr),
+            };
+            let mut built = Tunnel::new_ip_in_ip(endpoint);
+            for color in &tunnel.colors {
+                built = built.with_color(*color);
+            }
+            for protocol in &tunnel.protocols {
+                built = built.with_protocol(match protocol {
+                    TunnelProtocol::Ipv4 => ETHERTYPE_IPV4,
+                    TunnelProtocol::Ipv6 => ETHERTYPE_IPV6,
+                });
+            }
+            if let Some(ds) = tunnel.ds {
+                built = built.with_ds(ds);
+            }
+            set.tunnels.push(built);
+        }
+        Ok(set)
+    }
+
+    /// Replace the tunnels in `attrs`, attribute and Encapsulation extended
+    /// communities, with this set's.
+    pub fn attach(&self, attrs: &mut PathAttrs) {
+        attrs
+            .extended_communities
+            .retain(|ec| !is_encapsulation(*ec));
+        attrs
+            .extended_communities
+            .extend_from_slice(&self.encap_communities);
+        attrs.tunnel_encap = (!self.tunnels.is_empty()).then(|| {
+            Arc::new(TunnelEncap {
+                tunnels: self.tunnels.clone(),
+            })
+        });
+    }
+}
+
+/// A tunnel to the next hop with no other sub-TLV (RFC 9012 Section 4.1).
+fn is_barebones(tunnel: &TunnelConfig) -> bool {
+    tunnel.endpoint == TunnelEndpointConfig::NextHop
+        && tunnel.colors.is_empty()
+        && tunnel.protocols.is_empty()
+        && tunnel.ds.is_none()
 }
 
 impl DefinedSets {
@@ -301,6 +393,11 @@ impl DefinedSets {
                     large_communities,
                 },
             );
+        }
+
+        for tunnel_set in &config.tunnel_sets {
+            sets.tunnel_sets
+                .insert(tunnel_set.name.clone(), TunnelSet::new(tunnel_set)?);
         }
 
         Ok(sets)
@@ -531,6 +628,7 @@ mod tests {
             }],
             ext_community_sets: vec![],
             large_community_sets: vec![],
+            tunnel_sets: vec![],
         };
 
         let sets = DefinedSets::new(&config).unwrap();
@@ -539,5 +637,92 @@ mod tests {
         assert!(sets.neighbor_sets.contains_key("test-neighbors"));
         assert!(sets.as_path_sets.contains_key("test-as-path"));
         assert!(sets.community_sets.contains_key("test-community"));
+    }
+
+    #[test]
+    fn test_tunnel_set() {
+        let config = TunnelSetConfig {
+            name: "edge".to_string(),
+            tunnels: vec![
+                TunnelConfig {
+                    endpoint: TunnelEndpointConfig::Addr("10.0.0.10".parse().unwrap()),
+                    colors: vec![10, 20],
+                    protocols: vec![TunnelProtocol::Ipv4, TunnelProtocol::Ipv6],
+                    ds: Some(46),
+                },
+                // Not barebones: it has a color
+                TunnelConfig {
+                    endpoint: TunnelEndpointConfig::NextHop,
+                    colors: vec![30],
+                    protocols: vec![],
+                    ds: None,
+                },
+                // Barebones, twice: one community
+                TunnelConfig {
+                    endpoint: TunnelEndpointConfig::NextHop,
+                    colors: vec![],
+                    protocols: vec![],
+                    ds: None,
+                },
+                TunnelConfig {
+                    endpoint: TunnelEndpointConfig::NextHop,
+                    colors: vec![],
+                    protocols: vec![],
+                    ds: None,
+                },
+            ],
+        };
+        let set = TunnelSet::new(&config).unwrap();
+        assert_eq!(
+            set.tunnels,
+            vec![
+                Tunnel::new_ip_in_ip(TunnelEndpoint::Addr("10.0.0.10".parse().unwrap()))
+                    .with_color(10)
+                    .with_color(20)
+                    .with_protocol(ETHERTYPE_IPV4)
+                    .with_protocol(ETHERTYPE_IPV6)
+                    .with_ds(46),
+                Tunnel::new_ip_in_ip(TunnelEndpoint::NextHop).with_color(30),
+            ]
+        );
+        assert_eq!(set.encap_communities, vec![from_encapsulation(IP_IN_IP)]);
+    }
+
+    #[test]
+    fn test_tunnel_set_errors() {
+        let tunnel = |endpoint: &str| TunnelConfig {
+            endpoint: TunnelEndpointConfig::Addr(endpoint.parse().unwrap()),
+            colors: vec![],
+            protocols: vec![],
+            ds: None,
+        };
+        let cases = [
+            (
+                "t",
+                "127.0.0.1",
+                "tunnel-set 't': endpoint 127.0.0.1 is a special-purpose address",
+            ),
+            (
+                "t",
+                "192.0.2.1",
+                "tunnel-set 't': endpoint 192.0.2.1 is a special-purpose address",
+            ),
+            ("remove", "10.0.0.1", "tunnel-set name 'remove' is reserved"),
+            (
+                "remove-type",
+                "10.0.0.1",
+                "tunnel-set name 'remove-type' is reserved",
+            ),
+        ];
+        for (name, endpoint, want) in cases {
+            let config = DefinedSetsConfig {
+                tunnel_sets: vec![TunnelSetConfig {
+                    name: name.to_string(),
+                    tunnels: vec![tunnel(endpoint)],
+                }],
+                ..Default::default()
+            };
+            assert_eq!(DefinedSets::new(&config).unwrap_err(), want);
+        }
     }
 }

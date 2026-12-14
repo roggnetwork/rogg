@@ -37,6 +37,7 @@ pub use utils::*;
 use rogg::bgp::grpc::proto::{
     self, add_route_request,
     extended_community::{Community, TwoOctetAsSpecific},
+    tunnel_encap_sub_tlv::SubTlv,
     AddIpRouteRequest, AddRouteRequest, AsPathSegment, BgpState, ExtendedCommunity,
     ListRoutesRequest, Origin, SessionConfig, UnknownAttribute,
 };
@@ -45,6 +46,7 @@ use rogg::bgp::wire::ext_community::*;
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::LargeCommunity;
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
+use rogg::conf::bgp::{Afi, AfiSafiConfig, Safi};
 use rogg::net::IpNetwork;
 use std::net::Ipv4Addr;
 
@@ -900,6 +902,129 @@ async fn test_unknown_optional_attribute_propagation() {
     }
 }
 
+/// RFC 9012 Section 11. Tunnels (the Tunnel Encapsulation attribute and
+/// Encapsulation extended communities) on a route from a peer:
+/// - with tunnel-encap-accept, are kept. A malformed one drops the route.
+/// - without it, are removed unread. A malformed one doesn't drop the route.
+///
+/// We send tunnels only to peers with tunnel-encap-send.
+#[tokio::test]
+async fn test_tunnel_encap_scoping() {
+    let route_target = from_two_octet_as(SUBTYPE_ROUTE_TARGET, 65001, 100);
+    let encapsulation = from_encapsulation(7);
+    let ext_communities = [route_target.to_be_bytes(), encapsulation.to_be_bytes()].concat();
+    // IP-in-IP with Tunnel Egress Endpoint 10.0.0.10 (RFC 9012 Section 3.1)
+    let valid = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 10, 0, 0, 10];
+    // TLV overruns the attribute (RFC 9012 Section 13)
+    let malformed = vec![0, 7, 0, 12, 6, 10];
+
+    // Server is AS 65001.
+    // (name, sender ASN, receiver ASN, accept from sender, send to receiver,
+    //  tunnel attribute, tunnels received)
+    let cases = [
+        ("ebgp in filtered", 65002, 65001, false, true, &valid, false),
+        ("ibgp in filtered", 65001, 65003, false, true, &valid, false),
+        (
+            "malformed filtered",
+            65002,
+            65001,
+            false,
+            true,
+            &malformed,
+            false,
+        ),
+        (
+            "ibgp out filtered",
+            65002,
+            65001,
+            true,
+            false,
+            &valid,
+            false,
+        ),
+        (
+            "ebgp out filtered",
+            65001,
+            65003,
+            true,
+            false,
+            &valid,
+            false,
+        ),
+        ("ebgp in, ibgp out", 65002, 65001, true, true, &valid, true),
+        ("ibgp in, ebgp out", 65001, 65003, true, true, &valid, true),
+    ];
+
+    for (name, sender_asn, receiver_asn, accept, send, tunnel, received) in cases {
+        let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        add_passive_peer(&mut config, "127.0.0.2");
+        add_passive_peer(&mut config, "127.0.0.3");
+        config.peers[0].tunnel_encap_accept = accept;
+        config.peers[1].tunnel_encap_send = send;
+        let server = start_test_server(config).await;
+        for addr in ["127.0.0.2", "127.0.0.3"] {
+            apply_permit_all(&server, addr).await;
+        }
+        let mut sender = FakePeer::connect_and_handshake(
+            Some("127.0.0.2"),
+            &server,
+            sender_asn,
+            Ipv4Addr::new(2, 2, 2, 2),
+            None,
+        )
+        .await;
+        let mut receiver = FakePeer::connect_and_handshake(
+            Some("127.0.0.3"),
+            &server,
+            receiver_asn,
+            Ipv4Addr::new(3, 3, 3, 3),
+            None,
+        )
+        .await;
+
+        let as_path = if sender_asn == 65001 {
+            attr_as_path_empty()
+        } else {
+            attr_as_path_2byte(vec![sender_asn as u16])
+        };
+        let flags = attr_flags::OPTIONAL | attr_flags::TRANSITIVE;
+        sender
+            .send_raw(&build_raw_update(
+                &[],
+                &[
+                    &attr_origin_igp(),
+                    &as_path,
+                    &attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+                    &attr_local_pref(100),
+                    &build_attr_bytes(
+                        flags,
+                        attr_type_code::EXTENDED_COMMUNITIES,
+                        16,
+                        &ext_communities,
+                    ),
+                    &build_attr_bytes(
+                        flags,
+                        attr_type_code::TUNNEL_ENCAPSULATION,
+                        tunnel.len() as u8,
+                        tunnel,
+                    ),
+                ],
+                &[24, 192, 168, 1],
+                None,
+            ))
+            .await;
+
+        let update = receiver.read_update().await;
+        assert_eq!(update.tunnel_encap().is_some(), received, "{name}");
+        let expected = if received {
+            vec![route_target, encapsulation]
+        } else {
+            vec![route_target]
+        };
+        assert_eq!(update.extended_communities(), Some(expected), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn test_med_comparison_restricted_to_same_as() {
     // RFC 4271 Section 9.1.2.2(c): MED is only comparable between routes
@@ -1458,6 +1583,301 @@ async fn test_mixed_asn_propagation() {
         )],
     )])
     .await;
+}
+
+/// RFC 9012 Sections 11 and 13 on an IPv6 Unicast route in MP_REACH_NLRI.
+/// The sender announces the route without tunnels, then again with a new
+/// next hop and the case's attribute.
+#[tokio::test]
+async fn test_tunnel_encap_ipv6() {
+    let prefix = "2001:db8::/32";
+    let nlri = [32, 0x20, 0x01, 0x0d, 0xb8];
+    // IP-in-IP to 10.0.0.10, and to a loopback address (invalid)
+    let valid = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 10, 0, 0, 10];
+    let martian = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 127, 0, 0, 1];
+    // (name, tunnel-encap-accept, tunnel attribute, tunnels in the RIB;
+    //  None = treat-as-withdraw)
+    let cases = [
+        ("accepted", true, &valid, Some(1)),
+        ("no valid tunnel", true, &martian, None),
+        ("filtered", false, &martian, Some(0)),
+    ];
+    for (name, accept, tunnel, want) in cases {
+        let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        add_passive_peer(&mut config, "127.0.0.2");
+        config.peers[0].tunnel_encap_accept = accept;
+        config.peers[0].afi_safis = vec![
+            AfiSafiConfig::new(Afi::Ipv4, Safi::Unicast),
+            AfiSafiConfig::new(Afi::Ipv6, Safi::Unicast),
+        ];
+        let server = start_test_server(config).await;
+        apply_permit_all(&server, "127.0.0.2").await;
+        let mut sender = FakePeer::connect_and_handshake(
+            Some("127.0.0.2"),
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            Some(vec![
+                build_multiprotocol_capability_ipv4_unicast(),
+                build_multiprotocol_capability_ipv6_unicast(),
+            ]),
+        )
+        .await;
+        let tunnel_attr = build_attr_bytes(
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
+            attr_type_code::TUNNEL_ENCAPSULATION,
+            tunnel.len() as u8,
+            tunnel,
+        );
+        for (next_hop, tunnel_attr) in [("2001:db8::1", None), ("2001:db8::2", Some(&tunnel_attr))]
+        {
+            let mut attrs = vec![
+                attr_origin_igp(),
+                attr_as_path_2byte(vec![65002]),
+                attr_mp_reach_ipv6(next_hop.parse().unwrap(), &nlri),
+            ];
+            attrs.extend(tunnel_attr.cloned());
+            let attr_refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+            sender
+                .send_raw(&build_raw_update(&[], &attr_refs, &[], None))
+                .await;
+            let want = if tunnel_attr.is_some() { want } else { Some(0) };
+            poll_until(
+                || async {
+                    let Ok(routes) = server
+                        .client
+                        .list_routes(ListRoutesRequest::default())
+                        .await
+                    else {
+                        return false;
+                    };
+                    let path = routes
+                        .iter()
+                        .find(|route| {
+                            route.key == Some(proto::route::Key::Prefix(prefix.to_string()))
+                        })
+                        .and_then(|route| route.paths.first());
+                    match (path, want) {
+                        (Some(path), Some(count)) => {
+                            path.next_hop == next_hop && path.tunnel_encap.len() == count
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    }
+                },
+                &format!("{name}: {prefix} via {next_hop}"),
+            )
+            .await;
+        }
+    }
+}
+
+/// RFC 9012 Sections 2 and 13: the Tunnel Encapsulation attribute is passed on
+/// byte for byte, without the IP-in-IP tunnels whose egress endpoint is
+/// malformed.
+#[tokio::test]
+async fn test_tunnel_encap_propagation() {
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        add_passive_peer(&mut config, addr);
+    }
+    for peer in &mut config.peers {
+        peer.tunnel_encap_accept = true;
+        peer.tunnel_encap_send = true;
+    }
+    let server = start_test_server(config).await;
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        apply_permit_all(&server, addr).await;
+    }
+    let mut sender = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        None,
+    )
+    .await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    // IP-in-IP to 10.0.0.1: reserved bytes set, Color, an unknown sub-TLV
+    let kept_ip_in_ip = [
+        &[0, 7, 0, 26][..],
+        &[6, 10, 1, 2, 3, 4, 0, 1, 10, 0, 0, 1],
+        &[4, 8, 0x03, 0x0b, 0, 0, 0, 0, 0, 10],
+        &[99, 2, 0xab, 0xcd],
+    ]
+    .concat();
+    // Unknown tunnel type 8 without an endpoint
+    let kept_other = vec![0, 8, 0, 3, 50, 1, 0xff];
+    // IP-in-IP to a loopback address: removed
+    let removed = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 127, 0, 0, 1];
+    let value = [kept_ip_in_ip.clone(), removed, kept_other.clone()].concat();
+    let flags = attr_flags::OPTIONAL | attr_flags::TRANSITIVE;
+
+    sender
+        .send_raw(&build_raw_update(
+            &[],
+            &[
+                &attr_origin_igp(),
+                &attr_as_path_2byte(vec![65002]),
+                &attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+                &build_attr_bytes(
+                    flags,
+                    attr_type_code::TUNNEL_ENCAPSULATION,
+                    value.len() as u8,
+                    &value,
+                ),
+            ],
+            &[24, 192, 168, 1],
+            None,
+        ))
+        .await;
+
+    let update = receiver.read_update().await;
+    let tunnel_encap = update
+        .tunnel_encap()
+        .expect("Tunnel Encapsulation attribute");
+    assert_eq!(
+        tunnel_encap.to_bytes(),
+        [kept_ip_in_ip, kept_other].concat()
+    );
+    assert!(update.unknown_attrs().is_empty());
+
+    // gRPC shows the kept tunnels
+    let routes = server
+        .client
+        .list_routes(ListRoutesRequest::default())
+        .await
+        .unwrap();
+    let sub_tlv = |decoded| proto::TunnelEncapSubTlv {
+        sub_tlv: Some(decoded),
+    };
+    let unknown = |code, value: &[u8]| {
+        sub_tlv(SubTlv::Unknown(proto::tunnel_encap_sub_tlv::Unknown {
+            sub_tlv_type: code,
+            sub_tlv_value: value.to_vec(),
+        }))
+    };
+    assert_eq!(
+        routes[0].paths[0].tunnel_encap,
+        vec![
+            proto::TunnelEncapTlv {
+                tunnel_type: 7,
+                sub_tlvs: vec![
+                    sub_tlv(SubTlv::TunnelEgressEndpoint(
+                        proto::TunnelEgressEndpointSubTlv {
+                            address_family: 1,
+                            address: "10.0.0.1".to_string(),
+                        }
+                    )),
+                    sub_tlv(SubTlv::Color(proto::ColorSubTlv { color_value: 10 })),
+                    unknown(99, &[0xab, 0xcd]),
+                ],
+            },
+            proto::TunnelEncapTlv {
+                tunnel_type: 8,
+                sub_tlvs: vec![unknown(50, &[0xff])],
+            },
+        ]
+    );
+}
+
+/// RFC 4271 Section 5: Partial set by a previous AS on a recognized optional
+/// transitive attribute is passed on.
+#[tokio::test]
+async fn test_partial_bit_kept() {
+    let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        add_passive_peer(&mut config, addr);
+    }
+    for peer in &mut config.peers {
+        peer.tunnel_encap_accept = true;
+        peer.tunnel_encap_send = true;
+    }
+    let server = start_test_server(config).await;
+    for addr in ["127.0.0.2", "127.0.0.3"] {
+        apply_permit_all(&server, addr).await;
+    }
+    let mut sender = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        None,
+    )
+    .await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    // (type code, value, Partial)
+    let cases = [
+        (
+            attr_type_code::AGGREGATOR,
+            vec![0xfd, 0xea, 10, 0, 0, 9],
+            true,
+        ),
+        (attr_type_code::COMMUNITIES, vec![0xfd, 0xea, 0, 1], true),
+        (
+            attr_type_code::EXTENDED_COMMUNITIES,
+            vec![0, 2, 0xfd, 0xea, 0, 0, 0, 1],
+            false,
+        ),
+        (
+            attr_type_code::LARGE_COMMUNITIES,
+            vec![0, 0, 0xfd, 0xea, 0, 0, 0, 1, 0, 0, 0, 2],
+            true,
+        ),
+        (
+            attr_type_code::TUNNEL_ENCAPSULATION,
+            vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 10, 0, 0, 1],
+            true,
+        ),
+    ];
+    let mut attrs = vec![
+        attr_origin_igp(),
+        attr_as_path_2byte(vec![65002]),
+        attr_next_hop(Ipv4Addr::new(10, 0, 0, 2)),
+    ];
+    for (type_code, value, partial) in &cases {
+        let partial_flag = if *partial { attr_flags::PARTIAL } else { 0 };
+        attrs.push(build_attr_bytes(
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE | partial_flag,
+            *type_code,
+            value.len() as u8,
+            value,
+        ));
+    }
+    let attr_refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+    sender
+        .send_raw(&build_raw_update(&[], &attr_refs, &[24, 192, 168, 1], None))
+        .await;
+
+    let update = receiver.read_update().await;
+    for (type_code, _, partial) in cases {
+        let attr = update
+            .path_attributes()
+            .iter()
+            .find(|attr| attr.type_code() == type_code)
+            .unwrap_or_else(|| panic!("attribute {type_code} not sent"));
+        assert_eq!(
+            attr.flags.0 & attr_flags::PARTIAL != 0,
+            partial,
+            "attribute {type_code}"
+        );
+    }
 }
 
 /// RFC 6793: Test 4-byte ASN route propagation to OLD and NEW speakers

@@ -5,7 +5,8 @@ https://docs.roggnetwork.com from the latest release.
 
 - Using rogg: [configuration](content/configuration.md),
   [policy](content/policy.md), [ggsh](content/cli-reference.md),
-  [metrics](content/metrics.md), [Rust library](content/library.md).
+  [metrics](content/metrics.md), [Rust library](content/library.md),
+  [tunnel encapsulation](content/tunnel-encapsulation.md).
 - Developing rogg: [contributing](content/contributing.md),
   [testing](content/testing.md), [BGP architecture](content/architecture.md).
 
