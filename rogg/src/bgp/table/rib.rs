@@ -124,11 +124,13 @@ impl Rib {
         (delta, over_limit)
     }
 
-    /// Run `import` again on the peer's paths at `keys`, or on all of them.
+    /// Run `check` and `import` again on the peer's paths at `keys`, or on
+    /// all of them.
     pub fn reimport(
         &mut self,
         peer_ip: IpAddr,
         keys: Option<&[RouteKey]>,
+        check: impl FnOnce(&mut [PendingRoute]),
         import: impl Fn(&RouteKey, &mut Path) -> bool,
     ) -> RouteDelta {
         let Some(adj_rib_in) = self.adj_rib_in.get(&peer_ip) else {
@@ -138,7 +140,7 @@ impl Rib {
             Some(keys) => keys.iter().filter_map(|key| adj_rib_in.get(key)).collect(),
             None => adj_rib_in.routes(None).collect(),
         };
-        let routes: Vec<PendingRoute> = found
+        let mut routes: Vec<PendingRoute> = found
             .into_iter()
             .flat_map(|route| {
                 route.paths.iter().map(|path| {
@@ -152,6 +154,7 @@ impl Rib {
         if routes.is_empty() {
             return RouteDelta::new();
         }
+        check(&mut routes);
         self.loc_rib.apply_peer_update(peer_ip, &routes, import)
     }
 
@@ -298,14 +301,19 @@ mod tests {
             (
                 "reimport rejects",
                 |rib| {
-                    rib.reimport(test_peer_ip(), Some(&[key(1), key(3)]), |_, _| false);
+                    rib.reimport(
+                        test_peer_ip(),
+                        Some(&[key(1), key(3)]),
+                        |_| {},
+                        |_, _| false,
+                    );
                 },
                 vec![(key(2), None)],
             ),
             (
                 "reimport all rejects",
                 |rib| {
-                    rib.reimport(test_peer_ip(), None, |_, _| false);
+                    rib.reimport(test_peer_ip(), None, |_| {}, |_, _| false);
                 },
                 vec![],
             ),

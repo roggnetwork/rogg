@@ -34,6 +34,7 @@
 //! setting      = KEY VALUE NEWLINE
 //! ```
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -289,7 +290,7 @@ pub enum Setting {
 
 /// Static route origination entry: `originate <prefix> nexthop <addr>
 /// [<attribute> <value>]...`.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OriginateRoute {
     pub prefix: String,
@@ -315,7 +316,7 @@ pub struct OriginateRoute {
 }
 
 /// ORIGIN of an `originate` entry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteOrigin {
     #[default]
     Igp,
@@ -324,13 +325,13 @@ pub enum RouteOrigin {
 }
 
 /// AS_PATH segment of an `originate` entry.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsSegment {
     pub segment_type: AsSegmentType,
     pub asns: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AsSegmentType {
     Sequence,
     Set,
@@ -529,7 +530,7 @@ fn parse_aggregator(value: &str) -> Option<(u32, Ipv4Addr)> {
 
 /// `originate-ls <type> { ... }` block: a BGP-LS route we originate. Its
 /// Identifier is the `bgp-ls` instance-id.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OriginateLsRoute {
     pub nlri_type: LsNlriKind,
     /// Protocol-ID, RFC 9552 Section 5.2.
@@ -548,7 +549,7 @@ pub struct OriginateLsRoute {
     pub attribute: Option<Vec<LsAttrItem>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LsNlriKind {
     Node,
     Link,
@@ -578,14 +579,14 @@ const LS_PROTOCOLS: [(u8, &str); 6] = [
 ];
 
 /// A TLV kept as type and raw value.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsTlvEntry {
     pub tlv_type: u16,
     pub value: Vec<u8>,
 }
 
 /// `local-node` / `remote-node` block: Node Descriptor sub-TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsNodeBlock {
     pub as_number: Option<u32>,
     pub bgp_ls_id: Option<u32>,
@@ -595,7 +596,7 @@ pub struct LsNodeBlock {
 }
 
 /// `link` block: Link Descriptor TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsLinkBlock {
     /// Link Local and Remote Identifiers.
     pub ids: Option<(u32, u32)>,
@@ -608,7 +609,7 @@ pub struct LsLinkBlock {
 }
 
 /// `prefix` block: Prefix Descriptor TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsPrefixBlock {
     pub multi_topology_id: Vec<u16>,
     pub ospf_route_type: Option<u8>,
@@ -619,7 +620,7 @@ pub struct LsPrefixBlock {
 
 /// One TLV of the BGP-LS attribute, RFC 9552 Section 5.3. Bandwidths are
 /// IEEE floats kept as their bits.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LsAttrItem {
     NodeFlags(u8),
     NodeOpaque(Vec<u8>),
@@ -1591,7 +1592,7 @@ pub enum TunnelStmt {
 }
 
 /// Tunnel egress endpoint of a `tunnel` block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TunnelEndpointConfig {
     NextHop,
@@ -1599,7 +1600,7 @@ pub enum TunnelEndpointConfig {
 }
 
 /// Payload of an IP-in-IP tunnel (RFC 9012 Section 3.4.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TunnelProtocol {
     Ipv4,
@@ -2150,8 +2151,8 @@ impl fmt::Display for SetClause {
                 write!(f, "set tunnel-encap {}", quote_word(name))
             }
             SetClause::TunnelEncap(TunnelEncapSet::Remove) => write!(f, "set tunnel-encap remove"),
-            SetClause::TunnelEncap(TunnelEncapSet::RemoveType(s)) => {
-                write!(f, "set tunnel-encap remove-type {}", s)
+            SetClause::TunnelEncap(TunnelEncapSet::RemoveType(tunnel_type)) => {
+                write!(f, "set tunnel-encap remove-type {}", tunnel_type)
             }
         }
     }
@@ -2306,11 +2307,12 @@ impl fmt::Display for TunnelEndpointConfig {
 impl FromStr for TunnelEndpointConfig {
     type Err = String;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s == "next-hop" {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "next-hop" {
             return Ok(TunnelEndpointConfig::NextHop);
         }
-        s.parse()
+        value
+            .parse()
             .map(TunnelEndpointConfig::Addr)
             .map_err(|_| "expected an address or next-hop".to_string())
     }
@@ -2328,8 +2330,8 @@ impl fmt::Display for TunnelProtocol {
 impl FromStr for TunnelProtocol {
     type Err = String;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
             "ipv4" => Ok(TunnelProtocol::Ipv4),
             "ipv6" => Ok(TunnelProtocol::Ipv6),
             _ => Err("expected ipv4 or ipv6".to_string()),
@@ -3540,13 +3542,14 @@ fn parse_match_clause(
         }
         "ls-node-router-id" => MatchClause::LsNodeRouterId(expect_word(tokens, pos)?.0),
         "tunnel-encap" => MatchClause::TunnelEncap,
-        "tunnel-type" => MatchClause::TunnelType(parse_tunnel_type_word(line, tokens, pos)?),
+        "tunnel-type" => MatchClause::TunnelType(expect_word(tokens, pos)?.0),
         "tunnel-color" => {
-            let (s, _) = expect_word(tokens, pos)
+            let (value, _) = expect_word(tokens, pos)
                 .map_err(|_| parse_err(line, "tunnel-color requires a color"))?;
             MatchClause::TunnelColor(
-                s.parse()
-                    .map_err(|_| parse_err(line, format!("invalid tunnel-color '{}'", s)))?,
+                value
+                    .parse()
+                    .map_err(|_| parse_err(line, format!("invalid tunnel-color '{}'", value)))?,
             )
         }
         other => {
@@ -3645,9 +3648,7 @@ fn parse_set_clause(
             })?;
             SetClause::TunnelEncap(match value.as_str() {
                 "remove" => TunnelEncapSet::Remove,
-                "remove-type" => {
-                    TunnelEncapSet::RemoveType(parse_tunnel_type_word(line, tokens, pos)?)
-                }
+                "remove-type" => TunnelEncapSet::RemoveType(expect_word(tokens, pos)?.0),
                 _ => TunnelEncapSet::Set(value),
             })
         }
@@ -3767,23 +3768,6 @@ fn parse_optional_masklength_range(
     } else {
         Ok(None)
     }
-}
-
-/// A tunnel type: `ip-in-ip`.
-fn parse_tunnel_type_word(
-    line: usize,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<String, ParseError> {
-    let (value, _) = expect_word(tokens, pos)
-        .map_err(|_| parse_err(line, "expected a tunnel type: ip-in-ip"))?;
-    if value != "ip-in-ip" {
-        return Err(parse_err(
-            line,
-            format!("invalid tunnel type '{}': expected ip-in-ip", value),
-        ));
-    }
-    Ok(value)
 }
 
 /// The `tunnel` blocks of a tunnel-set. Only IP-in-IP tunnels.
@@ -5601,14 +5585,6 @@ service bgp {
             (
                 "service bgp { tunnel-set t { endpoint next-hop } }",
                 "unknown tunnel-set directive 'endpoint'",
-            ),
-            (
-                "service bgp { policy p { statement { match tunnel-type vxlan } } }",
-                "invalid tunnel type 'vxlan'",
-            ),
-            (
-                "service bgp { policy p { statement { set tunnel-encap remove-type 7 } } }",
-                "invalid tunnel type '7'",
             ),
             (
                 "service bgp { policy p { statement { match tunnel-color red } } }",

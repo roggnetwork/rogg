@@ -61,9 +61,9 @@ A server started from code has no config file: config changes apply in memory on
 use rogg::bgp::{Tunnel, TunnelEncap, TunnelEndpoint};
 use std::sync::Arc;
 
-let tunnel = Tunnel::ip_in_ip(TunnelEndpoint::Addr("10.0.0.10".parse()?)).with_color(10);
+let tunnel = Tunnel::new_ip_in_ip(TunnelEndpoint::Addr("10.0.0.10".parse()?)).with_color(10);
 let attrs = PathAttrs {
-    tunnel_encap: Some(Arc::new(TunnelEncap::new(vec![tunnel]))),
+    tunnel_encap: Some(Arc::new(TunnelEncap { tunnels: vec![tunnel] })),
     ..PathAttrs::local(NextHopAddr::from(next_hop))
 };
 bgp.add_route(prefix, attrs).await?;

@@ -323,8 +323,8 @@ fn decode_ip_in_ip(code: u8, raw: &[u8]) -> SubTlvValue {
             Ok(ethertype) => SubTlvValue::ProtocolType(ethertype),
         },
         // RFC 9012 Section 3.4.2
-        sub_tlv_code::COLOR => match raw {
-            [0x03, 0x0b, _, _, color @ ..] => match color.try_into() {
+        sub_tlv_code::COLOR => match raw.strip_prefix(&COLOR_EXT_COMMUNITY[..]) {
+            Some([_, _, color @ ..]) => match color.try_into() {
                 Ok(octets) => SubTlvValue::Color(u32::from_be_bytes(octets)),
                 Err(_) => SubTlvValue::Malformed,
             },
