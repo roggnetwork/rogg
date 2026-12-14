@@ -2769,6 +2769,23 @@ pub fn build_raw_update(
     build_raw_message(BGP_MARKER, None, MessageType::Update.as_u8(), &body)
 }
 
+/// MP_REACH_NLRI for IPv6 Unicast with a 16-byte next hop.
+pub fn attr_mp_reach_ipv6(next_hop: Ipv6Addr, nlri: &[u8]) -> Vec<u8> {
+    let mut value = Vec::new();
+    value.extend_from_slice(&2u16.to_be_bytes()); // AFI = IPv6
+    value.push(1); // SAFI = Unicast
+    value.push(16); // Next hop length
+    value.extend_from_slice(&next_hop.octets());
+    value.push(0); // Reserved
+    value.extend_from_slice(nlri);
+    build_attr_bytes(
+        attr_flags::OPTIONAL,
+        attr_type_code::MP_REACH_NLRI,
+        value.len() as u8,
+        &value,
+    )
+}
+
 // Build raw attribute bytes
 pub fn build_attr_bytes(flags: u8, attr_type: u8, length: u8, value: &[u8]) -> Vec<u8> {
     let mut bytes = vec![flags, attr_type, length];

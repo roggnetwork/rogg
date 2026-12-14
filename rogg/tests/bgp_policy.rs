@@ -1232,6 +1232,16 @@ async fn test_policy_tunnel_encap() {
             Some(vec![0xfde9_0001]),
         ),
         (
+            "match tunnel-encap: attribute",
+            "statement { match tunnel-encap\n set community add 65001:1\n accept }\n default accept",
+            accept_all,
+            vec![ip_in_ip.clone()],
+            vec![],
+            vec![ip_in_ip.clone()],
+            vec![],
+            Some(vec![0xfde9_0001]),
+        ),
+        (
             "match tunnel-encap: none",
             "statement { match tunnel-encap\n set community add 65001:1\n accept }\n default accept",
             accept_all,

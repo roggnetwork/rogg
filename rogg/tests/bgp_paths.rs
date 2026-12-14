@@ -46,6 +46,7 @@ use rogg::bgp::wire::ext_community::*;
 use rogg::bgp::wire::msg_update::{attr_flags, attr_type_code};
 use rogg::bgp::wire::msg_update_types::LargeCommunity;
 use rogg::bgp::wire::msg_update_types::AS_TRANS;
+use rogg::conf::bgp::{Afi, AfiSafiConfig, Safi};
 use rogg::net::IpNetwork;
 use std::net::Ipv4Addr;
 
@@ -1582,6 +1583,93 @@ async fn test_mixed_asn_propagation() {
         )],
     )])
     .await;
+}
+
+/// RFC 9012 Sections 11 and 13 on an IPv6 Unicast route in MP_REACH_NLRI.
+/// The sender announces the route without tunnels, then again with a new
+/// next hop and the case's attribute.
+#[tokio::test]
+async fn test_tunnel_encap_ipv6() {
+    let prefix = "2001:db8::/32";
+    let nlri = [32, 0x20, 0x01, 0x0d, 0xb8];
+    // IP-in-IP to 10.0.0.10, and to a loopback address (invalid)
+    let valid = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 10, 0, 0, 10];
+    let martian = vec![0, 7, 0, 12, 6, 10, 0, 0, 0, 0, 0, 1, 127, 0, 0, 1];
+    // (name, tunnel-encap-accept, tunnel attribute, tunnels in the RIB;
+    //  None = treat-as-withdraw)
+    let cases = [
+        ("accepted", true, &valid, Some(1)),
+        ("no valid tunnel", true, &martian, None),
+        ("filtered", false, &martian, Some(0)),
+    ];
+    for (name, accept, tunnel, want) in cases {
+        let mut config = bgp_config(65001, "127.0.0.1:0", Ipv4Addr::new(1, 1, 1, 1), 300);
+        add_passive_peer(&mut config, "127.0.0.2");
+        config.peers[0].tunnel_encap_accept = accept;
+        config.peers[0].afi_safis = vec![
+            AfiSafiConfig::new(Afi::Ipv4, Safi::Unicast),
+            AfiSafiConfig::new(Afi::Ipv6, Safi::Unicast),
+        ];
+        let server = start_test_server(config).await;
+        apply_permit_all(&server, "127.0.0.2").await;
+        let mut sender = FakePeer::connect_and_handshake(
+            Some("127.0.0.2"),
+            &server,
+            65002,
+            Ipv4Addr::new(2, 2, 2, 2),
+            Some(vec![
+                build_multiprotocol_capability_ipv4_unicast(),
+                build_multiprotocol_capability_ipv6_unicast(),
+            ]),
+        )
+        .await;
+        let tunnel_attr = build_attr_bytes(
+            attr_flags::OPTIONAL | attr_flags::TRANSITIVE,
+            attr_type_code::TUNNEL_ENCAPSULATION,
+            tunnel.len() as u8,
+            tunnel,
+        );
+        for (next_hop, tunnel_attr) in [("2001:db8::1", None), ("2001:db8::2", Some(&tunnel_attr))]
+        {
+            let mut attrs = vec![
+                attr_origin_igp(),
+                attr_as_path_2byte(vec![65002]),
+                attr_mp_reach_ipv6(next_hop.parse().unwrap(), &nlri),
+            ];
+            attrs.extend(tunnel_attr.cloned());
+            let attr_refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+            sender
+                .send_raw(&build_raw_update(&[], &attr_refs, &[], None))
+                .await;
+            let want = if tunnel_attr.is_some() { want } else { Some(0) };
+            poll_until(
+                || async {
+                    let Ok(routes) = server
+                        .client
+                        .list_routes(ListRoutesRequest::default())
+                        .await
+                    else {
+                        return false;
+                    };
+                    let path = routes
+                        .iter()
+                        .find(|route| {
+                            route.key == Some(proto::route::Key::Prefix(prefix.to_string()))
+                        })
+                        .and_then(|route| route.paths.first());
+                    match (path, want) {
+                        (Some(path), Some(count)) => {
+                            path.next_hop == next_hop && path.tunnel_encap.len() == count
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    }
+                },
+                &format!("{name}: {prefix} via {next_hop}"),
+            )
+            .await;
+        }
+    }
 }
 
 /// RFC 9012 Sections 2 and 13: the Tunnel Encapsulation attribute is passed on

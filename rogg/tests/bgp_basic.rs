@@ -792,23 +792,6 @@ async fn test_adj_rib_out_no_stale_on_best_change() {
     );
 }
 
-/// MP_REACH_NLRI for IPv6 Unicast with a 16-byte next hop.
-fn attr_mp_reach_ipv6(next_hop: Ipv6Addr, nlri: &[u8]) -> Vec<u8> {
-    let mut value = Vec::new();
-    value.extend_from_slice(&2u16.to_be_bytes()); // AFI = IPv6
-    value.push(1); // SAFI = Unicast
-    value.push(16); // Next hop length
-    value.extend_from_slice(&next_hop.octets());
-    value.push(0); // Reserved
-    value.extend_from_slice(nlri);
-    build_attr_bytes(
-        attr_flags::OPTIONAL,
-        attr_type_code::MP_REACH_NLRI,
-        value.len() as u8,
-        &value,
-    )
-}
-
 /// On an IPv6 socket, the OS reports the server's address on an IPv4 session as
 /// ::ffff:127.0.0.1. The server must treat it as 127.0.0.1: IPv4 routes get
 /// 127.0.0.1 as next hop, IPv6 routes keep their own next hop.
