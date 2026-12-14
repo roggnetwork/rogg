@@ -200,6 +200,7 @@ warm.
 | `session` | OPEN capability flags, then messages | an in-process server and a raw TCP peer: no task panics; a second peer is never reset and only gets valid UPDATEs (own AS first, no iBGP-only attributes, Partial bit on forwarded unknown attributes); no routes outlive the session |
 | `rtr_message` | an RTR PDU | no panic; serialize -> parse round trip |
 | `conf_parse` | rogg.conf text | no panic; print -> parse round trip; the printed config builds when the original does |
+| `tunnel_encap` | a Tunnel Encapsulation attribute value | no panic; decode -> encode gives back the input; removing invalid tunnels never adds one and the result decodes the same |
 
 Checks are named, e.g. `[rib-order]` in the panic message.
 `FUZZ_KNOWN=rib-order,foreign-safi` switches checks off while their bug is

@@ -36,12 +36,35 @@ ext-community-set rt-set {
 large-community-set lc-set {
   65000:100:200
 }
+
+tunnel-set edge-tunnels {
+  tunnel ip-in-ip {
+    endpoint 10.0.0.10
+    color 10
+  }
+  tunnel ip-in-ip {
+    endpoint next-hop
+  }
+}
 ```
 
 `prefix-list` entries can take an optional masklength qualifier:
 
 - `<prefix> exact` - match only the exact masklength.
 - `<prefix> ge N` / `le M` - match masklengths in the given range.
+
+A `tunnel-set` is not matched against: it lists the tunnels that `set tunnel-encap` and `originate` attach. Only `tunnel ip-in-ip` blocks are allowed. Each takes:
+
+| Line | Description |
+|---|---|
+| `endpoint <addr\|next-hop>` | Required. Tunnel egress endpoint. |
+| `color <N>` | Color, may repeat. |
+| `protocol <ipv4\|ipv6>` | Allowed payload, may repeat. Both when absent. |
+| `ds <N>` | DS byte of the outer IP header. |
+
+An endpoint in a special-purpose block that can't be a destination (RFC 6890, such as loopback or documentation addresses) is a config error. A `tunnel-set` can't be named `remove` or `remove-type`.
+
+See [Tunnel Encapsulation](tunnel-encapsulation.md).
 
 ## Policy Blocks
 
@@ -94,6 +117,9 @@ Each kind of `match` clause can appear once per statement. To require several co
 | `match route-type <ebgp\|ibgp\|local>` | |
 | `match community <AA:NN>` | Inline community match. |
 | `match rpki <valid\|invalid\|not-found>` | RFC 8097 origin validation state. |
+| `match tunnel-encap` | Route has a tunnel (Tunnel Encapsulation attribute or Encapsulation extended community). |
+| `match tunnel-type ip-in-ip` | Route has an IP-in-IP tunnel. |
+| `match tunnel-color <N>` | Route has an IP-in-IP tunnel with this color. |
 | `match afi-safi <afi-safi>` | |
 | `match ls-nlri-type <type>` | BGP-LS NLRI type. |
 | `match ls-protocol-id <id>` | |
@@ -119,6 +145,9 @@ The `any` / `all` / `invert` modifier on set matches:
 | `set ext-community <add\|remove\|replace> <...>` | Edit extended communities. |
 | `set large-community <add\|remove\|replace> <GA:LD1:LD2>...` | Edit large communities. |
 | `set rpki-state <valid\|invalid\|not-found>` | Override RPKI state. |
+| `set tunnel-encap <tunnel-set>` | Replace the route's tunnels with those of a `tunnel-set`. |
+| `set tunnel-encap remove` | Remove all tunnels: the attribute and Encapsulation extended communities. |
+| `set tunnel-encap remove-type ip-in-ip` | Remove IP-in-IP tunnels. |
 
 ### Disposition
 
@@ -141,3 +170,5 @@ peer customer1 {
 ```
 
 Each family takes one `import` and one `export` policy. Setting it again through `ggsh configure` replaces the previous binding.
+
+The Tunnel Encapsulation attribute is removed before the import policy runs and after the export policy runs, unless the peer has `tunnel-encap-accept` or `tunnel-encap-send` (see [Tunnel Encapsulation](tunnel-encapsulation.md#filtering)). An export policy can't send tunnels to a peer without `tunnel-encap-send true`.

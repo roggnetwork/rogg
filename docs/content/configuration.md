@@ -85,6 +85,8 @@ peer upstream1 {
   rs-client false
   enforce-first-as true
   send-rpki-community false
+  tunnel-encap-accept false
+  tunnel-encap-send false
   admin-down false
   add-path-receive false
   max-prefix 5000
@@ -129,6 +131,8 @@ To peer with an IPv6 link-local address, add the interface it is on after a `%`,
 | `enforce-first-as` | bool | Reject UPDATE if peer ASN is not first in AS_PATH (default `true`). |
 | `send-rpki-community` | bool | Attach RPKI Origin Validation State extended community (RFC 8097). |
 | `extended-next-hop` | bool | Negotiate IPv4 routes with IPv6 next hops (RFC 8950). |
+| `tunnel-encap-accept` | bool | Keep the Tunnel Encapsulation attribute and Encapsulation extended community on received routes (default `false`). See [Tunnel Encapsulation](tunnel-encapsulation.md). |
+| `tunnel-encap-send` | bool | Keep them on sent routes (default `false`). |
 | `admin-down` | bool | Administratively disable the peer. |
 | `idle-hold-time-secs` | u64 | Idle hold time before retry. |
 | `delay-open-time-secs` | u64 | Delay before sending OPEN. |
@@ -176,6 +180,7 @@ service bgp {
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
   originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path "65010 65020 {65030 65040}" med 50 local-pref 200 community 65000:100
+  originate 10.10.0.0/16 nexthop 192.168.1.1 tunnel-encap edge-tunnels
 }
 ```
 
@@ -194,6 +199,7 @@ After `nexthop`, a line can set any of these path attributes:
 | `large-community` | Comma-separated, `65000:1:2` |
 | `originator-id` | IPv4 address |
 | `cluster-list` | Comma-separated IPv4 addresses |
+| `tunnel-encap` | Name of a `tunnel-set`, whose IP-in-IP tunnels are attached (see [Tunnel Encapsulation](tunnel-encapsulation.md)) |
 
 AddRoute and RemoveRoute change these lines: an added route is saved as an `originate` line (replacing the line for the same prefix), and a removed one loses its line, so routes added through the API survive a restart. BGP-LS routes are saved the same way as `originate-ls` blocks, see [BGP-LS](#bgp-ls).
 
@@ -313,7 +319,7 @@ formats and the full metric reference.
 
 ## Policy and Sets
 
-See [Policy](policy.md) for `policy`, `prefix-list`, `neighbor-set`, `as-path-set`, `community-set`, `ext-community-set`, and `large-community-set` blocks.
+See [Policy](policy.md) for `policy`, `prefix-list`, `neighbor-set`, `as-path-set`, `community-set`, `ext-community-set`, `large-community-set`, and `tunnel-set` blocks.
 
 ## Complete Example
 

@@ -116,6 +116,7 @@ use super::proto_policy::{
     defined_set_config_to_proto, policy_info_to_proto, proto_to_defined_set_config,
     proto_to_statement_config,
 };
+use super::proto_tunnel::tunnel_to_proto;
 use super::{config_chunks, CONFIG_CHUNK_BYTES};
 
 const LOCAL_ROUTE_SOURCE_STR: &str = "127.0.0.1";
@@ -232,6 +233,12 @@ fn route_to_proto(route: Route) -> ProtoRoute {
             }
             .into(),
             ls_attribute: path.attrs.ls_attr.as_ref().map(proto_ls::ls_attr_to_proto),
+            tunnel_encap: path
+                .attrs
+                .tunnel_encap
+                .as_ref()
+                .map(|encap| encap.tunnels.iter().map(tunnel_to_proto).collect())
+                .unwrap_or_default(),
         })
         .collect();
 
@@ -364,6 +371,10 @@ fn proto_to_peer_config(proto: Option<ProtoSessionConfig>) -> Result<PeerConfig,
             .send_rpki_community
             .unwrap_or(defaults.send_rpki_community),
         extended_next_hop: cfg.extended_next_hop.unwrap_or(defaults.extended_next_hop),
+        tunnel_encap_accept: cfg
+            .tunnel_encap_accept
+            .unwrap_or(defaults.tunnel_encap_accept),
+        tunnel_encap_send: cfg.tunnel_encap_send.unwrap_or(defaults.tunnel_encap_send),
         afi_safis: proto_to_afi_safis(&cfg.afi_safis)?,
         interface: cfg.interface.or(defaults.interface.clone()),
         admin_down: defaults.admin_down,
@@ -495,6 +506,8 @@ fn peer_config_to_proto(config: &PeerConfig) -> ProtoSessionConfig {
         llgr,
         send_rpki_community: Some(config.send_rpki_community),
         extended_next_hop: Some(config.extended_next_hop),
+        tunnel_encap_accept: Some(config.tunnel_encap_accept),
+        tunnel_encap_send: Some(config.tunnel_encap_send),
         interface: config.interface.clone(),
         afi_safis: config
             .afi_safis
@@ -637,6 +650,8 @@ fn ip_route_from_proto(ip: proto::AddIpRouteRequest) -> Result<(RouteKey, PathAt
         originator_id,
         cluster_list,
         ls_attr: None,
+        tunnel_encap: None,
+        partial_attrs: vec![],
     };
     Ok((RouteKey::Prefix(prefix), attrs))
 }
@@ -673,6 +688,8 @@ fn ls_route_from_proto(ls: proto::AddLsRouteRequest) -> Result<(RouteKey, PathAt
         originator_id: None,
         cluster_list: vec![],
         ls_attr,
+        tunnel_encap: None,
+        partial_attrs: vec![],
     };
     Ok((RouteKey::LinkState(Box::new(nlri)), attrs))
 }

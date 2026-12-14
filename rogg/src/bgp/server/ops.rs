@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::metrics::MetricsSnapshot;
-use super::{AdminState, BgpServer, BmpOp, BmpPeerIdentity, BmpPeerStats};
+use super::{AdminState, BgpServer, BmpOp, BmpPeerIdentity, BmpPeerStats, LastSession};
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::metrics;
 use crate::bgp::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
@@ -260,6 +260,12 @@ impl BgpServer {
         peer.conn.session = session;
         peer.conn.state_changed_at = Some(Instant::now());
         peer.conn.established_at = (state == BgpState::Established).then(SystemTime::now);
+        if state == BgpState::Established {
+            peer.last_session = peer.conn.asn.map(|asn| LastSession {
+                asn,
+                local_addr: peer.conn.conn_info.as_ref().map(|ci| ci.local_addr),
+            });
+        }
         info!(%peer_ip, ?state, "peer state changed");
 
         // When peer becomes Established, send BMP PeerUp and propagate all routes
@@ -821,15 +827,13 @@ impl BgpServer {
     /// routes that fail a check, store in adj-rib-in, enforce max-prefix, then
     /// apply the routes.
     async fn handle_peer_update(&mut self, peer_ip: IpAddr, mut routes: Vec<PendingRoute>) {
-        let Some(peer) = self.peers.get_mut(&peer_ip) else {
+        let Some(checks) = self.ingress_checks(peer_ip) else {
             return;
         };
-
-        // Extract connection info needed for validation
+        let Some(peer) = self.peers.get(&peer_ip) else {
+            return;
+        };
         let Some(conn) = peer.established_conn() else {
-            return;
-        };
-        let Some(peer_asn) = conn.asn else {
             return;
         };
         let negotiated_afi_safis = conn
@@ -837,14 +841,12 @@ impl BgpServer {
             .as_ref()
             .map(|c| c.multiprotocol.clone())
             .unwrap_or_default();
-        let local_addr = conn.conn_info.as_ref().map(|ci| ci.local_addr);
         let bmp_peer = (conn.asn, conn.bgp_id);
 
         // AFI/SAFI validation (RFC 4760 Section 7)
         drop_unnegotiated_routes(peer_ip, &mut routes, &negotiated_afi_safis);
 
         let local_asn = self.config.asn;
-        let is_ebgp = peer_asn != local_asn;
         let peer_cfg = self.config.find_peer(peer_ip).cloned().unwrap_or_default();
         let max_prefix_for_family: HashMap<AfiSafi, MaxPrefixSetting> = routes
             .iter()
@@ -857,17 +859,9 @@ impl BgpServer {
             .iter()
             .map(|(family, setting)| (*family, setting.limit as usize))
             .collect();
-        let local_bgp_id = self.config.router_id;
-        let cluster_id = self.config.cluster_id();
-
         // Treat-as-withdraw routes that fail a check, so they neither stay in
         // adj-rib-in nor count toward max-prefix
-        withdraw_invalid_routes(&mut routes, |path| {
-            (is_ebgp && peer_cfg.enforce_first_as && !check_first_as(path, peer_asn, peer_ip))
-                || is_next_hop_local(path, local_addr)
-                || has_as_path_loop(path, local_asn)
-                || (!is_ebgp && has_route_reflector_loop(path, local_bgp_id, cluster_id))
-        });
+        checks.withdraw_invalid(&mut routes);
 
         // Store routes in adj-rib-in in arrival order (RFC 4271 3.2:
         // "unprocessed"), scrub eBGP attributes, then apply import policy.
@@ -877,12 +871,7 @@ impl BgpServer {
             peer_ip,
             &mut routes,
             &limits,
-            |routes| {
-                // eBGP attribute scrubbing
-                if is_ebgp {
-                    scrub_ebgp_pending_routes(routes);
-                }
-            },
+            |routes| checks.scrub(routes),
             |route_key, path| apply_import(vrp_table, local_asn, &import_policies, route_key, path),
         );
 
@@ -956,10 +945,21 @@ impl BgpServer {
         let Some(peer) = self.peers.get(&peer_ip) else {
             return RouteDelta::new();
         };
+        // No session yet, so no routes.
+        let Some(checks) = self.ingress_checks(peer_ip) else {
+            return RouteDelta::new();
+        };
         let import_policies = &peer.import_policies;
-        self.rib.reimport(peer_ip, keys, |route_key, path| {
-            apply_import(vrp_table, local_asn, import_policies, route_key, path)
-        })
+        // adj-rib-in holds paths as received: repeat the UPDATE-time checks.
+        self.rib.reimport(
+            peer_ip,
+            keys,
+            |routes| {
+                checks.withdraw_invalid(routes);
+                checks.scrub(routes);
+            },
+            |route_key, path| apply_import(vrp_table, local_asn, import_policies, route_key, path),
+        )
     }
 
     /// Re-run import policy on every peer's adj-rib-in, on the routes at
@@ -989,6 +989,22 @@ impl BgpServer {
             }
         }
         affected
+    }
+
+    /// UPDATE-time checks for the peer's last established session, None if
+    /// it never had one.
+    fn ingress_checks(&self, peer_ip: IpAddr) -> Option<IngressChecks> {
+        let session = self.peers.get(&peer_ip)?.last_session?;
+        let peer_cfg = self.config.find_peer(peer_ip).cloned().unwrap_or_default();
+        Some(IngressChecks {
+            peer_ip,
+            peer_asn: session.asn,
+            local_asn: self.config.asn,
+            local_addr: session.local_addr,
+            local_bgp_id: self.config.router_id,
+            cluster_id: self.config.cluster_id(),
+            enforce_first_as: peer_cfg.enforce_first_as,
+        })
     }
 }
 
@@ -1039,6 +1055,41 @@ fn check_first_as(path: &Path, peer_asn: u32, peer_ip: IpAddr) -> bool {
         return false;
     }
     true
+}
+
+/// Checks and edits applied to a peer's announcements before import policy.
+struct IngressChecks {
+    peer_ip: IpAddr,
+    peer_asn: u32,
+    local_asn: u32,
+    local_addr: Option<IpAddr>,
+    local_bgp_id: Ipv4Addr,
+    cluster_id: Ipv4Addr,
+    enforce_first_as: bool,
+}
+
+impl IngressChecks {
+    fn is_ebgp(&self) -> bool {
+        self.peer_asn != self.local_asn
+    }
+
+    /// Treat-as-withdraw routes that fail a check.
+    fn withdraw_invalid(&self, routes: &mut [PendingRoute]) {
+        let is_ebgp = self.is_ebgp();
+        withdraw_invalid_routes(routes, |path| {
+            (is_ebgp && self.enforce_first_as && !check_first_as(path, self.peer_asn, self.peer_ip))
+                || is_next_hop_local(path, self.local_addr)
+                || has_as_path_loop(path, self.local_asn)
+                || (!is_ebgp && has_route_reflector_loop(path, self.local_bgp_id, self.cluster_id))
+        });
+    }
+
+    /// eBGP attribute scrubbing.
+    fn scrub(&self, routes: &mut [PendingRoute]) {
+        if self.is_ebgp() {
+            scrub_ebgp_pending_routes(routes);
+        }
+    }
 }
 
 /// Turn announcements whose path fails `is_invalid` into withdrawals. A batch

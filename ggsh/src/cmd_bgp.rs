@@ -13,12 +13,14 @@
 // limitations under the License.
 
 use crate::util::{parse_afi, parse_safi};
+use rogg::bgp::grpc::proto::tunnel_encap_sub_tlv::SubTlv;
 use rogg::bgp::grpc::proto::{
     extended_community, route, AddPathSendMode, AdminState, AsPathSegment, AsPathSegmentType,
     BgpState, ExtendedCommunity, LargeCommunity, ListRoutesRequest, LsNlri, LsNlriType,
-    LsProtocolId, Path, RibType, Route,
+    LsProtocolId, Path, RibType, Route, TunnelEncapSubTlv, TunnelEncapTlv,
 };
 use rogg::bgp::grpc::BgpClient;
+use rogg::bgp::wire::tunnel_encap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The address of the peer named `peer`, or `peer` itself if no peer has
@@ -228,6 +230,19 @@ pub async fn show_peer(client: &BgpClient, peer: &str) -> Result<(), Box<dyn std
                 if let Some(true) = config.extended_next_hop {
                     println!("  Extended Next Hop: yes");
                 }
+                println!(
+                    "  Tunnel Encap:   {}, {}",
+                    if config.tunnel_encap_accept == Some(true) {
+                        "accept in"
+                    } else {
+                        "filter in"
+                    },
+                    if config.tunnel_encap_send == Some(true) {
+                        "send out"
+                    } else {
+                        "filter out"
+                    }
+                );
                 if !config.afi_safis.is_empty() {
                     let families: Vec<String> = config
                         .afi_safis
@@ -393,6 +408,9 @@ fn print_routes(routes: &[Route]) {
             if !communities.is_empty() {
                 println!("        communities: {}", communities);
             }
+            for tunnel in &path.tunnel_encap {
+                println!("        tunnel: {}", format_tunnel(tunnel));
+            }
         }
     }
 
@@ -556,7 +574,11 @@ fn format_extended_community(ext: &ExtendedCommunity) -> String {
             format!("color:{}", ec.color)
         }
         Some(extended_community::Community::Encapsulation(ec)) => {
-            format!("encap:{}", ec.tunnel_type)
+            if ec.tunnel_type == u32::from(tunnel_encap::IP_IN_IP) {
+                format!("encap:ip-in-ip({})", ec.tunnel_type)
+            } else {
+                format!("encap:{}", ec.tunnel_type)
+            }
         }
         Some(extended_community::Community::RouterMac(ec)) => {
             let mac = &ec.mac_addr;
@@ -579,6 +601,43 @@ fn format_extended_community(ext: &ExtendedCommunity) -> String {
     }
 }
 
+/// A Tunnel Encapsulation TLV (RFC 9012 Section 2), sub-TLVs as received.
+fn format_tunnel(tunnel: &TunnelEncapTlv) -> String {
+    let name = if tunnel.tunnel_type == u32::from(tunnel_encap::IP_IN_IP) {
+        String::from("ip-in-ip")
+    } else {
+        format!("type {}", tunnel.tunnel_type)
+    };
+    let mut parts = vec![name];
+    parts.extend(tunnel.sub_tlvs.iter().map(format_sub_tlv));
+    parts.join("  ")
+}
+
+fn format_sub_tlv(sub_tlv: &TunnelEncapSubTlv) -> String {
+    match &sub_tlv.sub_tlv {
+        Some(SubTlv::TunnelEgressEndpoint(endpoint)) => match endpoint.address_family {
+            0 => String::from("endpoint next-hop"),
+            _ => format!("endpoint {}", endpoint.address),
+        },
+        Some(SubTlv::ProtocolType(protocol_type)) => {
+            format!("protocol {}", format_ethertype(protocol_type.ethertype))
+        }
+        Some(SubTlv::Color(color)) => format!("color {}", color.color_value),
+        Some(SubTlv::DsField(ds_field)) => format!("ds {}", ds_field.ds_value),
+        Some(SubTlv::Unknown(unknown)) => format!("sub-tlv {}", unknown.sub_tlv_type),
+        None => String::from("sub-tlv ?"),
+    }
+}
+
+fn format_ethertype(ethertype: u32) -> String {
+    match ethertype {
+        0x0800 => String::from("ipv4"),
+        0x86dd => String::from("ipv6"),
+        0x8847 => String::from("mpls"),
+        other => format!("0x{:04x}", other),
+    }
+}
+
 fn ext_subtype_label(sub_type: u32) -> &'static str {
     match sub_type {
         0x02 => "rt:",
@@ -597,6 +656,71 @@ fn format_large_community(lc: &LargeCommunity) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rogg::bgp::grpc::proto::tunnel_encap_sub_tlv::Unknown;
+    use rogg::bgp::grpc::proto::{
+        ColorSubTlv, DsFieldSubTlv, ProtocolTypeSubTlv, TunnelEgressEndpointSubTlv,
+    };
+
+    #[test]
+    fn test_format_tunnel() {
+        let sub_tlv = |decoded| TunnelEncapSubTlv {
+            sub_tlv: Some(decoded),
+        };
+        let endpoint = |address_family, address: &str| {
+            sub_tlv(SubTlv::TunnelEgressEndpoint(TunnelEgressEndpointSubTlv {
+                address_family,
+                address: address.to_string(),
+            }))
+        };
+        let unknown = |code| {
+            sub_tlv(SubTlv::Unknown(Unknown {
+                sub_tlv_type: code,
+                sub_tlv_value: vec![],
+            }))
+        };
+        let cases = vec![
+            (
+                7,
+                vec![
+                    endpoint(1, "10.0.0.10"),
+                    sub_tlv(SubTlv::Color(ColorSubTlv { color_value: 10 })),
+                    sub_tlv(SubTlv::DsField(DsFieldSubTlv { ds_value: 46 })),
+                    sub_tlv(SubTlv::DsField(DsFieldSubTlv { ds_value: 10 })),
+                    sub_tlv(SubTlv::ProtocolType(ProtocolTypeSubTlv { ethertype: 0x86dd })),
+                    sub_tlv(SubTlv::ProtocolType(ProtocolTypeSubTlv { ethertype: 0x8847 })),
+                    unknown(99),
+                ],
+                "ip-in-ip  endpoint 10.0.0.10  color 10  ds 46  ds 10  protocol ipv6  protocol mpls  sub-tlv 99",
+            ),
+            (
+                7,
+                vec![endpoint(0, "")],
+                "ip-in-ip  endpoint next-hop",
+            ),
+            (8, vec![unknown(50)], "type 8  sub-tlv 50"),
+        ];
+        for (tunnel_type, sub_tlvs, expected) in cases {
+            let tunnel = TunnelEncapTlv {
+                tunnel_type,
+                sub_tlvs,
+            };
+            assert_eq!(format_tunnel(&tunnel), expected);
+        }
+    }
+
+    #[test]
+    fn test_format_encapsulation_community() {
+        let encap = |tunnel_type| ExtendedCommunity {
+            community: Some(extended_community::Community::Encapsulation(
+                extended_community::Encapsulation {
+                    is_transitive: true,
+                    tunnel_type,
+                },
+            )),
+        };
+        assert_eq!(format_extended_community(&encap(7)), "encap:ip-in-ip(7)");
+        assert_eq!(format_extended_community(&encap(8)), "encap:8");
+    }
 
     #[test]
     fn test_format_uptime() {

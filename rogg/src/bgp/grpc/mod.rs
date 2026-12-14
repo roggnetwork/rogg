@@ -18,6 +18,7 @@ pub mod client;
 pub mod proto_community;
 pub(crate) mod proto_ls;
 mod proto_policy;
+mod proto_tunnel;
 pub mod service;
 
 // Include generated protobuf code

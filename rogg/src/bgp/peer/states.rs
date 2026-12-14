@@ -53,7 +53,7 @@ impl Peer {
                             let message_type = bytes[18]; // Type is in header byte 18
                             let body = bytes[19..].to_vec(); // Body starts after header
 
-                            match BgpMessage::from_bytes(message_type, body, &bytes, format) {
+                            match BgpMessage::from_bytes(message_type, body, &bytes, format, self.skip_attrs()) {
                                 Ok(message) => {
                                     if let BgpMessage::Open(open) = &message {
                                         if self.on_conn_open(open).await {

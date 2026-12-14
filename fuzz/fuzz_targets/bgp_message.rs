@@ -87,6 +87,11 @@ fn update_checks(fmt: MessageFormat, body: &[u8], first: &UpdateMessage, second:
     same("cluster_list", first.cluster_list(), second.cluster_list());
     same("ls_attr", first.ls_attr(), second.ls_attr());
     same(
+        "tunnel_encap",
+        first.tunnel_encap().map(|attr| attr.to_bytes()),
+        second.tunnel_encap().map(|attr| attr.to_bytes()),
+    );
+    same(
         "unknown_attrs",
         first.unknown_attrs(),
         second.unknown_attrs(),
@@ -143,7 +148,7 @@ fuzz_target!(|data: &[u8]| {
     let msg_type = data[1];
     let body = &data[2..];
     let input = full(msg_type, body);
-    let Ok(msg) = BgpMessage::from_bytes(msg_type, body.to_vec(), &input, fmt) else {
+    let Ok(msg) = BgpMessage::from_bytes(msg_type, body.to_vec(), &input, fmt, &[]) else {
         return;
     };
     let out = msg.serialize();
@@ -162,7 +167,7 @@ fuzz_target!(|data: &[u8]| {
         input.len(),
         out.len()
     );
-    let again = BgpMessage::from_bytes(out[18], out[19..].to_vec(), &out, fmt);
+    let again = BgpMessage::from_bytes(out[18], out[19..].to_vec(), &out, fmt, &[]);
     check!(
         "reparse",
         again.is_ok(),

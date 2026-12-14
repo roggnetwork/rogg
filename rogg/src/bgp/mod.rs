@@ -50,6 +50,7 @@ pub use wire::msg_update::{
     Aggregator, AsPathSegment, AsPathSegmentType, NextHopAddr, Origin, PathAttribute,
 };
 pub use wire::multiprotocol::{Afi, AfiSafi, Safi};
+pub use wire::tunnel_encap::{Tunnel, TunnelEncap, TunnelEndpoint};
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
@@ -116,6 +117,8 @@ pub(crate) mod test_helpers {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         })
     }
@@ -149,6 +152,8 @@ pub(crate) mod test_helpers {
                 originator_id: None,
                 cluster_list: vec![],
                 ls_attr: None,
+                tunnel_encap: None,
+                partial_attrs: vec![],
             }),
         };
         f(&mut path);
