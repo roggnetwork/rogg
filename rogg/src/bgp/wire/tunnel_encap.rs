@@ -69,9 +69,8 @@ pub enum SubTlvValue {
     ProtocolType(u16),
     Color(u32),
     Ds(u8),
-    /// Kept but not used: malformed or meaningless for the tunnel type
-    /// (RFC 9012 Section 13).
-    Ignored,
+    /// Malformed: kept and passed on, but not used (RFC 9012 Section 13).
+    Malformed,
     /// Not decoded: other codes, other tunnel types.
     Raw,
 }
@@ -140,24 +139,11 @@ impl TunnelEncap {
 impl Tunnel {
     /// An IP-in-IP tunnel to `endpoint`.
     pub fn new_ip_in_ip(endpoint: TunnelEndpoint) -> Self {
-        let mut raw = vec![0; 4];
-        match endpoint {
-            TunnelEndpoint::NextHop => raw.extend_from_slice(&0u16.to_be_bytes()),
-            TunnelEndpoint::Addr(IpAddr::V4(addr)) => {
-                raw.extend_from_slice(&AFI_IPV4.to_be_bytes());
-                raw.extend_from_slice(&addr.octets());
-            }
-            TunnelEndpoint::Addr(IpAddr::V6(addr)) => {
-                raw.extend_from_slice(&AFI_IPV6.to_be_bytes());
-                raw.extend_from_slice(&addr.octets());
-            }
-            TunnelEndpoint::Other { afi } => raw.extend_from_slice(&afi.to_be_bytes()),
-        }
         let mut tunnel = Tunnel {
             tunnel_type: IP_IN_IP,
             sub_tlvs: Vec::new(),
         };
-        tunnel.push(sub_tlv_code::EGRESS_ENDPOINT, raw);
+        tunnel.push(sub_tlv_code::EGRESS_ENDPOINT, endpoint.to_bytes());
         tunnel
     }
 
@@ -184,16 +170,7 @@ impl Tunnel {
 
     fn push(&mut self, code: u8, raw: Vec<u8>) {
         let value = match self.tunnel_type {
-            IP_IN_IP => {
-                let repeated = code == sub_tlv_code::DS
-                    && self.sub_tlvs.iter().any(|sub_tlv| sub_tlv.code == code);
-                // RFC 9012 Section 13: once-only sub-TLVs, use the first
-                if repeated {
-                    SubTlvValue::Ignored
-                } else {
-                    decode_ip_in_ip(code, &raw)
-                }
-            }
+            IP_IN_IP => decode_ip_in_ip(code, &raw),
             _ => SubTlvValue::Raw,
         };
         self.sub_tlvs.push(SubTlv { code, raw, value });
@@ -203,7 +180,8 @@ impl Tunnel {
         &self.sub_tlvs
     }
 
-    /// What counts in an IP-in-IP tunnel; None for other types.
+    /// What counts in an IP-in-IP tunnel (RFC 9012 Section 13); None for
+    /// other types.
     pub fn ip_in_ip(&self) -> Option<IpInIp> {
         if self.tunnel_type != IP_IN_IP {
             return None;
@@ -220,7 +198,10 @@ impl Tunnel {
                     view.endpoint = Some(endpoint.clone());
                 }
                 SubTlvValue::Color(color) => view.colors.push(*color),
-                SubTlvValue::ProtocolType(ethertype) => view.protocols.push(*ethertype),
+                // RFC 9012 Section 3.4.1: IP-in-IP carries IP only
+                SubTlvValue::ProtocolType(ethertype @ (ETHERTYPE_IPV4 | ETHERTYPE_IPV6)) => {
+                    view.protocols.push(*ethertype)
+                }
                 SubTlvValue::Ds(ds) if view.ds.is_none() => view.ds = Some(*ds),
                 _ => {}
             }
@@ -254,6 +235,30 @@ impl SubTlv {
     }
 }
 
+impl TunnelEndpoint {
+    /// Address family number (RFC 9012 Section 3.1).
+    pub fn afi(&self) -> u16 {
+        match self {
+            TunnelEndpoint::NextHop => 0,
+            TunnelEndpoint::Addr(IpAddr::V4(_)) => AFI_IPV4,
+            TunnelEndpoint::Addr(IpAddr::V6(_)) => AFI_IPV6,
+            TunnelEndpoint::Other { afi } => *afi,
+        }
+    }
+
+    /// The Tunnel Egress Endpoint sub-TLV value, reserved bytes zero.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut raw = vec![0; 4];
+        raw.extend_from_slice(&self.afi().to_be_bytes());
+        match self {
+            TunnelEndpoint::Addr(IpAddr::V4(addr)) => raw.extend_from_slice(&addr.octets()),
+            TunnelEndpoint::Addr(IpAddr::V6(addr)) => raw.extend_from_slice(&addr.octets()),
+            TunnelEndpoint::NextHop | TunnelEndpoint::Other { .. } => {}
+        }
+        raw
+    }
+}
+
 fn read_tunnel(reader: &mut ByteReader) -> Result<Tunnel, Truncated> {
     let tunnel_type = reader.u16()?;
     let len = reader.u16()?;
@@ -276,33 +281,31 @@ fn read_tunnel(reader: &mut ByteReader) -> Result<Tunnel, Truncated> {
 fn decode_ip_in_ip(code: u8, raw: &[u8]) -> SubTlvValue {
     match code {
         sub_tlv_code::EGRESS_ENDPOINT => decode_endpoint(raw),
+        // RFC 9012 Section 3.4.1: 0xFFFF is reserved, malformed
         sub_tlv_code::PROTOCOL_TYPE => match raw.try_into().map(u16::from_be_bytes) {
-            // RFC 9012 Section 3.4.1: IP-in-IP carries IP only
-            Ok(ethertype @ (ETHERTYPE_IPV4 | ETHERTYPE_IPV6)) => {
-                SubTlvValue::ProtocolType(ethertype)
-            }
-            _ => SubTlvValue::Ignored,
+            Ok(0xffff) | Err(_) => SubTlvValue::Malformed,
+            Ok(ethertype) => SubTlvValue::ProtocolType(ethertype),
         },
         // RFC 9012 Section 3.4.2
         sub_tlv_code::COLOR => match raw {
             [0x03, 0x0b, _, _, color @ ..] => match color.try_into() {
                 Ok(octets) => SubTlvValue::Color(u32::from_be_bytes(octets)),
-                Err(_) => SubTlvValue::Ignored,
+                Err(_) => SubTlvValue::Malformed,
             },
-            _ => SubTlvValue::Ignored,
+            _ => SubTlvValue::Malformed,
         },
         sub_tlv_code::DS => match raw {
             [ds] => SubTlvValue::Ds(*ds),
-            _ => SubTlvValue::Ignored,
+            _ => SubTlvValue::Malformed,
         },
         _ => SubTlvValue::Raw,
     }
 }
 
-/// RFC 9012 Section 3.1. Ignored means malformed.
+/// RFC 9012 Section 3.1.
 fn decode_endpoint(raw: &[u8]) -> SubTlvValue {
     let Some((header, addr)) = raw.split_at_checked(ENDPOINT_HEADER_LEN) else {
-        return SubTlvValue::Ignored;
+        return SubTlvValue::Malformed;
     };
     let afi = u16::from_be_bytes([header[4], header[5]]);
     let endpoint = match (afi, addr.len()) {
@@ -315,7 +318,7 @@ fn decode_endpoint(raw: &[u8]) -> SubTlvValue {
             let octets: [u8; 16] = addr.try_into().unwrap_or_default();
             TunnelEndpoint::Addr(IpAddr::V6(Ipv6Addr::from(octets)))
         }
-        (0 | AFI_IPV4 | AFI_IPV6, _) => return SubTlvValue::Ignored,
+        (0 | AFI_IPV4 | AFI_IPV6, _) => return SubTlvValue::Malformed,
         (afi, _) => TunnelEndpoint::Other { afi },
     };
     SubTlvValue::EgressEndpoint(endpoint)
@@ -617,32 +620,46 @@ mod tests {
     }
 
     #[test]
-    fn test_ignored_sub_tlvs() {
-        // RFC 9012 Section 13: kept, but not used
-        let cases: Vec<(&str, Vec<u8>)> = vec![
+    fn test_sub_tlvs_that_dont_count_are_kept() {
+        // RFC 9012 Section 13: kept and passed on, but not used
+        let cases = vec![
             (
                 "Section 3.4.1: MPLS in IP-in-IP",
                 sub(sub_tlv_code::PROTOCOL_TYPE, &[0x88, 0x47]),
+                SubTlvValue::ProtocolType(0x8847),
             ),
             (
                 "Section 3.4.1: reserved 0xFFFF",
                 sub(sub_tlv_code::PROTOCOL_TYPE, &[0xff, 0xff]),
+                SubTlvValue::Malformed,
+            ),
+            (
+                "Section 3.4.1: protocol of 1 octet",
+                sub(sub_tlv_code::PROTOCOL_TYPE, &[0x08]),
+                SubTlvValue::Malformed,
             ),
             (
                 "Section 3.4.2: not a Color community",
                 sub(sub_tlv_code::COLOR, &[0x03, 0x0c, 0, 0, 0, 0, 0, 1]),
+                SubTlvValue::Malformed,
             ),
             (
                 "Section 3.4.2: Color of 7 octets",
                 sub(sub_tlv_code::COLOR, &[0x03, 0x0b, 0, 0, 0, 0, 1]),
+                SubTlvValue::Malformed,
             ),
             (
                 "Section 3.3.1: DS of 2 octets",
                 sub(sub_tlv_code::DS, &[1, 2]),
+                SubTlvValue::Malformed,
             ),
-            ("Section 13: second DS", sub(sub_tlv_code::DS, &[9])),
+            (
+                "Section 13: second DS",
+                sub(sub_tlv_code::DS, &[9]),
+                SubTlvValue::Ds(9),
+            ),
         ];
-        for (name, extra) in cases {
+        for (name, extra, value) in cases {
             let bytes = tlv(
                 IP_IN_IP,
                 &[
@@ -652,11 +669,7 @@ mod tests {
                 ],
             );
             let encap = TunnelEncap::from_bytes(&bytes).unwrap();
-            assert_eq!(
-                encap.tunnels[0].sub_tlvs()[2].value(),
-                &SubTlvValue::Ignored,
-                "{name}"
-            );
+            assert_eq!(encap.tunnels[0].sub_tlvs()[2].value(), &value, "{name}");
             let view = encap.tunnels[0].ip_in_ip().unwrap();
             assert_eq!(view.ds, Some(46), "{name}");
             assert!(

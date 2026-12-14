@@ -116,6 +116,7 @@ use super::proto_policy::{
     defined_set_config_to_proto, policy_info_to_proto, proto_to_defined_set_config,
     proto_to_statement_config,
 };
+use super::proto_tunnel::tunnel_to_proto;
 use super::{config_chunks, CONFIG_CHUNK_BYTES};
 
 const LOCAL_ROUTE_SOURCE_STR: &str = "127.0.0.1";
@@ -232,6 +233,12 @@ fn route_to_proto(route: Route) -> ProtoRoute {
             }
             .into(),
             ls_attribute: path.attrs.ls_attr.as_ref().map(proto_ls::ls_attr_to_proto),
+            tunnel_encap: path
+                .attrs
+                .tunnel_encap
+                .as_ref()
+                .map(|encap| encap.tunnels.iter().map(tunnel_to_proto).collect())
+                .unwrap_or_default(),
         })
         .collect();
 

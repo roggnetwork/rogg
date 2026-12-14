@@ -46,7 +46,7 @@ rogg reads:
 | Color | One or more colors. rogg shows them and policy matches them. |
 | DS | The DS (DSCP) byte for the outer IP header. |
 
-Other parameters are kept and passed on, but not shown by name.
+Other parameters are kept and passed on.
 
 ## Receiving and Passing On
 
@@ -63,8 +63,11 @@ RFC 9012 Section 13:
   The session stays up.
 - A parameter that is malformed or means nothing for IP-in-IP (a Protocol
   Type of MPLS) is ignored but passed on.
+- If DS appears more than once, only the first counts. The tunnel is kept
+  and every DS is passed on (RFC 9012 Section 13).
 
-`ggsh show bgp routes` marks what rogg ignores.
+`ggsh show bgp routes` and the gRPC API show parameters as received, including
+ones that don't count.
 
 ## Filtering
 

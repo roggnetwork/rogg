@@ -407,6 +407,7 @@ pub fn build_path(params: PathParams) -> Path {
         rpki_validation: params.rpki_validation,
         ls_attribute: params.ls_attribute,
         link_local_next_hop: params.link_local_next_hop,
+        tunnel_encap: vec![],
     }
 }
 
