@@ -34,6 +34,7 @@
 //! setting      = KEY VALUE NEWLINE
 //! ```
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -289,7 +290,7 @@ pub enum Setting {
 
 /// Static route origination entry: `originate <prefix> nexthop <addr>
 /// [<attribute> <value>]...`.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OriginateRoute {
     pub prefix: String,
@@ -315,7 +316,7 @@ pub struct OriginateRoute {
 }
 
 /// ORIGIN of an `originate` entry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteOrigin {
     #[default]
     Igp,
@@ -324,13 +325,13 @@ pub enum RouteOrigin {
 }
 
 /// AS_PATH segment of an `originate` entry.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsSegment {
     pub segment_type: AsSegmentType,
     pub asns: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AsSegmentType {
     Sequence,
     Set,
@@ -529,7 +530,7 @@ fn parse_aggregator(value: &str) -> Option<(u32, Ipv4Addr)> {
 
 /// `originate-ls <type> { ... }` block: a BGP-LS route we originate. Its
 /// Identifier is the `bgp-ls` instance-id.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OriginateLsRoute {
     pub nlri_type: LsNlriKind,
     /// Protocol-ID, RFC 9552 Section 5.2.
@@ -548,7 +549,7 @@ pub struct OriginateLsRoute {
     pub attribute: Option<Vec<LsAttrItem>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LsNlriKind {
     Node,
     Link,
@@ -578,14 +579,14 @@ const LS_PROTOCOLS: [(u8, &str); 6] = [
 ];
 
 /// A TLV kept as type and raw value.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsTlvEntry {
     pub tlv_type: u16,
     pub value: Vec<u8>,
 }
 
 /// `local-node` / `remote-node` block: Node Descriptor sub-TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsNodeBlock {
     pub as_number: Option<u32>,
     pub bgp_ls_id: Option<u32>,
@@ -595,7 +596,7 @@ pub struct LsNodeBlock {
 }
 
 /// `link` block: Link Descriptor TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsLinkBlock {
     /// Link Local and Remote Identifiers.
     pub ids: Option<(u32, u32)>,
@@ -608,7 +609,7 @@ pub struct LsLinkBlock {
 }
 
 /// `prefix` block: Prefix Descriptor TLVs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LsPrefixBlock {
     pub multi_topology_id: Vec<u16>,
     pub ospf_route_type: Option<u8>,
@@ -619,7 +620,7 @@ pub struct LsPrefixBlock {
 
 /// One TLV of the BGP-LS attribute, RFC 9552 Section 5.3. Bandwidths are
 /// IEEE floats kept as their bits.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LsAttrItem {
     NodeFlags(u8),
     NodeOpaque(Vec<u8>),
@@ -1591,7 +1592,7 @@ pub enum TunnelStmt {
 }
 
 /// Tunnel egress endpoint of a `tunnel` block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TunnelEndpointConfig {
     NextHop,
@@ -1599,7 +1600,7 @@ pub enum TunnelEndpointConfig {
 }
 
 /// Payload of an IP-in-IP tunnel (RFC 9012 Section 3.4.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TunnelProtocol {
     Ipv4,
