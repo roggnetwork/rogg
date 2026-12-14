@@ -69,13 +69,13 @@ ggsh> show bgp routes 10.10.0.0/16
     via 192.0.2.1  lp 100  path 65001
         communities: color:10 encap:ip-in-ip(7)
         tunnel: ip-in-ip  endpoint 10.0.0.10  color 10  ds 46
-        tunnel: ip-in-ip  endpoint next-hop  protocol mpls (ignored)
-        tunnel: type 8 (passed on)
+        tunnel: ip-in-ip  endpoint next-hop  protocol mpls
+        tunnel: type 8  sub-tlv 50
 
 Total routes: 1
 ```
 
-`encap:ip-in-ip(7)` (other types `encap:<type>`) is the Encapsulation extended community: a tunnel of that type to the next hop. `(ignored)` marks a parameter rogg doesn't use; it is still passed on. Tunnels of types other than IP-in-IP show only their type number and are passed on unchanged.
+`encap:ip-in-ip(7)` (other types `encap:<type>`) is the Encapsulation extended community: a tunnel of that type to the next hop. Tunnel parameters show as received, in order. Ones rogg doesn't read show as `sub-tlv <code>`, and so do all parameters of tunnel types other than IP-in-IP. See [Tunnel Encapsulation](tunnel-encapsulation.md) for which parameters count.
 
 `show bgp peers <peer>` shows `Tunnel Encap: accept in, send out` (or `filter in`, `filter out`) from the peer's settings.
 

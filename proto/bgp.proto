@@ -412,6 +412,52 @@ message Path {
     optional LsAttribute ls_attribute = 18;
     // RFC 2545: link-local IPv6 next-hop from 32-byte MP_REACH_NLRI
     optional string link_local_next_hop = 19;
+    // RFC 9012: Tunnel Encapsulation attribute
+    repeated TunnelEncapTlv tunnel_encap = 20;
+}
+
+// Tunnel Encapsulation TLV (RFC 9012 Section 2)
+message TunnelEncapTlv {
+    uint32 tunnel_type = 1;  // 7 = IP-in-IP
+    repeated TunnelEncapSubTlv sub_tlvs = 2;
+}
+
+// Tunnel Encapsulation sub-TLV, as received (RFC 9012 Section 3). Those of
+// IP-in-IP tunnels below are decoded; other and malformed ones are `unknown`.
+message TunnelEncapSubTlv {
+    // A sub-TLV we don't decode, or a malformed one
+    message Unknown {
+        uint32 sub_tlv_type = 1;
+        bytes sub_tlv_value = 2;
+    }
+    oneof sub_tlv {
+        Unknown unknown = 1;
+        TunnelEgressEndpointSubTlv tunnel_egress_endpoint = 2;
+        ProtocolTypeSubTlv protocol_type = 3;
+        ColorSubTlv color = 4;
+        DsFieldSubTlv ds_field = 5;
+    }
+}
+
+// Tunnel Egress Endpoint Sub-TLV (RFC 9012 Section 3.1)
+message TunnelEgressEndpointSubTlv {
+    uint32 address_family = 1;  // 0 = the route's next hop, 1 = IPv4, 2 = IPv6
+    string address = 2;         // empty when address_family is 0
+}
+
+// Protocol Type Sub-TLV (RFC 9012 Section 3.4.1)
+message ProtocolTypeSubTlv {
+    uint32 ethertype = 1;
+}
+
+// Color Sub-TLV (RFC 9012 Section 3.4.2): a Color Extended Community
+message ColorSubTlv {
+    uint32 color_value = 1;
+}
+
+// DS Field Sub-TLV (RFC 9012 Section 3.3.1)
+message DsFieldSubTlv {
+    uint32 ds_value = 1;
 }
 
 message Aggregator {
