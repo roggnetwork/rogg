@@ -2150,8 +2150,8 @@ impl fmt::Display for SetClause {
                 write!(f, "set tunnel-encap {}", quote_word(name))
             }
             SetClause::TunnelEncap(TunnelEncapSet::Remove) => write!(f, "set tunnel-encap remove"),
-            SetClause::TunnelEncap(TunnelEncapSet::RemoveType(s)) => {
-                write!(f, "set tunnel-encap remove-type {}", s)
+            SetClause::TunnelEncap(TunnelEncapSet::RemoveType(tunnel_type)) => {
+                write!(f, "set tunnel-encap remove-type {}", tunnel_type)
             }
         }
     }
@@ -2306,11 +2306,12 @@ impl fmt::Display for TunnelEndpointConfig {
 impl FromStr for TunnelEndpointConfig {
     type Err = String;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s == "next-hop" {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "next-hop" {
             return Ok(TunnelEndpointConfig::NextHop);
         }
-        s.parse()
+        value
+            .parse()
             .map(TunnelEndpointConfig::Addr)
             .map_err(|_| "expected an address or next-hop".to_string())
     }
@@ -2328,8 +2329,8 @@ impl fmt::Display for TunnelProtocol {
 impl FromStr for TunnelProtocol {
     type Err = String;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
             "ipv4" => Ok(TunnelProtocol::Ipv4),
             "ipv6" => Ok(TunnelProtocol::Ipv6),
             _ => Err("expected ipv4 or ipv6".to_string()),
@@ -3540,13 +3541,14 @@ fn parse_match_clause(
         }
         "ls-node-router-id" => MatchClause::LsNodeRouterId(expect_word(tokens, pos)?.0),
         "tunnel-encap" => MatchClause::TunnelEncap,
-        "tunnel-type" => MatchClause::TunnelType(parse_tunnel_type_word(line, tokens, pos)?),
+        "tunnel-type" => MatchClause::TunnelType(expect_word(tokens, pos)?.0),
         "tunnel-color" => {
-            let (s, _) = expect_word(tokens, pos)
+            let (value, _) = expect_word(tokens, pos)
                 .map_err(|_| parse_err(line, "tunnel-color requires a color"))?;
             MatchClause::TunnelColor(
-                s.parse()
-                    .map_err(|_| parse_err(line, format!("invalid tunnel-color '{}'", s)))?,
+                value
+                    .parse()
+                    .map_err(|_| parse_err(line, format!("invalid tunnel-color '{}'", value)))?,
             )
         }
         other => {
@@ -3645,9 +3647,7 @@ fn parse_set_clause(
             })?;
             SetClause::TunnelEncap(match value.as_str() {
                 "remove" => TunnelEncapSet::Remove,
-                "remove-type" => {
-                    TunnelEncapSet::RemoveType(parse_tunnel_type_word(line, tokens, pos)?)
-                }
+                "remove-type" => TunnelEncapSet::RemoveType(expect_word(tokens, pos)?.0),
                 _ => TunnelEncapSet::Set(value),
             })
         }
@@ -3767,23 +3767,6 @@ fn parse_optional_masklength_range(
     } else {
         Ok(None)
     }
-}
-
-/// A tunnel type: `ip-in-ip`.
-fn parse_tunnel_type_word(
-    line: usize,
-    tokens: &[Token],
-    pos: &mut usize,
-) -> Result<String, ParseError> {
-    let (value, _) = expect_word(tokens, pos)
-        .map_err(|_| parse_err(line, "expected a tunnel type: ip-in-ip"))?;
-    if value != "ip-in-ip" {
-        return Err(parse_err(
-            line,
-            format!("invalid tunnel type '{}': expected ip-in-ip", value),
-        ));
-    }
-    Ok(value)
 }
 
 /// The `tunnel` blocks of a tunnel-set. Only IP-in-IP tunnels.
@@ -5601,14 +5584,6 @@ service bgp {
             (
                 "service bgp { tunnel-set t { endpoint next-hop } }",
                 "unknown tunnel-set directive 'endpoint'",
-            ),
-            (
-                "service bgp { policy p { statement { match tunnel-type vxlan } } }",
-                "invalid tunnel type 'vxlan'",
-            ),
-            (
-                "service bgp { policy p { statement { set tunnel-encap remove-type 7 } } }",
-                "invalid tunnel type '7'",
             ),
             (
                 "service bgp { policy p { statement { match tunnel-color red } } }",

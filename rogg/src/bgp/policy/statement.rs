@@ -524,12 +524,7 @@ impl Action {
                 true
             }
             Action::RemoveTunnelEncap => {
-                let has_tunnels = path.attrs.tunnel_encap.is_some()
-                    || path
-                        .extended_communities()
-                        .iter()
-                        .any(|ec| is_encapsulation(*ec));
-                if has_tunnels {
+                if has_tunnel(path, None) {
                     let attrs = path.attrs_mut();
                     attrs.tunnel_encap = None;
                     attrs
@@ -540,17 +535,7 @@ impl Action {
                 true
             }
             Action::RemoveTunnelType(tunnel_type) => {
-                let in_attr = path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
-                    encap
-                        .tunnels
-                        .iter()
-                        .any(|tunnel| tunnel.tunnel_type == tunnel_type.code())
-                });
-                let in_communities = path
-                    .extended_communities()
-                    .iter()
-                    .any(|ec| encapsulation_type(*ec) == Some(tunnel_type.code()));
-                if in_attr || in_communities {
+                if has_tunnel(path, Some(tunnel_type.code())) {
                     let attrs = path.attrs_mut();
                     if let Some(encap) = &attrs.tunnel_encap {
                         let tunnels: Vec<_> = encap
@@ -588,6 +573,21 @@ fn set_partial(partial_attrs: &mut Vec<u8>, partial: bool) {
 /// Tunnel type of an Encapsulation extended community (RFC 9012 Section 4.1).
 fn encapsulation_type(ec: u64) -> Option<u16> {
     is_encapsulation(ec).then_some(ec as u16)
+}
+
+/// Whether the path has a tunnel, of `tunnel_type` if given, in the attribute
+/// or an Encapsulation extended community.
+fn has_tunnel(path: &Path, tunnel_type: Option<u16>) -> bool {
+    let wanted = |code: u16| tunnel_type.is_none_or(|wanted| wanted == code);
+    path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
+        encap
+            .tunnels
+            .iter()
+            .any(|tunnel| wanted(tunnel.tunnel_type))
+    }) || path
+        .extended_communities()
+        .iter()
+        .any(|ec| encapsulation_type(*ec).is_some_and(wanted))
 }
 
 // ============================================================================
@@ -790,27 +790,8 @@ impl Condition {
                 }),
                 _ => false,
             },
-            Condition::TunnelEncap => {
-                path.attrs
-                    .tunnel_encap
-                    .as_ref()
-                    .is_some_and(|encap| !encap.tunnels.is_empty())
-                    || path
-                        .extended_communities()
-                        .iter()
-                        .any(|ec| is_encapsulation(*ec))
-            }
-            Condition::TunnelType(tunnel_type) => {
-                path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
-                    encap
-                        .tunnels
-                        .iter()
-                        .any(|tunnel| tunnel.tunnel_type == tunnel_type.code())
-                }) || path
-                    .extended_communities()
-                    .iter()
-                    .any(|ec| encapsulation_type(*ec) == Some(tunnel_type.code()))
-            }
+            Condition::TunnelEncap => has_tunnel(path, None),
+            Condition::TunnelType(tunnel_type) => has_tunnel(path, Some(tunnel_type.code())),
             Condition::TunnelColor(color) => {
                 path.attrs.tunnel_encap.as_ref().is_some_and(|encap| {
                     encap.tunnels.iter().any(|tunnel| {
@@ -1151,7 +1132,7 @@ fn add_actions(
                 Action::SetTunnelEncap(Arc::new(set.clone()))
             }
             TunnelEncapActionConfig::Remove => Action::RemoveTunnelEncap,
-            TunnelEncapActionConfig::RemoveType(s) => Action::RemoveTunnelType(s.parse()?),
+            TunnelEncapActionConfig::RemoveType(name) => Action::RemoveTunnelType(name.parse()?),
         };
         stmt = stmt.then(action);
     }

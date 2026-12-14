@@ -2259,7 +2259,9 @@ fn apply_set_clause(actions: &mut ActionsConfig, clause: &SetClause) {
             actions.tunnel_encap = Some(match op {
                 TunnelEncapSet::Set(name) => TunnelEncapActionConfig::Set(name.clone()),
                 TunnelEncapSet::Remove => TunnelEncapActionConfig::Remove,
-                TunnelEncapSet::RemoveType(s) => TunnelEncapActionConfig::RemoveType(s.clone()),
+                TunnelEncapSet::RemoveType(tunnel_type) => {
+                    TunnelEncapActionConfig::RemoveType(tunnel_type.clone())
+                }
             })
         }
     }
@@ -2448,11 +2450,11 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Result<StatementBlock, S
     if conds.match_tunnel_encap == Some(true) {
         matches.push(MatchClause::TunnelEncap);
     }
-    if let Some(s) = &conds.match_tunnel_type {
-        matches.push(MatchClause::TunnelType(s.clone()));
+    if let Some(tunnel_type) = &conds.match_tunnel_type {
+        matches.push(MatchClause::TunnelType(tunnel_type.clone()));
     }
-    if let Some(v) = conds.match_tunnel_color {
-        matches.push(MatchClause::TunnelColor(v));
+    if let Some(color) = conds.match_tunnel_color {
+        matches.push(MatchClause::TunnelColor(color));
     }
 
     let mut sets = Vec::new();
@@ -2491,7 +2493,9 @@ fn statement_config_to_block(stmt: &StatementConfig) -> Result<StatementBlock, S
         sets.push(SetClause::TunnelEncap(match op {
             TunnelEncapActionConfig::Set(name) => TunnelEncapSet::Set(name.clone()),
             TunnelEncapActionConfig::Remove => TunnelEncapSet::Remove,
-            TunnelEncapActionConfig::RemoveType(s) => TunnelEncapSet::RemoveType(s.clone()),
+            TunnelEncapActionConfig::RemoveType(tunnel_type) => {
+                TunnelEncapSet::RemoveType(tunnel_type.clone())
+            }
         }));
     }
 
