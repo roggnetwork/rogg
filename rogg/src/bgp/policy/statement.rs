@@ -518,19 +518,7 @@ impl Action {
             Action::SetTunnelEncap(set) => {
                 let local = path.source() == RouteSource::Local;
                 let attrs = path.attrs_mut();
-                attrs
-                    .extended_communities
-                    .retain(|ec| !is_encapsulation(*ec));
-                attrs
-                    .extended_communities
-                    .extend_from_slice(&set.encap_communities);
-                if set.tunnels.is_empty() {
-                    attrs.tunnel_encap = None;
-                } else {
-                    attrs.tunnel_encap = Some(Arc::new(TunnelEncap {
-                        tunnels: set.tunnels.clone(),
-                    }));
-                }
+                set.attach(attrs);
                 let partial = attrs.tunnel_encap.is_some() && !local;
                 set_partial(&mut attrs.partial_attrs, partial);
                 true

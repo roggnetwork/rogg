@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::wire::ext_community::from_encapsulation;
+use crate::bgp::table::PathAttrs;
+use crate::bgp::wire::ext_community::{from_encapsulation, is_encapsulation};
 use crate::bgp::wire::msg_update_types::LargeCommunity;
 use crate::bgp::wire::tunnel_encap::{
-    Tunnel, TunnelEndpoint, ETHERTYPE_IPV4, ETHERTYPE_IPV6, IP_IN_IP,
+    Tunnel, TunnelEncap, TunnelEndpoint, ETHERTYPE_IPV4, ETHERTYPE_IPV6, IP_IN_IP,
 };
 use crate::conf::bgp::{DefinedSetsConfig, PrefixMatchConfig, TunnelConfig, TunnelSetConfig};
 use crate::conf::language_bgp::{TunnelEndpointConfig, TunnelProtocol};
@@ -24,6 +25,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
 #[cfg(test)]
 use crate::conf::bgp::{AsPathSetConfig, CommunitySetConfig, NeighborSetConfig, PrefixSetConfig};
@@ -237,6 +239,22 @@ impl TunnelSet {
             set.tunnels.push(built);
         }
         Ok(set)
+    }
+
+    /// Replace the tunnels in `attrs`, attribute and Encapsulation extended
+    /// communities, with this set's.
+    pub fn attach(&self, attrs: &mut PathAttrs) {
+        attrs
+            .extended_communities
+            .retain(|ec| !is_encapsulation(*ec));
+        attrs
+            .extended_communities
+            .extend_from_slice(&self.encap_communities);
+        attrs.tunnel_encap = (!self.tunnels.is_empty()).then(|| {
+            Arc::new(TunnelEncap {
+                tunnels: self.tunnels.clone(),
+            })
+        });
     }
 }
 

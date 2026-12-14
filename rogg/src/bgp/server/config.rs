@@ -20,6 +20,7 @@ use super::Error;
 use super::{rpki_cache_to_transport, BgpServer, SERVICE_KIND};
 use crate::bgp::log::{error, info, warn};
 use crate::bgp::metrics;
+use crate::bgp::policy::sets::TunnelSet;
 use crate::bgp::policy::PolicyContext;
 use crate::bgp::table::rib_loc::RouteDelta;
 use crate::bgp::table::{PathAttrs, RouteKey};
@@ -36,7 +37,7 @@ use crate::bgp::wire::large_community::LargeCommunity;
 use crate::bgp::wire::msg_update::{NextHopAddr, Origin};
 use crate::bgp::wire::msg_update_types::{Aggregator, AsPathSegment, AsPathSegmentType};
 use crate::bgp::wire::multiprotocol::Safi;
-use crate::conf::bgp::{BgpConfig, TelemetrySink};
+use crate::conf::bgp::{BgpConfig, TelemetrySink, TunnelSetConfig};
 use crate::conf::fs::{write_service_block, WRITE_LOCK_TIMEOUT};
 use crate::conf::language::{remove_stmts, set_stmt};
 use crate::conf::language_bgp::{
@@ -126,7 +127,7 @@ pub(crate) fn validate_values(config: &BgpConfig) -> Result<PolicyContext, Strin
     for cache in &config.rpki_caches {
         rpki_cache_to_transport(cache)?;
     }
-    validate_originate(&config.originate)?;
+    validate_originate(&config.originate, &config.defined_sets.tunnel_sets)?;
     validate_originate_ls(&config.originate_ls, config.bgp_ls.instance_id)?;
     PolicyContext::from_config(config)
 }
@@ -319,16 +320,15 @@ fn ls_stmt_key(stmt: &BodyStmt, identifier: u64) -> Option<LsNlri> {
 /// The routes the config originates, in config order. Invalid entries are
 /// left out.
 pub(crate) fn originated_routes(config: &BgpConfig) -> Vec<(RouteKey, PathAttrs)> {
-    let ip_routes = config
-        .originate
-        .iter()
-        .filter_map(|entry| match entry.to_route() {
+    let ip_routes = config.originate.iter().filter_map(|entry| {
+        match entry.to_route(&config.defined_sets.tunnel_sets) {
             Ok((prefix, attrs)) => Some((RouteKey::Prefix(prefix), attrs)),
             Err(err) => {
                 warn!(prefix = %entry.prefix, %err, "skipping invalid originate entry");
                 None
             }
-        });
+        }
+    });
     // RFC 9552 Section 8.2.3: locally originated NLRIs carry the Instance-ID.
     let identifier = config.bgp_ls.instance_id;
     let ls_routes =
@@ -370,7 +370,10 @@ fn split_next_hop(next_hop: NextHopAddr) -> (IpAddr, Option<Ipv6Addr>) {
 
 impl OriginateRoute {
     /// The prefix and path attributes of this entry.
-    pub(crate) fn to_route(&self) -> Result<(IpNetwork, PathAttrs), String> {
+    pub(crate) fn to_route(
+        &self,
+        tunnel_sets: &[TunnelSetConfig],
+    ) -> Result<(IpNetwork, PathAttrs), String> {
         let prefix = IpNetwork::from_str(&self.prefix)
             .map_err(|err| format!("invalid prefix '{}': {}", self.prefix, err))?;
         let addr: IpAddr = self
@@ -386,7 +389,7 @@ impl OriginateRoute {
                     .map_err(|err| format!("invalid ext-community '{}': {}", value, err))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let attrs = PathAttrs {
+        let mut attrs = PathAttrs {
             origin: match self.origin {
                 RouteOrigin::Igp => Origin::IGP,
                 RouteOrigin::Egp => Origin::EGP,
@@ -422,6 +425,13 @@ impl OriginateRoute {
             cluster_list: self.cluster_list.clone(),
             ..PathAttrs::local(next_hop)
         };
+        if let Some(name) = &self.tunnel_encap {
+            let config = tunnel_sets
+                .iter()
+                .find(|set| &set.name == name)
+                .ok_or_else(|| format!("tunnel-set '{}' not found", name))?;
+            TunnelSet::new(config)?.attach(&mut attrs);
+        }
         Ok((prefix, attrs))
     }
 
@@ -433,6 +443,12 @@ impl OriginateRoute {
         }
         if attrs.ls_attr.is_some() {
             return Err("an IP route can't carry a BGP-LS attribute".to_string());
+        }
+        if attrs.tunnel_encap.is_some() {
+            return Err(
+                "routes with a Tunnel Encapsulation attribute can't be saved to the config"
+                    .to_string(),
+            );
         }
         let (nexthop, link_local) = split_next_hop(attrs.next_hop);
         Ok(Self {
@@ -474,15 +490,19 @@ impl OriginateRoute {
                 .collect(),
             originator_id: attrs.originator_id,
             cluster_list: attrs.cluster_list.clone(),
+            tunnel_encap: None,
         })
     }
 }
 
 /// Check every `originate` entry and that no prefix is listed twice.
-pub(crate) fn validate_originate(entries: &[OriginateRoute]) -> Result<(), String> {
+pub(crate) fn validate_originate(
+    entries: &[OriginateRoute],
+    tunnel_sets: &[TunnelSetConfig],
+) -> Result<(), String> {
     let mut prefixes = HashSet::new();
     for entry in entries {
-        let (prefix, _) = entry.to_route()?;
+        let (prefix, _) = entry.to_route(tunnel_sets)?;
         if !prefixes.insert(prefix) {
             return Err(format!("originate {} is listed twice", prefix));
         }
@@ -820,6 +840,8 @@ fn format_ext_community(value: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bgp::wire::ext_community::from_encapsulation;
+    use crate::bgp::wire::tunnel_encap::{Tunnel, TunnelEndpoint, IP_IN_IP};
     use crate::conf::bgp::TelemetryConfig;
     use crate::conf::language_bgp::ORIGINATE_LS_EXAMPLE;
     use std::net::Ipv4Addr;
@@ -888,8 +910,50 @@ mod tests {
         for (prefix, attrs) in [("2001:db8:1::/48", attrs), ("10.0.0.0/24", local)] {
             let prefix = IpNetwork::from_str(prefix).unwrap();
             let entry = OriginateRoute::from_route(&prefix, &attrs).unwrap();
-            assert_eq!(entry.to_route().unwrap(), (prefix, attrs));
+            assert_eq!(entry.to_route(&[]).unwrap(), (prefix, attrs));
         }
+    }
+
+    #[test]
+    fn test_originate_tunnel_encap() {
+        let config = BgpConfig::from_conf_str(
+            "service bgp {
+  asn 65001
+  router-id 1.1.1.1
+  tunnel-set edge {
+    tunnel ip-in-ip {
+      endpoint 10.0.0.10
+    }
+    tunnel ip-in-ip {
+      endpoint next-hop
+    }
+  }
+  originate 10.0.0.0/24 nexthop 192.168.1.1 ext-community encapsulation:8,rt:65000:1 tunnel-encap edge
+}",
+        )
+        .unwrap();
+        let routes = originated_routes(&config);
+        let (_, attrs) = &routes[0];
+        let tunnels = &attrs.tunnel_encap.as_ref().unwrap().tunnels;
+        assert_eq!(
+            tunnels,
+            &vec![Tunnel::new_ip_in_ip(TunnelEndpoint::Addr(
+                "10.0.0.10".parse().unwrap()
+            ))]
+        );
+        // The set's tunnels replace the line's Encapsulation communities
+        assert_eq!(
+            attrs.extended_communities,
+            vec![
+                parse_extended_community("rt:65000:1").unwrap(),
+                from_encapsulation(IP_IN_IP),
+            ]
+        );
+        assert!(attrs.partial_attrs.is_empty());
+        assert!(
+            OriginateRoute::from_route(&IpNetwork::from_str("10.0.0.0/24").unwrap(), attrs)
+                .is_err()
+        );
     }
 
     #[test]
@@ -916,9 +980,13 @@ mod tests {
                 ext_communities: vec!["xx:1:2".to_string()],
                 ..base.clone()
             },
+            OriginateRoute {
+                tunnel_encap: Some("missing".to_string()),
+                ..base.clone()
+            },
         ];
         for entry in cases {
-            assert!(entry.to_route().is_err(), "{:?}", entry);
+            assert!(entry.to_route(&[]).is_err(), "{:?}", entry);
         }
         let twice = vec![
             base.clone(),
@@ -927,7 +995,7 @@ mod tests {
                 ..base.clone()
             },
         ];
-        assert!(validate_originate(&twice).is_err());
+        assert!(validate_originate(&twice, &[]).is_err());
     }
 
     #[test]

@@ -310,6 +310,8 @@ pub struct OriginateRoute {
     pub large_communities: Vec<(u32, u32, u32)>,
     pub originator_id: Option<Ipv4Addr>,
     pub cluster_list: Vec<Ipv4Addr>,
+    /// Name of a tunnel-set.
+    pub tunnel_encap: Option<String>,
 }
 
 /// ORIGIN of an `originate` entry.
@@ -394,7 +396,11 @@ impl fmt::Display for OriginateRoute {
         if let Some(id) = &self.originator_id {
             write!(f, " originator-id {}", id)?;
         }
-        write_list(f, "cluster-list", &self.cluster_list, |id| id.to_string())
+        write_list(f, "cluster-list", &self.cluster_list, |id| id.to_string())?;
+        if let Some(name) = &self.tunnel_encap {
+            write!(f, " tunnel-encap {}", quote_word(name))?;
+        }
+        Ok(())
     }
 }
 
@@ -3046,6 +3052,7 @@ fn parse_originate_setting(
                 route.cluster_list =
                     parse_list(&value, |item| item.parse().ok()).ok_or_else(invalid)?
             }
+            "tunnel-encap" => route.tunnel_encap = Some(value),
             _ => {
                 return Err(parse_err(
                     line,

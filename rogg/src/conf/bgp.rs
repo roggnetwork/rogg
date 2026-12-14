@@ -3079,7 +3079,7 @@ service bgp {
   router-id 1.1.1.1
   originate 10.0.0.0/24 nexthop 192.168.1.1
   originate 2001:db8::/32 nexthop fe80::1
-  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" med 50 local-pref 200 atomic-aggregate aggregator 65010:1.1.1.1 community 65000:100,65535:65281 ext-community rt:65000:1 large-community 65000:1:2 originator-id 1.1.1.1 cluster-list 2.2.2.2,3.3.3.3
+  originate 10.1.0.0/24 nexthop 192.168.1.1 origin egp as-path \"65010 65020 {65030 65040}\" med 50 local-pref 200 atomic-aggregate aggregator 65010:1.1.1.1 community 65000:100,65535:65281 ext-community rt:65000:1 large-community 65000:1:2 originator-id 1.1.1.1 cluster-list 2.2.2.2,3.3.3.3 tunnel-encap edge-tunnels
   originate 2001:db8:1::/48 nexthop 2001:db8::1 link-local fe80::1
 }";
         let config = BgpConfig::from_conf_str(input).unwrap();
@@ -3107,6 +3107,7 @@ service bgp {
             large_communities: vec![(65000, 1, 2)],
             originator_id: Some(Ipv4Addr::new(1, 1, 1, 1)),
             cluster_list: vec![Ipv4Addr::new(2, 2, 2, 2), Ipv4Addr::new(3, 3, 3, 3)],
+            tunnel_encap: Some("edge-tunnels".to_string()),
         };
         assert_eq!(config.originate[2], full);
         assert_eq!(

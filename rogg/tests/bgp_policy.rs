@@ -1482,3 +1482,73 @@ async fn test_policy_tunnel_encap_partial() {
     .await;
     assert!(!partial(&receiver.read_update().await), "originated route");
 }
+
+/// An `originate` line attaches a tunnel-set's tunnels, with Partial clear
+/// (RFC 4271 Section 5). Changing the tunnel-set resends the route.
+#[tokio::test]
+async fn test_originate_tunnel_encap() {
+    let config_text = |endpoint: &str| {
+        format!(
+            "service bgp {{
+  asn 65001
+  router-id 1.1.1.1
+  listen-addr 127.0.0.1:0
+  tunnel-set edge-tunnels {{
+    tunnel ip-in-ip {{
+      endpoint {endpoint}
+    }}
+    tunnel ip-in-ip {{
+      endpoint next-hop
+    }}
+  }}
+  originate 10.1.0.0/24 nexthop 192.168.1.1 tunnel-encap edge-tunnels
+  policy accept-all {{
+    default accept
+  }}
+  peer receiver {{
+    addr 127.0.0.3
+    passive true
+    tunnel-encap-send true
+    family ipv4 unicast {{
+      export policy accept-all
+    }}
+  }}
+}}
+"
+        )
+    };
+    let config = BgpConfig::from_conf_str(&config_text("10.0.0.10")).unwrap();
+    let server = start_test_server(config).await;
+    let mut receiver = FakePeer::connect_and_handshake(
+        Some("127.0.0.3"),
+        &server,
+        65003,
+        Ipv4Addr::new(3, 3, 3, 3),
+        None,
+    )
+    .await;
+
+    for endpoint in ["10.0.0.10", "10.0.0.20"] {
+        if endpoint != "10.0.0.10" {
+            server.apply_config(config_text(endpoint)).await.unwrap();
+        }
+        let update = receiver.read_update().await;
+        let tunnel = Tunnel::new_ip_in_ip(TunnelEndpoint::Addr(endpoint.parse().unwrap()));
+        assert_eq!(
+            update.tunnel_encap().map(|encap| encap.tunnels),
+            Some(vec![tunnel]),
+            "{endpoint}"
+        );
+        assert_eq!(
+            update.extended_communities(),
+            Some(vec![from_encapsulation(IP_IN_IP)]),
+            "{endpoint}"
+        );
+        let attr = update
+            .path_attributes()
+            .iter()
+            .find(|attr| attr.type_code() == attr_type_code::TUNNEL_ENCAPSULATION)
+            .expect("Tunnel Encapsulation attribute");
+        assert_eq!(attr.flags.0 & attr_flags::PARTIAL, 0, "{endpoint}");
+    }
+}
