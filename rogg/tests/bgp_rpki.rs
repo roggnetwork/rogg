@@ -22,7 +22,9 @@ use rogg::bgp::grpc::proto::{
 use rogg::bgp::rpki::rtr::ErrorCode;
 use rogg::bgp::rpki::vrp::{RpkiValidation as RpkiState, Vrp};
 use rogg::bgp::wire::ext_community::from_rpki_state_community;
-use rogg::conf::bgp::{BgpConfig, RpkiCacheConfig, TransportType};
+use rogg::conf::bgp::{
+    BgpConfig, GracefulRestartConfig, PeerConfig as ConfPeerConfig, RpkiCacheConfig, TransportType,
+};
 use rogg::net::{IpNetwork, Ipv4Net, Ipv6Net};
 use std::future::pending;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -489,6 +491,147 @@ async fn test_rpki_vrp_update_reevaluation() {
             rpki_v4_route("10.1.0.0/24", RpkiValidation::RpkiNotFound, &server2),
         ],
     )])
+    .await;
+}
+
+/// VRP re-evaluation repeats the UPDATE-time checks: a looped path stays
+/// rejected and GRACEFUL_SHUTDOWN keeps LOCAL_PREF 0.
+#[tokio::test]
+async fn test_rpki_vrp_update_keeps_update_checks() {
+    let mut cache = FakeTcpCache::listen().await;
+    let (server1, server2) = setup_rpki_peer(
+        vec![RpkiCacheConfig {
+            addr: cache.addr(),
+            ..Default::default()
+        }],
+        65002,
+    )
+    .await;
+
+    cache.accept().await;
+    cache.read_reset_query().await;
+    cache.send_vrps(&[]).await;
+
+    // server2 prepends 65002, so 65001 in the path is a loop for server1.
+    announce_route(
+        &server2,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.0.0.0/24".to_string(),
+            next_hop: server2.addr.to_string(),
+            as_path: vec![as_sequence(vec![65001])],
+            ..Default::default()
+        })),
+    )
+    .await;
+    announce_route(
+        &server2,
+        RouteParams::Ip(Box::new(IpRouteParams {
+            prefix: "10.1.0.0/24".to_string(),
+            next_hop: server2.addr.to_string(),
+            communities: vec![0xFFFF_0000],
+            ..Default::default()
+        })),
+    )
+    .await;
+
+    let drained = |state| {
+        expected_route(
+            "10.1.0.0/24",
+            PathParams {
+                rpki_validation: state as i32,
+                local_pref: Some(0),
+                communities: vec![0xFFFF_0000],
+                ..PathParams::from_peer(&server2)
+            },
+        )
+    };
+    poll_rib(&[(&server1, vec![drained(RpkiValidation::RpkiNotFound)])]).await;
+
+    let vrp = vrp4(10, 0, 0, 0, 8, 24, 65002);
+    cache.send_notify().await;
+    cache.read_serial_query().await;
+    cache.send_vrps(std::slice::from_ref(&vrp)).await;
+
+    // The looped 10.0.0.0/24 must not appear; 10.1.0.0/24 keeps LOCAL_PREF 0.
+    poll_rib(&[(&server1, vec![drained(RpkiValidation::RpkiValid)])]).await;
+}
+
+/// VRP re-evaluation of a graceful-restart stale route repeats the UPDATE-time
+/// checks of the session that sent it: GRACEFUL_SHUTDOWN keeps LOCAL_PREF 0.
+#[tokio::test]
+async fn test_rpki_vrp_update_keeps_update_checks_on_stale_route() {
+    let mut cache = FakeTcpCache::listen().await;
+    let mut config = test_config(65001, 1);
+    config.rpki_caches = vec![RpkiCacheConfig {
+        addr: cache.addr(),
+        ..Default::default()
+    }];
+    config
+        .insert_peer(ConfPeerConfig {
+            addr: "127.0.0.2".to_string(),
+            passive_mode: true,
+            graceful_restart: GracefulRestartConfig {
+                enabled: true,
+                restart_time: 120,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let server = start_test_server(config).await;
+    cache.accept().await;
+    cache.read_reset_query().await;
+    cache.send_vrps(&[]).await;
+
+    let mut fake = FakePeer::connect_and_handshake(
+        Some("127.0.0.2"),
+        &server,
+        65002,
+        Ipv4Addr::new(2, 2, 2, 2),
+        Some(vec![build_gr_capability(120, false)]),
+    )
+    .await;
+    poll_peer_established(&server, "127.0.0.2").await;
+    apply_import_accept_all(&server, "127.0.0.2").await;
+    fake.send_raw(&build_raw_update(
+        &[],
+        &[
+            &attr_origin_igp(),
+            &fake.as_path(),
+            &attr_next_hop(Ipv4Addr::new(127, 0, 0, 2)),
+            &attr_communities(&[0xFFFF_0000]),
+        ],
+        &[24, 10, 1, 0],
+        None,
+    ))
+    .await;
+    poll_until(
+        || has_route(&server, "10.1.0.0/24"),
+        "Timeout waiting for 10.1.0.0/24",
+    )
+    .await;
+
+    drop(fake);
+    poll_peer_not_established(&server, "127.0.0.2").await;
+
+    cache.send_notify().await;
+    cache.read_serial_query().await;
+    cache.send_vrps(&[vrp4(10, 0, 0, 0, 8, 24, 65002)]).await;
+    poll_until(
+        || async {
+            server
+                .client
+                .list_routes(ListRoutesRequest::default())
+                .await
+                .unwrap()
+                .iter()
+                .find(|route| route_has_prefix(route, "10.1.0.0/24"))
+                .is_some_and(|route| {
+                    route.paths[0].rpki_validation == RpkiValidation::RpkiValid as i32
+                        && route.paths[0].local_pref == Some(0)
+                })
+        },
+        "Timeout waiting for stale 10.1.0.0/24 to be RPKI valid with LOCAL_PREF 0",
+    )
     .await;
 }
 

@@ -372,6 +372,16 @@ pub struct PeerInfo {
     /// Identity of the BMP session if a PeerUp has been emitted for it.
     /// Reused for the matching PeerDown for exactly-once PeerUp/PeerDown.
     pub bmp_session: Option<BmpPeerIdentity>,
+    /// The last established session. Kept when it drops, for the routes it
+    /// left in adj-rib-in.
+    pub last_session: Option<LastSession>,
+}
+
+/// Peer ASN and local address of a peer's last established session.
+#[derive(Clone, Copy)]
+pub struct LastSession {
+    pub asn: u32,
+    pub local_addr: Option<IpAddr>,
 }
 
 /// Keyed timer map. Each key has at most one running timer that sends a
@@ -455,6 +465,7 @@ impl PeerInfo {
             last_resend: HashMap::new(),
             gr_stale_afi_safis: HashSet::new(),
             bmp_session: None,
+            last_session: None,
         }
     }
 
