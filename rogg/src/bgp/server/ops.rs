@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::metrics::MetricsSnapshot;
-use super::{AdminState, BgpServer, BmpOp, BmpPeerIdentity, BmpPeerStats, LastSession};
+use super::{AdminState, BgpServer, BmpOp, BmpPeerIdentity, BmpPeerStats, LastSession, PeerInfo};
 use crate::bgp::log::{debug, info, warn};
 use crate::bgp::metrics;
 use crate::bgp::peer::{BgpState, PeerCapabilities, PeerOp, PendingRoute};
@@ -287,7 +287,7 @@ impl BgpServer {
 
     /// Rebuild a peer's import and export policies from its config.
     pub(super) fn refresh_peer_policies(&mut self, peer_ip: IpAddr) {
-        let Some(asn) = self.peers.get(&peer_ip).and_then(|peer| peer.conn.asn) else {
+        let Some(asn) = self.peers.get(&peer_ip).and_then(PeerInfo::last_known_asn) else {
             return;
         };
         let Some(peer_config) = self.config.find_peer(peer_ip) else {
