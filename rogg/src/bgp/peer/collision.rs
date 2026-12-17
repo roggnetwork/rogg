@@ -38,7 +38,7 @@
 
 use super::fsm::{BgpState, FsmEvent};
 use super::messages::extract_capabilities;
-use super::{Peer, TcpConnection};
+use super::{Peer, PeerConn};
 use crate::bgp::log::{debug, error, info};
 use crate::bgp::metrics;
 use crate::bgp::types::PeerDownReason;
@@ -54,16 +54,16 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 /// A connection held next to `conn`.
 pub(super) enum PendingConn {
     /// Accepted while `conn` is dialed and before OpenConfirm.
-    Collision(TcpConnection),
+    Collision(PeerConn),
     /// Accepted while Established with GR. `open` is the peer's OPEN on it.
     GrRestart {
-        conn: TcpConnection,
+        conn: PeerConn,
         open: Option<OpenMessage>,
     },
 }
 
 impl PendingConn {
-    pub(super) fn conn_mut(&mut self) -> &mut TcpConnection {
+    pub(super) fn conn_mut(&mut self) -> &mut PeerConn {
         match self {
             PendingConn::Collision(conn) | PendingConn::GrRestart { conn, .. } => conn,
         }
@@ -91,7 +91,7 @@ impl Peer {
                 // Idle): the peer's dial triggers the auto-restart early
                 // instead of being refused for the rest of the idle hold.
                 debug!(peer_ip = %self.addr, "accepting connection in Idle, restarting");
-                self.conn = Some(TcpConnection::new(tcp_tx, tcp_rx));
+                self.conn = Some(PeerConn::new(tcp_tx, tcp_rx));
                 self.conn_dialed = false;
                 let event = if self.config.passive_mode {
                     FsmEvent::AutomaticStartPassive
@@ -103,7 +103,7 @@ impl Peer {
             }
             BgpState::Connect | BgpState::Active if self.conn.is_none() => {
                 debug!(peer_ip = %self.addr, "TcpConnectionAccepted");
-                self.conn = Some(TcpConnection::new(tcp_tx, tcp_rx));
+                self.conn = Some(PeerConn::new(tcp_tx, tcp_rx));
                 self.conn_dialed = false;
                 self.connection_ready().await;
                 true
@@ -125,7 +125,7 @@ impl Peer {
                     .as_ref()
                     .is_some_and(|gr| !gr.afi_safi_list.is_empty());
                 if gr_negotiated {
-                    self.hold_gr_restart(tcp_tx, tcp_rx).await;
+                    self.hold_gr_restart(tcp_tx, tcp_rx);
                 } else {
                     info!(peer_ip = %self.addr, "rejecting connection: session established without GR");
                     Self::reject_connection(tcp_tx, tcp_rx);
@@ -139,16 +139,16 @@ impl Peer {
     pub(super) fn hold_collision(&mut self, tcp_tx: OwnedWriteHalf, tcp_rx: OwnedReadHalf) {
         debug!(peer_ip = %self.addr, "collision: holding accepted connection");
         self.collision_event(metrics::COLLISION_DETECTED_COUNT);
-        self.conn_pending = Some(PendingConn::Collision(TcpConnection::new(tcp_tx, tcp_rx)));
+        self.conn_pending = Some(PendingConn::Collision(PeerConn::new(tcp_tx, tcp_rx)));
     }
 
     /// Hold an accepted connection as a possible GR restart and send our OPEN
     /// on it. It replaces one already held.
-    async fn hold_gr_restart(&mut self, tcp_tx: OwnedWriteHalf, tcp_rx: OwnedReadHalf) {
+    fn hold_gr_restart(&mut self, tcp_tx: OwnedWriteHalf, tcp_rx: OwnedReadHalf) {
         info!(peer_ip = %self.addr, "GR reconnection: holding new connection");
-        let mut conn = TcpConnection::new(tcp_tx, tcp_rx);
+        let mut conn = PeerConn::new(tcp_tx, tcp_rx);
         let open = self.build_open_message();
-        if let Err(e) = conn.tx.write_all(&open.serialize()).await {
+        if let Err(e) = conn.write(open.serialize()) {
             debug!(peer_ip = %self.addr, error = %e, "dropping new connection: OPEN not sent");
             return;
         }
@@ -284,7 +284,7 @@ impl Peer {
                 BgpError::Cease(CeaseSubcode::ConnectionCollisionResolution),
                 vec![],
             );
-            let _ = self.send_notification(notif).await;
+            let _ = self.send_notification(notif);
         }
         let received = open.map(BgpMessage::Open).into_iter().collect();
         self.continue_on(conn, received).await;
@@ -314,11 +314,11 @@ impl Peer {
 
     /// Make `conn` the session's connection, start the handshake on it as if
     /// it just connected, then replay what the peer already sent on it.
-    async fn continue_on(&mut self, conn: TcpConnection, received: Vec<BgpMessage>) {
+    async fn continue_on(&mut self, conn: PeerConn, received: Vec<BgpMessage>) {
         self.conn = Some(conn);
         self.conn_dialed = false;
         if self.fsm.state() == BgpState::OpenSent {
-            if let Err(e) = self.send_open().await {
+            if let Err(e) = self.send_open() {
                 error!(peer_ip = %self.addr, error = %e, "failed to send OPEN on new connection");
                 self.disconnect(
                     true,

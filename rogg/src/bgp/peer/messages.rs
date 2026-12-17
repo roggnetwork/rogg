@@ -32,7 +32,6 @@ use std::io;
 use std::mem;
 use std::net::Ipv4Addr;
 use std::time::Instant;
-use tokio::io::AsyncWriteExt;
 
 use crate::conf::bgp::{AddPathSend, PeerConfig};
 
@@ -242,7 +241,7 @@ impl Peer {
 
     /// Send OPEN message to peer, unless one already went out on this
     /// connection.
-    pub(super) async fn send_open(&mut self) -> Result<(), io::Error> {
+    pub(super) fn send_open(&mut self) -> Result<(), io::Error> {
         let open_msg = self.build_open_message();
         let conn = self
             .conn
@@ -252,7 +251,7 @@ impl Peer {
             self.sent_open = Some(sent.clone());
             return Ok(());
         }
-        conn.tx.write_all(&open_msg.serialize()).await?;
+        conn.write(open_msg.serialize())?;
         conn.sent_open = Some(open_msg.clone());
         self.sent_open = Some(open_msg);
         self.statistics.open_sent += 1;
@@ -272,7 +271,7 @@ impl Peer {
                 BgpError::OpenMessageError(OpenMessageError::BadBgpIdentifier),
                 vec![],
             );
-            self.send_notification(notif).await?;
+            self.send_notification(notif)?;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "duplicate router ID",
@@ -310,7 +309,7 @@ impl Peer {
                     BgpError::OpenMessageError(OpenMessageError::BadPeerAs),
                     vec![],
                 );
-                self.send_notification(notif).await?;
+                self.send_notification(notif)?;
 
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -347,7 +346,7 @@ impl Peer {
                 BgpError::OpenMessageError(OpenMessageError::UnsupportedCapability),
                 data,
             );
-            self.send_notification(notif).await?;
+            self.send_notification(notif)?;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "no common AFI/SAFI",
@@ -374,7 +373,7 @@ impl Peer {
                 BgpError::OpenMessageError(OpenMessageError::UnsupportedOptionalParameter),
                 vec![],
             );
-            self.send_notification(notif).await?;
+            self.send_notification(notif)?;
 
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -396,7 +395,7 @@ impl Peer {
         self.fsm.timers.set_negotiated_hold_time(hold_time);
 
         // Send KEEPALIVE message
-        self.send_keepalive().await?;
+        self.send_keepalive()?;
 
         // RFC 4271 Section 8.2.2: restart the HoldTimer with the negotiated value
         self.fsm.timers.reset_hold_timer();
@@ -413,13 +412,12 @@ impl Peer {
     }
 
     /// Send KEEPALIVE message and restart keepalive timer
-    pub(super) async fn send_keepalive(&mut self) -> Result<(), io::Error> {
+    pub(super) fn send_keepalive(&mut self) -> Result<(), io::Error> {
         let conn = self
             .conn
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
-        let keepalive_msg = KeepaliveMessage {};
-        conn.tx.write_all(&keepalive_msg.serialize()).await?;
+        conn.write(KeepaliveMessage {}.serialize())?;
         self.statistics.keepalive_sent += 1;
         debug!(peer_ip = %self.addr, "sent KEEPALIVE message");
         self.fsm.timers.start_keepalive_timer();
@@ -431,17 +429,19 @@ impl Peer {
     /// RFC 4271 8.2.1.5: SendNOTIFICATIONwithoutOPEN controls whether NOTIFICATION
     /// can be sent before OPEN. If disabled (default), NOTIFICATION is only sent
     /// after OPEN has been sent.
-    pub(super) async fn send_notification(
+    ///
+    /// Messages still queued are dropped. It goes out even after the
+    /// connection is dropped.
+    pub(super) fn send_notification(
         &mut self,
         notif_msg: NotificationMessage,
     ) -> Result<(), io::Error> {
-        if !self.can_send_notification() {
+        let can_send = self.can_send_notification();
+        let Some(conn) = self.conn.as_mut().filter(|_| can_send) else {
             warn!(peer_ip = %self.addr, error = ?notif_msg.error(), "skipping NOTIFICATION");
             return Ok(());
-        }
-        // Safe: can_send_notification checks conn.is_some()
-        let conn = self.conn.as_mut().unwrap();
-        conn.tx.write_all(&notif_msg.serialize()).await?;
+        };
+        conn.write_notification(notif_msg.serialize())?;
         self.statistics.notification_sent += 1;
         self.metric(
             metrics::NOTIFICATION_SENT_COUNT,
@@ -687,44 +687,31 @@ impl Peer {
         self.capabilities.graceful_restart.is_some() && !self.eor_received.contains(afi_safi)
     }
 
-    /// Send UPDATE message bytes and reset keepalive timer (RFC 4271 requirement)
-    pub(super) async fn send_update(&mut self, update_bytes: Vec<u8>) -> Result<(), io::Error> {
-        let conn = self
-            .conn
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
-        conn.tx.write_all(&update_bytes).await?;
-        self.statistics.update_sent += 1;
-        // RFC 4271 Section 4.4: sending an UPDATE restarts the KeepaliveTimer
-        self.fsm.timers.reset_keepalive_timer();
-        Ok(())
-    }
-
-    pub(super) async fn send_route_refresh(&mut self, bytes: Vec<u8>) -> Result<(), io::Error> {
-        let conn = self
-            .conn
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
-        conn.tx.write_all(&bytes).await?;
-        self.statistics.route_refresh_sent += 1;
-        Ok(())
-    }
-
     /// Send the queue in order.
-    pub(super) async fn flush_send_queue(&mut self) -> Result<(), io::Error> {
-        let mut sent_update = false;
+    pub(super) fn flush_send_queue(&mut self) -> Result<(), io::Error> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no TCP connection"))?;
         for msg in mem::take(&mut self.send_queue) {
             match msg {
                 QueuedMessage::Update(bytes) => {
-                    self.send_update(bytes).await?;
-                    sent_update = true;
+                    conn.write(bytes)?;
+                    self.statistics.update_sent += 1;
+                    self.last_update_sent = Some(Instant::now());
+                    // RFC 4271 Section 4.4: sending an UPDATE restarts the KeepaliveTimer
+                    self.fsm.timers.reset_keepalive_timer();
                 }
-                QueuedMessage::EndOfRib(bytes) => self.send_update(bytes).await?,
-                QueuedMessage::RouteRefresh(bytes) => self.send_route_refresh(bytes).await?,
+                QueuedMessage::EndOfRib(bytes) => {
+                    conn.write(bytes)?;
+                    self.statistics.update_sent += 1;
+                    self.fsm.timers.reset_keepalive_timer();
+                }
+                QueuedMessage::RouteRefresh(bytes) => {
+                    conn.write(bytes)?;
+                    self.statistics.route_refresh_sent += 1;
+                }
             }
-        }
-        if sent_update {
-            self.last_update_sent = Some(Instant::now());
         }
         Ok(())
     }

@@ -23,7 +23,6 @@ use crate::bgp::wire::msg::{BgpMessage, Message};
 use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, NotificationMessage};
 use crate::telemetry::Unit;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 
 impl Peer {
     /// Handle OpenSent and OpenConfirm states
@@ -79,7 +78,7 @@ impl Peer {
                                     // Parse error - convert to NOTIFICATION if possible
                                     error!(peer_ip = %peer_ip, error = ?e, "error parsing message");
                                     if let Some(notif) = NotificationMessage::from_parser_error(&e) {
-                                        let _ = self.send_notification(notif.clone()).await;
+                                        let _ = self.send_notification(notif.clone());
                                         self.disconnect(true, PeerDownReason::LocalNotification(notif));
                                     } else {
                                         self.disconnect(true, PeerDownReason::RemoteNoNotification);
@@ -95,7 +94,7 @@ impl Peer {
                             // Header validation error from read task
                             error!(peer_ip = %peer_ip, error = ?e, "error reading message");
                             if let Some(notif) = NotificationMessage::from_parser_error(&e) {
-                                let _ = self.send_notification(notif.clone()).await;
+                                let _ = self.send_notification(notif.clone());
                                 self.disconnect(true, PeerDownReason::LocalNotification(notif));
                             } else {
                                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
@@ -142,7 +141,7 @@ impl Peer {
                             );
 
                             if let Some(conn) = &mut self.conn {
-                                if let Err(e) = conn.tx.write_all(&notif.serialize()).await {
+                                if let Err(e) = conn.write_notification(notif.serialize()) {
                                     error!(peer_ip = %peer_ip, error = %e,
                                           "failed to send hard reset notification");
                                 } else {
@@ -159,7 +158,7 @@ impl Peer {
                         PeerOp::Shutdown(subcode) => {
                             info!(peer_ip = %peer_ip, "shutdown requested");
                             let notif = NotificationMessage::new(BgpError::Cease(subcode), Vec::new());
-                            let _ = self.send_notification(notif).await;
+                            let _ = self.send_notification(notif);
                             return true;
                         }
                         PeerOp::AutomaticStop(subcode) => {
@@ -314,7 +313,7 @@ impl Peer {
             BgpError::Cease(CeaseSubcode::AdministrativeShutdown),
             Vec::new(),
         );
-        let _ = self.send_notification(notif.clone()).await;
+        let _ = self.send_notification(notif.clone());
         self.disconnect(true, PeerDownReason::LocalNotification(notif));
         self.fsm.timers.stop_connect_retry();
         self.fsm.reset_connect_retry_counter();
@@ -328,7 +327,7 @@ impl Peer {
         subcode: &CeaseSubcode,
     ) -> Result<(), PeerError> {
         let notif = NotificationMessage::new(BgpError::Cease(subcode.clone()), Vec::new());
-        let _ = self.send_notification(notif.clone()).await;
+        let _ = self.send_notification(notif.clone());
         self.disconnect(true, PeerDownReason::LocalNotification(notif));
         self.fsm.timers.stop_connect_retry();
         self.fsm.increment_connect_retry_counter();
@@ -356,7 +355,7 @@ impl Peer {
             &[],
         );
         let notif = NotificationMessage::new(BgpError::HoldTimerExpired, vec![]);
-        let _ = self.send_notification(notif.clone()).await;
+        let _ = self.send_notification(notif.clone());
         self.disconnect(true, PeerDownReason::LocalNotification(notif));
         self.fsm.timers.stop_connect_retry();
         self.fsm.increment_connect_retry_counter();
@@ -370,7 +369,7 @@ impl Peer {
         notif: &NotificationMessage,
         in_session_state: bool,
     ) -> Result<(), PeerError> {
-        let _ = self.send_notification(notif.clone()).await;
+        let _ = self.send_notification(notif.clone());
         self.disconnect(true, PeerDownReason::LocalNotification(notif.clone()));
         self.fsm.timers.stop_connect_retry();
         self.fsm.increment_connect_retry_counter();
@@ -383,7 +382,7 @@ impl Peer {
     /// Handle FSM error - sends FSM error notification and transitions to Idle
     pub(super) async fn handle_fsm_error(&mut self, in_session: bool) -> Result<(), PeerError> {
         let notif = NotificationMessage::new(BgpError::FiniteStateMachineError, vec![]);
-        let _ = self.send_notification(notif.clone()).await;
+        let _ = self.send_notification(notif.clone());
         self.disconnect(true, PeerDownReason::LocalNotification(notif));
         self.fsm.timers.stop_connect_retry();
         self.fsm.increment_connect_retry_counter();
@@ -399,7 +398,7 @@ pub(super) mod tests {
     use super::*;
     use crate::bgp::peer::BgpOpenParams;
     use crate::bgp::peer::{
-        BgpState, Fsm, LocalConfig, PeerCapabilities, PeerStatistics, SessionType, TcpConnection,
+        BgpState, Fsm, LocalConfig, PeerCapabilities, PeerConn, PeerStatistics, SessionType,
         ROUTE_FLUSH_WATERMARK, ROUTE_UPDATE_PERMITS,
     };
     use crate::bgp::wire::msg_notification::{BgpError, CeaseSubcode, UpdateMessageError};
@@ -446,7 +445,7 @@ pub(super) mod tests {
             fsm: Fsm::with_state(state, false),
             eor_received: HashSet::new(),
             eor_sent: HashSet::new(),
-            conn: Some(TcpConnection::new(tcp_tx, tcp_rx)),
+            conn: Some(PeerConn::new(tcp_tx, tcp_rx)),
             conn_pending: None,
             conn_dialed: false,
             asn: Some(65001),
