@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bgp::table::stale::transition_to_llgr;
+use crate::bgp::table::stale::filter_and_mark_llgr_stale;
 use crate::bgp::table::types::RouteKey;
 use crate::bgp::table::{AdjKind, RouteTable, TableKind};
 use crate::bgp::table::{Path, PeerPaths, Route};
@@ -83,7 +83,9 @@ impl AdjRibIn {
     /// RFC 9494: move the stale paths of the given families to the LLGR
     /// phase. Returns the stale paths, removed or kept.
     pub(super) fn apply_llgr(&mut self, afi_safis: &[AfiSafi]) -> Vec<PeerPaths> {
-        self.edit_stale(afi_safis, transition_to_llgr)
+        self.edit_stale(afi_safis, |path| {
+            filter_and_mark_llgr_stale(Arc::make_mut(path))
+        })
     }
 
     /// Keep the stale paths for which `keep` returns true. Returns every
