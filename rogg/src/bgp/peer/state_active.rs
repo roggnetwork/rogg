@@ -112,7 +112,7 @@ impl Peer {
             && self.config.send_notification_without_open
         {
             let notif = NotificationMessage::new(BgpError::Cease(subcode), Vec::new());
-            let _ = self.send_notification(notif).await;
+            let _ = self.send_notification(notif);
         }
         true
     }
@@ -148,7 +148,7 @@ impl Peer {
             // RFC 4271 Events 21, 22: BGP header/OPEN message errors -> Idle (shared with Connect)
             (BgpState::Idle, FsmEvent::BgpHeaderErr(ref notif))
             | (BgpState::Idle, FsmEvent::BgpOpenMsgErr(ref notif)) => {
-                let _ = self.send_notification(notif.clone()).await;
+                let _ = self.send_notification(notif.clone());
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.stop_delay_open_timer();
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
@@ -180,12 +180,10 @@ impl Peer {
             // RFC 4271 8.2.2: Events 26-27 (Keepalive, Update) in Active -> FSM Error
             (BgpState::Idle, FsmEvent::BgpKeepaliveReceived)
             | (BgpState::Idle, FsmEvent::BgpUpdateReceived) => {
-                let _ = self
-                    .send_notification(NotificationMessage::new(
-                        BgpError::FiniteStateMachineError,
-                        vec![],
-                    ))
-                    .await;
+                let _ = self.send_notification(NotificationMessage::new(
+                    BgpError::FiniteStateMachineError,
+                    vec![],
+                ));
                 self.fsm.timers.stop_connect_retry();
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.increment_connect_retry_counter();
@@ -213,7 +211,7 @@ impl Peer {
                         BgpError::Cease(CeaseSubcode::AdministrativeShutdown),
                         Vec::new(),
                     );
-                    let _ = self.send_notification(notif).await;
+                    let _ = self.send_notification(notif);
                 }
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.set_manually_stopped();
@@ -227,7 +225,7 @@ impl Peer {
                 self.fsm.timers.stop_delay_open_timer();
                 self.fsm.timers.set_initial_hold_time(INITIAL_HOLD_TIME);
                 self.fsm.timers.start_hold_timer();
-                self.send_open().await?;
+                self.send_open()?;
             }
 
             // Entering OpenSent - send OPEN message (shared with Connect)
@@ -235,14 +233,14 @@ impl Peer {
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.set_initial_hold_time(INITIAL_HOLD_TIME);
                 self.fsm.timers.start_hold_timer();
-                self.send_open().await?;
+                self.send_open()?;
             }
 
             // Received OPEN while in Active with DelayOpen - send OPEN + KEEPALIVE (RFC 4271 Event 20)
             (BgpState::OpenConfirm, FsmEvent::BgpOpenWithDelayOpenTimer(params)) => {
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.stop_delay_open_timer();
-                self.send_open().await?;
+                self.send_open()?;
                 self.enter_open_confirm(params).await?;
             }
 

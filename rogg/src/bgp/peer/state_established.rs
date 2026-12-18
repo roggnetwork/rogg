@@ -23,7 +23,6 @@ use crate::bgp::wire::msg_route_refresh::{RouteRefreshMessage, RouteRefreshSubty
 use crate::bgp::wire::multiprotocol::AfiSafi;
 use crate::telemetry::Unit;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
 
 impl Peer {
     /// Handle Established state transitions.
@@ -65,7 +64,7 @@ impl Peer {
             }
 
             (BgpState::Established, FsmEvent::KeepaliveTimerExpires) => {
-                self.send_keepalive().await?;
+                self.send_keepalive()?;
             }
 
             (BgpState::Established, FsmEvent::BgpKeepaliveReceived)
@@ -99,14 +98,14 @@ impl Peer {
     }
 
     /// Send the queue if MRAI allows. Returns false if the session went down.
-    async fn send_queue_if_mrai_open(&mut self) -> bool {
+    fn send_queue_if_mrai_open(&mut self) -> bool {
         let mrai_open = self
             .last_update_sent
             .is_none_or(|sent| sent.elapsed() >= self.mrai_interval);
         if !mrai_open || self.send_queue.is_empty() {
             return true;
         }
-        if let Err(e) = self.flush_send_queue().await {
+        if let Err(e) = self.flush_send_queue() {
             error!(peer_ip = %self.addr, error = %e, "failed to send queued messages");
             self.disconnect(
                 true,
@@ -182,7 +181,7 @@ impl Peer {
                                     // Parse error - convert to NOTIFICATION if possible
                                     error!(peer_ip = %peer_ip, error = ?e, "error parsing message");
                                     if let Some(notif) = NotificationMessage::from_parser_error(&e) {
-                                        let _ = self.send_notification(notif.clone()).await;
+                                        let _ = self.send_notification(notif.clone());
                                         self.disconnect(true, PeerDownReason::LocalNotification(notif));
                                     } else {
                                         self.disconnect(true, PeerDownReason::RemoteNoNotification);
@@ -195,7 +194,7 @@ impl Peer {
                             // Header validation error from read task
                             error!(peer_ip = %peer_ip, error = ?e, "error reading message");
                             if let Some(notif) = NotificationMessage::from_parser_error(&e) {
-                                let _ = self.send_notification(notif.clone()).await;
+                                let _ = self.send_notification(notif.clone());
                                 self.disconnect(true, PeerDownReason::LocalNotification(notif));
                             } else {
                                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
@@ -229,7 +228,7 @@ impl Peer {
                                 continue;
                             }
                             self.send_queue.push(QueuedMessage::Update(update));
-                            if !self.send_queue_if_mrai_open().await {
+                            if !self.send_queue_if_mrai_open() {
                                 return false;
                             }
                         }
@@ -271,7 +270,7 @@ impl Peer {
                             info!(peer_ip = %peer_ip, ?afi, ?safi, ?subtype, "queued ROUTE_REFRESH");
                             self.send_queue
                                 .push(QueuedMessage::RouteRefresh(refresh_msg.serialize()));
-                            if !self.send_queue_if_mrai_open().await {
+                            if !self.send_queue_if_mrai_open() {
                                 return false;
                             }
                         }
@@ -284,25 +283,7 @@ impl Peer {
                                 Vec::new()
                             );
 
-                            if let Some(conn) = &mut self.conn {
-                                if let Err(e) = conn.tx.write_all(&notif.serialize()).await {
-                                    error!(peer_ip = %peer_ip, error = %e,
-                                          "failed to send hard reset notification");
-                                } else {
-                                    self.statistics.notification_sent += 1;
-                                    self.metric(
-                                        metrics::NOTIFICATION_SENT_COUNT,
-                                        1,
-                                        Unit::Count,
-                                        &[
-                                            ("Peer", &peer_ip),
-                                            ("Code", &notif.error().error_code()),
-                                        ],
-                                        &[&["Peer"], &["Code"], &["Peer", "Code"]],
-                                        &[("Subcode", &notif.error().error_subcode())],
-                                    );
-                                }
-                            }
+                            let _ = self.send_notification(notif.clone());
 
                             // Close connection and transition to Idle (FSM handles this)
                             self.try_process_event(&FsmEvent::NotifMsgVerErr(notif)).await;
@@ -313,7 +294,7 @@ impl Peer {
                         PeerOp::Shutdown(subcode) => {
                             info!(peer_ip = %peer_ip, "shutdown requested");
                             let notif = NotificationMessage::new(BgpError::Cease(subcode), Vec::new());
-                            let _ = self.send_notification(notif.clone()).await;
+                            let _ = self.send_notification(notif.clone());
                             // This path skips disconnect(), so report here.
                             self.metric(
                                 metrics::SESSION_DOWN_COUNT,
@@ -343,7 +324,7 @@ impl Peer {
                             debug!(peer_ip = %peer_ip, %afi_safi, "loc-rib sent");
 
                             self.queue_eor(afi_safi);
-                            if !self.send_queue_if_mrai_open().await {
+                            if !self.send_queue_if_mrai_open() {
                                 return false;
                             }
                         }
@@ -394,7 +375,7 @@ impl Peer {
 
                 // MRAI timer - send the queue
                 _ = sleep_future, if next_send_time.is_some() => {
-                    if !self.send_queue_if_mrai_open().await {
+                    if !self.send_queue_if_mrai_open() {
                         return false;
                     }
                 }
@@ -414,8 +395,9 @@ mod tests {
     use super::*;
     use crate::bgp::peer::states::tests::create_test_peer_with_state;
     use crate::bgp::peer::BgpOpenParams;
-    use crate::bgp::peer::{PeerCapabilities, PendingRoute, TcpConnection};
+    use crate::bgp::peer::{PeerCapabilities, PeerConn, PendingRoute};
     use crate::bgp::server::ops::ServerOp;
+    use crate::bgp::wire::msg_keepalive::KeepaliveMessage;
     use crate::bgp::wire::msg_notification::{
         CeaseSubcode, MessageHeaderError, OpenMessageError, UpdateMessageError,
     };
@@ -427,9 +409,10 @@ mod tests {
     use std::future;
     use std::net::Ipv4Addr;
     use std::sync::Arc;
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
     use tokio::sync::{mpsc, Semaphore};
-    use tokio::time::timeout;
+    use tokio::time::{interval, timeout};
 
     #[tokio::test]
     async fn test_established_ignores_start_events() {
@@ -1031,7 +1014,7 @@ mod tests {
             .unwrap();
         let (mut remote, _) = listener.accept().await.unwrap();
         let (tcp_rx, tcp_tx) = client.into_split();
-        peer.conn = Some(TcpConnection::new(tcp_tx, tcp_rx));
+        peer.conn = Some(PeerConn::new(tcp_tx, tcp_rx));
 
         // One UPDATE per route
         let updates: Vec<UpdateMessage> = (0..ROUTES as u32)
@@ -1080,6 +1063,120 @@ mod tests {
             }
         }
         assert_eq!(routes, ROUTES);
+    }
+
+    /// An Established peer, hold time 3s, with 256 KB of UPDATEs queued for a
+    /// remote end that doesn't read. Both socket buffers are 4 KB, so the
+    /// UPDATEs don't fit. Returns the peer, its op sender, the remote end and
+    /// the bytes queued.
+    async fn peer_with_full_socket() -> (Peer, mpsc::UnboundedSender<PeerOp>, TcpStream, Vec<u8>) {
+        let listen_socket = TcpSocket::new_v4().unwrap();
+        listen_socket.set_recv_buffer_size(4096).unwrap();
+        listen_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listen_socket.listen(1).unwrap();
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(4096).unwrap();
+        let client = socket
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (remote, _) = listener.accept().await.unwrap();
+
+        let mut peer = create_test_peer_with_state(BgpState::Established).await;
+        let (tcp_rx, tcp_tx) = client.into_split();
+        peer.conn = Some(PeerConn::new(tcp_tx, tcp_rx));
+        peer.fsm.timers.set_negotiated_hold_time(3);
+        // No KEEPALIVEs from us, so the remote end reads only UPDATEs.
+        peer.fsm.timers.keepalive_time = Duration::from_secs(3600);
+        peer.fsm.timers.start_hold_timer();
+        peer.fsm.timers.start_keepalive_timer();
+        let (peer_tx, peer_rx) = mpsc::unbounded_channel();
+        peer.peer_rx = peer_rx;
+
+        let mut queued = Vec::new();
+        for idx in 0..64u8 {
+            let update = vec![idx; 4096];
+            queued.extend(&update);
+            peer_tx
+                .send(PeerOp::SendUpdate {
+                    session: peer.session,
+                    update,
+                })
+                .unwrap();
+        }
+        (peer, peer_tx, remote, queued)
+    }
+
+    #[tokio::test]
+    async fn test_established_hold_timer_expires_while_peer_not_reading() {
+        let (mut peer, _peer_tx, _remote, _) = peer_with_full_socket().await;
+
+        timeout(Duration::from_secs(10), peer.handle_established())
+            .await
+            .expect("hold timer did not expire");
+
+        assert_eq!(peer.state(), BgpState::Idle);
+    }
+
+    #[tokio::test]
+    async fn test_established_peer_not_reading_stays_up_on_keepalives() {
+        let (mut peer, _peer_tx, remote, queued) = peer_with_full_socket().await;
+        let (mut remote_rx, mut remote_tx) = remote.into_split();
+        let _keepalives = tokio::spawn(async move {
+            let mut ticks = interval(Duration::from_secs(1));
+            loop {
+                ticks.tick().await;
+                remote_tx
+                    .write_all(&KeepaliveMessage {}.serialize())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        // Twice the hold time, with the socket full.
+        let result = timeout(Duration::from_secs(6), peer.handle_established()).await;
+        assert!(
+            result.is_err(),
+            "session ended although the peer sent KEEPALIVEs"
+        );
+        assert_eq!(peer.state(), BgpState::Established);
+
+        // Once the remote end reads, it gets every UPDATE in order.
+        let mut received = vec![0; queued.len()];
+        timeout(Duration::from_secs(5), remote_rx.read_exact(&mut received))
+            .await
+            .expect("UPDATEs not delivered")
+            .unwrap();
+        assert_eq!(received, queued);
+    }
+
+    #[tokio::test]
+    async fn test_notification_skips_queued_updates() {
+        let (mut peer, _peer_tx, remote, queued) = peer_with_full_socket().await;
+        // Moves the UPDATEs into the connection's queue.
+        let _ = timeout(Duration::from_millis(100), peer.handle_established()).await;
+
+        let notif =
+            NotificationMessage::new(BgpError::Cease(CeaseSubcode::AdministrativeReset), vec![]);
+        peer.config.send_notification_without_open = true;
+        peer.send_notification(notif.clone()).unwrap();
+        peer.conn = None;
+
+        // The peer reads only after the connection is dropped: whole UPDATEs,
+        // then the NOTIFICATION.
+        let mut received = Vec::new();
+        timeout(
+            Duration::from_secs(5),
+            remote.into_split().0.read_to_end(&mut received),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (updates, rest) = received.split_at(received.len() - notif.serialize().len());
+        assert_eq!(rest, notif.serialize());
+        assert_eq!(updates.len() % 4096, 0);
+        assert!(updates.len() < queued.len(), "queued UPDATEs were sent");
+        assert_eq!(updates, &queued[..updates.len()]);
     }
 
     #[tokio::test]

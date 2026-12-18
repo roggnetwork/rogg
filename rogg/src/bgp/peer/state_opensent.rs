@@ -34,7 +34,7 @@ impl Peer {
                     BgpError::Cease(CeaseSubcode::AdministrativeShutdown),
                     Vec::new(),
                 );
-                let _ = self.send_notification(notif).await;
+                let _ = self.send_notification(notif);
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.reset_connect_retry_counter();
@@ -45,7 +45,7 @@ impl Peer {
             // RFC 4271 Event 8: AutomaticStop in session states
             (BgpState::Idle, FsmEvent::AutomaticStop(ref subcode)) => {
                 let notif = NotificationMessage::new(BgpError::Cease(subcode.clone()), Vec::new());
-                let _ = self.send_notification(notif).await;
+                let _ = self.send_notification(notif);
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.increment_connect_retry_counter();
@@ -66,7 +66,7 @@ impl Peer {
             // RFC 4271 Event 10: HoldTimer_Expires in session states
             (BgpState::Idle, FsmEvent::HoldTimerExpires) => {
                 let notif = NotificationMessage::new(BgpError::HoldTimerExpired, vec![]);
-                let _ = self.send_notification(notif).await;
+                let _ = self.send_notification(notif);
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.increment_connect_retry_counter();
@@ -81,7 +81,7 @@ impl Peer {
 
             (BgpState::Idle, FsmEvent::BgpHeaderErr(ref notif))
             | (BgpState::Idle, FsmEvent::BgpOpenMsgErr(ref notif)) => {
-                let _ = self.send_notification(notif.clone()).await;
+                let _ = self.send_notification(notif.clone());
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.increment_connect_retry_counter();
@@ -93,12 +93,10 @@ impl Peer {
             }
 
             (BgpState::Idle, FsmEvent::NotifMsg(ref notif)) => {
-                let _ = self
-                    .send_notification(NotificationMessage::new(
-                        BgpError::FiniteStateMachineError,
-                        vec![],
-                    ))
-                    .await;
+                let _ = self.send_notification(NotificationMessage::new(
+                    BgpError::FiniteStateMachineError,
+                    vec![],
+                ));
                 self.fsm.timers.stop_connect_retry();
                 self.disconnect(true, PeerDownReason::RemoteNotification(notif.clone()));
                 self.fsm.increment_connect_retry_counter();
@@ -110,12 +108,10 @@ impl Peer {
             | (BgpState::Idle, FsmEvent::IdleHoldTimerExpires)
             | (BgpState::Idle, FsmEvent::BgpKeepaliveReceived)
             | (BgpState::Idle, FsmEvent::BgpUpdateReceived) => {
-                let _ = self
-                    .send_notification(NotificationMessage::new(
-                        BgpError::FiniteStateMachineError,
-                        vec![],
-                    ))
-                    .await;
+                let _ = self.send_notification(NotificationMessage::new(
+                    BgpError::FiniteStateMachineError,
+                    vec![],
+                ));
                 self.fsm.timers.stop_connect_retry();
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.increment_connect_retry_counter();
@@ -123,7 +119,7 @@ impl Peer {
             }
 
             (BgpState::Idle, FsmEvent::BgpUpdateMsgErr(ref notif)) => {
-                let _ = self.send_notification(notif.clone()).await;
+                let _ = self.send_notification(notif.clone());
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
                 self.fsm.timers.stop_hold_timer();
                 self.fsm.timers.stop_keepalive_timer();
