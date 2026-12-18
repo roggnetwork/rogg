@@ -16,7 +16,7 @@ use crate::bgp::log::{debug, info, warn};
 use crate::bgp::peer::PendingRoute;
 use crate::bgp::rpki::vrp::RpkiValidation;
 use crate::bgp::table::path_id::{BitmapPathIdAllocator, PathIdAllocator};
-use crate::bgp::table::stale::transition_to_llgr;
+use crate::bgp::table::stale::filter_and_mark_llgr_stale;
 use crate::bgp::table::types::RouteKey;
 use crate::bgp::table::{
     rank_paths, Path, PathAttrs, PeerPaths, Route, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
@@ -435,7 +435,9 @@ impl<A: PathIdAllocator> LocRib<A> {
 
     /// RFC 9494: move the peer's paths at `paths` to the LLGR phase.
     pub(super) fn apply_llgr(&mut self, peer_ip: IpAddr, paths: &[PeerPaths]) -> RouteDelta {
-        self.edit_peer_paths(peer_ip, paths, transition_to_llgr)
+        self.edit_peer_paths(peer_ip, paths, |path| {
+            filter_and_mark_llgr_stale(Arc::make_mut(path))
+        })
     }
 
     /// Keep the peer's paths at `paths` for which `keep` returns true.
