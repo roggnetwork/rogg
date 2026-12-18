@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::fsm::{BgpState, FsmEvent};
-use super::{Peer, PeerError, PeerOp, TcpConnection};
+use super::{Peer, PeerConn, PeerError, PeerOp};
 use crate::bgp::log::{debug, error, info};
 use crate::bgp::metrics;
 use crate::bgp::types::PeerDownReason;
@@ -91,7 +91,7 @@ impl Peer {
                             Ok(stream) => {
                                 info!(peer_ip = %self.addr, "TCP connection established");
                                 let (rx, tx) = stream.into_split();
-                                self.conn = Some(TcpConnection::new(tx, rx));
+                                self.conn = Some(PeerConn::new(tx, rx));
                                 self.conn_dialed = true;
                                 self.connection_ready().await;
                             }
@@ -211,7 +211,7 @@ impl Peer {
             // RFC 4271 Events 21, 22: BGP header/OPEN message errors -> Idle
             (BgpState::Idle, FsmEvent::BgpHeaderErr(ref notif))
             | (BgpState::Idle, FsmEvent::BgpOpenMsgErr(ref notif)) => {
-                let _ = self.send_notification(notif.clone()).await;
+                let _ = self.send_notification(notif.clone());
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.stop_delay_open_timer();
                 self.disconnect(true, PeerDownReason::RemoteNoNotification);
@@ -251,12 +251,10 @@ impl Peer {
             // RFC 4271 8.2.2: Events 26-27 (Keepalive, Update) in Connect -> FSM Error
             (BgpState::Idle, FsmEvent::BgpKeepaliveReceived)
             | (BgpState::Idle, FsmEvent::BgpUpdateReceived) => {
-                let _ = self
-                    .send_notification(NotificationMessage::new(
-                        BgpError::FiniteStateMachineError,
-                        vec![],
-                    ))
-                    .await;
+                let _ = self.send_notification(NotificationMessage::new(
+                    BgpError::FiniteStateMachineError,
+                    vec![],
+                ));
                 if self.fsm.timers.connect_retry_started.is_some() {
                     self.fsm.timers.stop_connect_retry();
                 }
@@ -289,7 +287,7 @@ impl Peer {
                 self.fsm.timers.stop_delay_open_timer();
                 self.fsm.timers.set_initial_hold_time(INITIAL_HOLD_TIME);
                 self.fsm.timers.start_hold_timer();
-                self.send_open().await?;
+                self.send_open()?;
             }
 
             // Entering OpenSent - send OPEN message
@@ -297,14 +295,14 @@ impl Peer {
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.set_initial_hold_time(INITIAL_HOLD_TIME);
                 self.fsm.timers.start_hold_timer();
-                self.send_open().await?;
+                self.send_open()?;
             }
 
             // Received OPEN while in Connect with DelayOpen - send OPEN + KEEPALIVE (RFC 4271 Event 20)
             (BgpState::OpenConfirm, FsmEvent::BgpOpenWithDelayOpenTimer(params)) => {
                 self.fsm.timers.stop_connect_retry();
                 self.fsm.timers.stop_delay_open_timer();
-                self.send_open().await?;
+                self.send_open()?;
                 self.enter_open_confirm(params).await?;
             }
 

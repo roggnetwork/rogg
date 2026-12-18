@@ -42,6 +42,10 @@ up, and other peers' routes wait behind at most 4 of its updates.
 Keepalives and timers keep running, and messages left unread still count
 as received for the hold timer.
 
+Each TCP connection has its own read and write tasks. A NOTIFICATION drops
+the messages still waiting and goes out next. We keep trying to send it for
+10 seconds, even after the session is closed.
+
 ## Routes
 
 ### Terms

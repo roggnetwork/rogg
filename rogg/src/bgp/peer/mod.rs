@@ -29,10 +29,10 @@ use crate::bgp::wire::msg_update_types::attr_type_code;
 use crate::bgp::wire::multiprotocol::{Afi, AfiSafi, Safi};
 use crate::bgp::wire::utils::ParserError;
 use crate::conf::bgp::{LlgrConfig, PeerConfig};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::io::Error;
-use std::net::IpAddr;
+use std::io::{Error, ErrorKind};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use std::time::{Duration, Instant};
@@ -40,9 +40,11 @@ use std::time::{Duration, Instant};
 use crate::bgp::metrics;
 use crate::telemetry::{MetricRecord, Unit, Value};
 use collision::PendingConn;
+use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 /// Runtime Graceful Restart state for a peer (RFC 4724)
 #[derive(Debug)]
@@ -463,25 +465,40 @@ pub struct PeerStatistics {
     pub adj_rib_in_count: u64,
 }
 
-/// TCP connection state - only present when connected
-/// Spawns a dedicated read task to avoid tokio::select! cancellation issues
-struct TcpConnection {
-    tx: OwnedWriteHalf,
+/// How long a NOTIFICATION waits for a peer that isn't reading.
+const NOTIFICATION_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A message for the write task.
+enum Outgoing {
+    Message(Vec<u8>),
+    /// Drops the messages still queued and is written last.
+    Notification(Vec<u8>),
+}
+
+/// A TCP connection to the peer. Its own tasks read and write the socket, so
+/// the peer task never waits on it.
+struct PeerConn {
+    /// Messages from the peer.
     msg_rx: mpsc::Receiver<Result<Vec<u8>, ParserError>>,
+    /// Messages to the peer.
+    msg_tx: mpsc::UnboundedSender<Outgoing>,
+    local_addr: Option<SocketAddr>,
+    remote_addr: Option<SocketAddr>,
     /// OPEN we sent on this connection.
     sent_open: Option<OpenMessage>,
     read_task: JoinHandle<()>,
 }
 
-impl Drop for TcpConnection {
+/// The write task ends with the connection, unless it is writing a
+/// NOTIFICATION.
+impl Drop for PeerConn {
     fn drop(&mut self) {
-        // Abort read task when connection is dropped
         self.read_task.abort();
     }
 }
 
-impl TcpConnection {
-    /// Creates a new TcpConnection and spawns a dedicated read task
+impl PeerConn {
+    /// Creates a new PeerConn and spawns its read and write tasks
     ///
     /// The read task runs `read_bgp_message_bytes` in a loop, sending raw bytes to a channel.
     /// This ensures the read operation cannot be cancelled mid-execution by tokio::select!,
@@ -490,31 +507,101 @@ impl TcpConnection {
     fn new(tx: OwnedWriteHalf, mut rx: OwnedReadHalf) -> Self {
         use crate::bgp::wire::msg::read_bgp_message_bytes;
 
-        let (msg_tx, msg_rx) = mpsc::channel(16);
+        let (read_tx, msg_rx) = mpsc::channel(16);
 
         let read_task = tokio::spawn(async move {
             loop {
                 match read_bgp_message_bytes(&mut rx).await {
                     Ok(bytes) => {
-                        if msg_tx.send(Ok(bytes)).await.is_err() {
+                        if read_tx.send(Ok(bytes)).await.is_err() {
                             // Receiver dropped, exit cleanly
                             break;
                         }
                     }
                     Err(e) => {
                         // Send error and exit - connection will be torn down
-                        let _ = msg_tx.send(Err(e)).await;
+                        let _ = read_tx.send(Err(e)).await;
                         break;
                     }
                 }
             }
         });
 
-        TcpConnection {
-            tx,
+        let local_addr = tx.local_addr().ok();
+        let remote_addr = tx.peer_addr().ok();
+        let (msg_tx, outgoing) = mpsc::unbounded_channel();
+        tokio::spawn(write_messages(tx, outgoing));
+
+        PeerConn {
             msg_rx,
+            msg_tx,
+            local_addr,
+            remote_addr,
             sent_open: None,
             read_task,
+        }
+    }
+
+    /// Queue a message for the write task.
+    fn write(&self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.msg_tx
+            .send(Outgoing::Message(bytes))
+            .map_err(|_| Error::new(ErrorKind::BrokenPipe, "write task ended"))
+    }
+
+    /// Send a NOTIFICATION. The messages still queued are dropped, and it is
+    /// written even after the connection is dropped.
+    fn write_notification(&self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.msg_tx
+            .send(Outgoing::Notification(bytes))
+            .map_err(|_| Error::new(ErrorKind::BrokenPipe, "write task ended"))
+    }
+}
+
+/// Write `outgoing` to the socket in order until the connection is dropped. A
+/// NOTIFICATION replaces the messages still queued and is written last.
+async fn write_messages(mut tx: OwnedWriteHalf, mut outgoing: mpsc::UnboundedReceiver<Outgoing>) {
+    let mut queue = VecDeque::new();
+    loop {
+        let bytes = match queue.pop_front() {
+            Some(bytes) => bytes,
+            None => match outgoing.recv().await {
+                Some(Outgoing::Message(bytes)) => bytes,
+                Some(Outgoing::Notification(bytes)) => {
+                    let _ = timeout(NOTIFICATION_WRITE_TIMEOUT, tx.write_all(&bytes)).await;
+                    return;
+                }
+                None => return,
+            },
+        };
+
+        // Keep taking messages while this one is written.
+        let write = tx.write_all(&bytes);
+        tokio::pin!(write);
+        let notification = loop {
+            tokio::select! {
+                written = &mut write => {
+                    if written.is_err() {
+                        return;
+                    }
+                    break None;
+                }
+                msg = outgoing.recv() => match msg {
+                    Some(Outgoing::Message(bytes)) => queue.push_back(bytes),
+                    Some(Outgoing::Notification(bytes)) => break Some(bytes),
+                    None => return,
+                },
+            }
+        };
+
+        // Finish this message, then the NOTIFICATION.
+        if let Some(notification) = notification {
+            let start = Instant::now();
+            if let Ok(Ok(())) = timeout(NOTIFICATION_WRITE_TIMEOUT, &mut write).await {
+                let left = NOTIFICATION_WRITE_TIMEOUT.saturating_sub(start.elapsed());
+                let _ = timeout(left, tx.write_all(&notification)).await;
+            }
+            return;
         }
     }
 }
@@ -530,7 +617,7 @@ pub struct Peer {
     pub statistics: PeerStatistics,
     pub config: PeerConfig,
     /// TCP connection - None when disconnected (Idle/Connect/Active states)
-    conn: Option<TcpConnection>,
+    conn: Option<PeerConn>,
     /// A second connection from the peer, held next to `conn` (collision.rs).
     conn_pending: Option<PendingConn>,
     /// True if `conn` was initiated by us (dialed), false if accepted.
@@ -1162,7 +1249,7 @@ pub mod test_helpers {
             addr: addr.ip(),
             port: addr.port(),
             fsm: Fsm::with_state(state, false),
-            conn: Some(TcpConnection::new(tcp_tx, tcp_rx)),
+            conn: Some(PeerConn::new(tcp_tx, tcp_rx)),
             conn_pending: None,
             conn_dialed: false,
             asn: Some(65001),

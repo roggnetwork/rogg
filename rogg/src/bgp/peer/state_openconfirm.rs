@@ -59,7 +59,7 @@ impl Peer {
             }
 
             (BgpState::OpenConfirm, FsmEvent::KeepaliveTimerExpires) => {
-                self.send_keepalive().await?;
+                self.send_keepalive()?;
             }
 
             (BgpState::Established, FsmEvent::BgpKeepaliveReceived) => {
@@ -82,8 +82,8 @@ impl Peer {
                 if let (Some(sent_open), Some(received_open), Some(conn)) =
                     (&self.sent_open, &self.received_open, &self.conn)
                 {
-                    if let (Ok(local_addr), Ok(remote_addr)) =
-                        (conn.tx.local_addr(), conn.tx.peer_addr())
+                    if let (Some(local_addr), Some(remote_addr)) =
+                        (conn.local_addr, conn.remote_addr)
                     {
                         let _ = self.server_tx.send(ServerOp::PeerConnectionInfo {
                             peer_ip: self.addr,
