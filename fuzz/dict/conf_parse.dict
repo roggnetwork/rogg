@@ -1,5 +1,5 @@
 # Keywords for conf_parse. Regenerate after config changes:
-#   grep -ohE '"[a-z][a-z0-9-]{1,40}"' rogg/src/conf/language*.rs | sort -u
+#   grep -ohE '"[a-z][a-z0-9-]{1,40}"' ggrt/src/conf/language*.rs | sort -u
 "accept"
 "action"
 "add-path-send"

@@ -15,7 +15,7 @@ if ! command -v cross &> /dev/null; then
 fi
 
 VERSION=$1
-BINS="rogg-bgpd ggsh"
+BINS="ggbgpd ggsh"
 RELEASE_DIR="release/$VERSION"
 mkdir -p "$RELEASE_DIR"
 
@@ -26,8 +26,8 @@ build_and_package() {
     # so cached build-script binaries must not be shared between targets.
     local TARGET_DIR="target/cross/$TARGET"
 
-    echo "Building rogg $VERSION for $PLATFORM..."
-    CARGO_TARGET_DIR="$TARGET_DIR" cross build --release --target "$TARGET" --bin rogg-bgpd --bin ggsh
+    echo "Building ggrt $VERSION for $PLATFORM..."
+    CARGO_TARGET_DIR="$TARGET_DIR" cross build --release --target "$TARGET" --bin ggbgpd --bin ggsh
 
     # Strip binaries (skip for FreeBSD)
     if [[ "$TARGET" != *"freebsd"* ]]; then
@@ -37,7 +37,7 @@ build_and_package() {
     fi
 
     # Package
-    ARCHIVE_NAME="rogg-$VERSION-$PLATFORM"
+    ARCHIVE_NAME="ggrt-$VERSION-$PLATFORM"
     ARCHIVE_FILE="$RELEASE_DIR/$ARCHIVE_NAME.tar.gz"
 
     mkdir -p "$ARCHIVE_NAME"

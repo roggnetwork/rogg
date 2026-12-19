@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Docker image for rogg
+# Build Docker image for ggrt
 #
 # Usage:
 # # builds for host platform (auto-detected)
@@ -52,7 +52,7 @@ fi
 # Verify required tarballs exist
 MISSING=()
 for arch in "${TARBALLS_NEEDED[@]}"; do
-  if [ ! -f "$RELEASE_DIR/rogg-$VERSION-$arch.tar.gz" ]; then
+  if [ ! -f "$RELEASE_DIR/ggrt-$VERSION-$arch.tar.gz" ]; then
     MISSING+=("$arch")
   fi
 done
@@ -60,7 +60,7 @@ done
 if [ ${#MISSING[@]} -gt 0 ]; then
   echo "Error: Missing release tarballs in $RELEASE_DIR:"
   for arch in "${MISSING[@]}"; do
-    echo "  - rogg-$VERSION-$arch.tar.gz"
+    echo "  - ggrt-$VERSION-$arch.tar.gz"
   done
   echo "Run ./script/build.sh $VERSION [target] first"
   exit 1
@@ -73,7 +73,7 @@ trap "rm -rf $BUILD_CONTEXT" EXIT
 # Copy Dockerfile and required tarballs to build context
 cp "$SCRIPT_DIR/Dockerfile" "$BUILD_CONTEXT/"
 for arch in "${TARBALLS_NEEDED[@]}"; do
-  cp "$RELEASE_DIR/rogg-$VERSION-$arch.tar.gz" "$BUILD_CONTEXT/"
+  cp "$RELEASE_DIR/ggrt-$VERSION-$arch.tar.gz" "$BUILD_CONTEXT/"
 done
 
 # Count platforms (check for comma)
@@ -93,8 +93,8 @@ if [[ "$PLATFORM" == *","* ]]; then
 
   docker buildx build \
     --platform "$PLATFORM" \
-    -t roggnetwork/rogg:"$VERSION" \
-    -t roggnetwork/rogg:latest \
+    -t roggnet/ggrt:"$VERSION" \
+    -t roggnet/ggrt:latest \
     --build-arg VERSION="$VERSION" \
     "$BUILD_CONTEXT"
 
@@ -106,8 +106,8 @@ else
 
   docker buildx build \
     --platform "$PLATFORM" \
-    -t roggnetwork/rogg:"$VERSION" \
-    -t roggnetwork/rogg:latest \
+    -t roggnet/ggrt:"$VERSION" \
+    -t roggnet/ggrt:latest \
     --build-arg VERSION="$VERSION" \
     --load \
     "$BUILD_CONTEXT"
@@ -116,5 +116,5 @@ fi
 echo ""
 echo "Build complete!"
 if [[ "$PLATFORM" != *","* ]]; then
-  echo "Test with: docker run --rm roggnetwork/rogg:$VERSION rogg-bgpd --version"
+  echo "Test with: docker run --rm roggnet/ggrt:$VERSION ggbgpd --version"
 fi

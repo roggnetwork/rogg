@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,22 +13,22 @@
 // limitations under the License.
 
 // A BGP message body under any session format. Input: byte 0 = format
-// flags (rogg_fuzz::format), byte 1 = message type, rest = body.
+// flags (ggrt_fuzz::format), byte 1 = message type, rest = body.
 //
-// Checks, for a message rogg accepts:
-// - it serializes, rogg accepts the result, and serializing that again gives
-//   the same bytes (what rogg sends is what it means);
+// Checks, for a message ggrt accepts:
+// - it serializes, ggrt accepts the result, and serializing that again gives
+//   the same bytes (what ggrt sends is what it means);
 // - an UPDATE means the same routes and attributes after the round trip;
-// - its unicast NLRI match an independent decoder (rogg_fuzz::decode_update),
+// - its unicast NLRI match an independent decoder (ggrt_fuzz::decode_update),
 //   and NLRI of other SAFIs never show up as unicast routes;
 // - a message that fit in 4096 bytes still does (RFC 8654).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::table::{Path, RouteSource};
-use rogg::bgp::wire::msg::{BgpMessage, MessageFormat};
-use rogg::bgp::wire::msg_update::{NlriField, UpdateMessage};
-use rogg_fuzz::{check, decode_update, full, hex, prefix_set};
+use ggrt::bgp::table::{Path, RouteSource};
+use ggrt::bgp::wire::msg::{BgpMessage, MessageFormat};
+use ggrt::bgp::wire::msg_update::{NlriField, UpdateMessage};
+use ggrt_fuzz::{check, decode_update, full, hex, prefix_set};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -134,7 +134,7 @@ fn update_checks(fmt: MessageFormat, body: &[u8], first: &UpdateMessage, second:
     check!(
         "nlri-mismatch",
         as_sent || treat_as_withdraw,
-        "rogg read withdrawn {withdrawn:?} announced {announced:?}, the wire has withdrawn {:?} announced {:?}",
+        "ggrt read withdrawn {withdrawn:?} announced {announced:?}, the wire has withdrawn {:?} announced {:?}",
         expected.withdrawn,
         expected.announced
     );
@@ -144,7 +144,7 @@ fuzz_target!(|data: &[u8]| {
     if data.len() < 2 || data.len() > 65535 - 19 + 2 {
         return;
     }
-    let fmt = rogg_fuzz::format(data[0]);
+    let fmt = ggrt_fuzz::format(data[0]);
     let msg_type = data[1];
     let body = &data[2..];
     let input = full(msg_type, body);
@@ -171,7 +171,7 @@ fuzz_target!(|data: &[u8]| {
     check!(
         "reparse",
         again.is_ok(),
-        "rogg rejects its own serialization: {:?}\nformat: {:?}\nfirst parse: {:?}\nserialized: {}",
+        "ggrt rejects its own serialization: {:?}\nformat: {:?}\nfirst parse: {:?}\nserialized: {}",
         again.as_ref().err(),
         fmt,
         msg,

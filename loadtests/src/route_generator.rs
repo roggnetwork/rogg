@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use ggrt::bgp::rpki::vrp::RpkiValidation;
+use ggrt::bgp::table::{rank_paths, Path, PathAttrs, RouteSource};
+use ggrt::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
+use ggrt::net::{IpNetwork, Ipv4Net};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use rogg::bgp::rpki::vrp::RpkiValidation;
-use rogg::bgp::table::{rank_paths, Path, PathAttrs, RouteSource};
-use rogg::bgp::wire::msg_update::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
-use rogg::net::{IpNetwork, Ipv4Net};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bgp_handshake;
-use rogg::bgp::wire::msg::{AfiSafiMask, BgpMessage, MessageFormat};
+use ggrt::bgp::wire::msg::{AfiSafiMask, BgpMessage, MessageFormat};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ pub async fn run_receiver(
     };
 
     loop {
-        match rogg::bgp::wire::msg::read_bgp_message(
+        match ggrt::bgp::wire::msg::read_bgp_message(
             &mut stream,
             MessageFormat {
                 use_4byte_asn: false,

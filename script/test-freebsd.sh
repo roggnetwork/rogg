@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
 # Lint runs on Linux.
-cargo build --bin rogg-bgpd --bin ggsh
+cargo build --bin ggbgpd --bin ggsh
 cargo nextest run --workspace --exclude loadtests --no-fail-fast
-cargo build --release --bin rogg-bgpd --bin ggsh
+cargo build --release --bin ggbgpd --bin ggsh
 ./systests/basic.sh
 ./systests/ggsh.sh

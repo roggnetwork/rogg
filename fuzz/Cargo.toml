@@ -1,7 +1,7 @@
-# Fuzz targets for rogg (cargo-fuzz). See docs/content/testing.md, "Fuzzing".
+# Fuzz targets for ggrt (cargo-fuzz). See docs/testing.md, "Fuzzing".
 # Own workspace: needs nightly to run, so it stays out of the main build.
 [package]
-name = "rogg-fuzz"
+name = "ggrt-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -10,7 +10,7 @@ edition = "2021"
 cargo-fuzz = true
 
 [lib]
-name = "rogg_fuzz"
+name = "ggrt_fuzz"
 path = "src/lib.rs"
 
 [dependencies]
@@ -18,7 +18,7 @@ arbitrary = { version = "1", features = ["derive"] }
 bgpkit-parser = { version = "0.25", default-features = false, features = ["parser"] }
 bytes = "1"
 libfuzzer-sys = "0.4"
-rogg = { path = "../rogg" }
+ggrt = { path = "../ggrt" }
 tokio = { version = "1", features = ["full"] }
 
 [workspace]

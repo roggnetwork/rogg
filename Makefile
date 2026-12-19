@@ -1,4 +1,4 @@
-.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux test-freebsd ci docs docs-build docs-deploy
+.PHONY: all build clean run test fmt fuzz setup loadtest lint build-docker systest systest-ggsh systest-linux test-freebsd ci site site-build site-deploy
 
 all: setup
 	cargo build --release
@@ -31,17 +31,17 @@ lint: setup
 
 test: lint
 	command -v cargo-nextest >/dev/null || cargo install cargo-nextest --locked
-	cargo build --bin rogg-bgpd --bin ggsh
+	cargo build --bin ggbgpd --bin ggsh
 	cargo nextest run --workspace --exclude loadtests --no-fail-fast
 	cargo test --manifest-path fuzz/Cargo.toml --target-dir target --lib
-	cargo build --release --bin rogg-bgpd --bin ggsh
+	cargo build --release --bin ggbgpd --bin ggsh
 	./systests/basic.sh
 	./systests/ggsh.sh
 
 # Everything CI runs: make test plus the Linux system tests (needs sudo).
 ci: test systest-linux
 
-# FreeBSD CI tests in the Lima VM "freebsd" (see docs/content/contributing.md).
+# FreeBSD CI tests in the Lima VM "freebsd" (see docs/contributing.md).
 test-freebsd:
 	./script/test-freebsd-lima.sh
 
@@ -59,29 +59,29 @@ endif
 		$$(f=fuzz/dict/$(target).dict; [ -f $$f ] || f=fuzz/dict/bgp.dict; case $(target) in bgp_*|session|conf_parse) echo -dict=$$f;; esac)
 
 loadtest: setup
-	@echo "Building rogg-bgpd and running load tests..."
-	cargo build --bin rogg-bgpd --release
+	@echo "Building ggbgpd and running load tests..."
+	cargo build --bin ggbgpd --release
 	cargo test -p loadtests --release -- --nocapture --test-threads=1
 
 systest: setup
-	cargo build --release --bin rogg-bgpd --bin ggsh
+	cargo build --release --bin ggbgpd --bin ggsh
 	./systests/basic.sh
 
 systest-ggsh: setup
-	cargo build --release --bin rogg-bgpd --bin ggsh
+	cargo build --release --bin ggbgpd --bin ggsh
 	./systests/ggsh.sh
 
 systest-linux: setup
-	cargo build --release --bin rogg-bgpd --bin ggsh
+	cargo build --release --bin ggbgpd --bin ggsh
 	sudo CARGO_TARGET_DIR="$$CARGO_TARGET_DIR" ./systests/linux.sh
 
-# Preview the docs site at http://localhost:1313 (needs hugo and go).
-docs:
-	hugo server --source docs
+# Preview ggrt.roggnet.com at http://localhost:1313 (needs hugo and go).
+site:
+	hugo server --source site
 
-docs-build:
-	hugo --source docs --minify
+site-build:
+	hugo --source site --minify
 
-# Publish docs.roggnetwork.com. Without ref, the latest release.
-docs-deploy:
-	gh workflow run docs.yml $(if $(ref),-f ref=$(ref))
+# Publish ggrt.roggnet.com. Without ref, the latest release.
+site-deploy:
+	gh workflow run site.yml $(if $(ref),-f ref=$(ref))

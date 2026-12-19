@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,11 +13,11 @@
 // limitations under the License.
 
 //! Shared code for the fuzz targets: input formats, named checks and an
-//! UPDATE decoder written independently of rogg's, used as an oracle.
+//! UPDATE decoder written independently of ggrt's, used as an oracle.
 
-use rogg::bgp::wire::msg::{AfiSafiMask, MessageFormat, BGP_MARKER};
-use rogg::bgp::wire::msg_update_types::Nlri;
-use rogg::net::IpNetwork;
+use ggrt::bgp::wire::msg::{AfiSafiMask, MessageFormat, BGP_MARKER};
+use ggrt::bgp::wire::msg_update_types::Nlri;
+use ggrt::net::IpNetwork;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::OnceLock;
@@ -124,7 +124,7 @@ impl Prefix {
         }
     }
 
-    pub fn from_rogg(nlri: &Nlri) -> Self {
+    pub fn from_ggrt(nlri: &Nlri) -> Self {
         match nlri.prefix {
             IpNetwork::V4(net) => {
                 Prefix::new(1, net.prefix_length, &net.addr.octets(), nlri.path_id)
@@ -137,10 +137,10 @@ impl Prefix {
 }
 
 pub fn prefix_set(nlri: &[Nlri]) -> HashSet<Prefix> {
-    nlri.iter().map(Prefix::from_rogg).collect()
+    nlri.iter().map(Prefix::from_ggrt).collect()
 }
 
-/// NLRI of an UPDATE, decoded without rogg.
+/// NLRI of an UPDATE, decoded without ggrt.
 #[derive(Debug, Default)]
 pub struct Decoded {
     /// IPv4/IPv6 unicast withdrawals (classic field and MP_UNREACH_NLRI).
@@ -192,7 +192,7 @@ fn split_u16(buf: &[u8]) -> Option<(usize, &[u8])> {
 }
 
 /// Decodes the unicast NLRI of an UPDATE body. None if the layout is
-/// malformed. Like rogg, ignores classic NLRI when there are no attributes.
+/// malformed. Like ggrt, ignores classic NLRI when there are no attributes.
 pub fn decode_update(body: &[u8], add_path: bool) -> Option<Decoded> {
     let mut decoded = Decoded::default();
     let (wlen, rest) = split_u16(body)?;

@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,14 +19,14 @@ use crate::utils::{
     BgpdProcess,
 };
 use crate::{create_update_message, generate_test_routes};
-use rogg::bgp::grpc::proto::{AddPeerRequest, SessionConfig, SetPolicyAssignmentRequest};
-use rogg::bgp::wire::msg::{
+use ggrt::bgp::grpc::proto::{AddPeerRequest, SessionConfig, SetPolicyAssignmentRequest};
+use ggrt::bgp::wire::msg::{
     read_bgp_message, read_bgp_message_bytes, AfiSafiMask, BgpMessage, Message, MessageFormat,
 };
-use rogg::bgp::wire::msg_keepalive::KeepaliveMessage;
-use rogg::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
-use rogg::bgp::wire::msg_update_types::Origin;
-use rogg::net::IpNetwork;
+use ggrt::bgp::wire::msg_keepalive::KeepaliveMessage;
+use ggrt::bgp::wire::msg_route_refresh::RouteRefreshSubtype;
+use ggrt::bgp::wire::msg_update_types::Origin;
+use ggrt::net::IpNetwork;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;

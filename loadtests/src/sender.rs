@@ -14,8 +14,8 @@
 
 use crate::route_generator::PeerRoute;
 use crate::{bgp_handshake, create_update_message};
-use rogg::bgp::wire::msg_update::Origin;
-use rogg::net::IpNetwork;
+use ggrt::bgp::wire::msg_update::Origin;
+use ggrt::net::IpNetwork;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};

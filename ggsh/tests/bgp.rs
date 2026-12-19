@@ -19,8 +19,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use common::{poll_until_ok, Rogg};
-use rogg::bgp::grpc::proto::{
+use common::{poll_until_ok, Ggrt};
+use ggrt::bgp::grpc::proto::{
     add_route_request, extended_community, AddIpRouteRequest, AddRouteRequest, ExtendedCommunity,
     LargeCommunity, Origin, SessionConfig,
 };
@@ -53,12 +53,12 @@ const SEED_EMPTY: &str = "service bgp {
 /// Run `cmd` through all three invocation modes and assert each output
 /// contains every expected substring. Modes: one-shot (`ggsh show ...`),
 /// piped (`echo ... | ggsh`), interactive (PTY-attached prompt).
-fn assert_all_modes(rogg: &Rogg, cmd: &str, expected: &[&str]) {
+fn assert_all_modes(ggrt: &Ggrt, cmd: &str, expected: &[&str]) {
     let args: Vec<&str> = cmd.split_whitespace().collect();
     let outs = [
-        ("one-shot", rogg.ggsh_cmd(&args)),
-        ("piped", rogg.ggsh(&format!("{}\n", cmd))),
-        ("interactive", rogg.ggsh_pty_run(cmd)),
+        ("one-shot", ggrt.ggsh_cmd(&args)),
+        ("piped", ggrt.ggsh(&format!("{}\n", cmd))),
+        ("interactive", ggrt.ggsh_pty_run(cmd)),
     ];
     for (mode, out) in &outs {
         for substr in expected {
@@ -78,7 +78,7 @@ fn assert_all_modes(rogg: &Rogg, cmd: &str, expected: &[&str]) {
 /// tonic's 4 MB unary decode limit.
 #[tokio::test]
 async fn show_bgp_large_table() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
     let num_routes: u32 = 4000;
     let large_communities: Vec<LargeCommunity> = (0..200)
         .map(|i| LargeCommunity {
@@ -98,7 +98,7 @@ async fn show_bgp_large_table() {
             }))),
         })
         .collect();
-    let added = rogg.client.add_route_stream(routes).await.unwrap();
+    let added = ggrt.client.add_route_stream(routes).await.unwrap();
     assert_eq!(added, num_routes as u64);
 
     let summary = format!("RIB entries {}, {} paths", num_routes, num_routes);
@@ -112,34 +112,34 @@ async fn show_bgp_large_table() {
         (&["show", "bgp", "routes", "ipv4"], "10.15.159.0/24"),
     ];
     for (args, expected) in cases {
-        let out = rogg.ggsh_cmd(args);
+        let out = ggrt.ggsh_cmd(args);
         assert!(out.contains(expected), "{:?} missing {:?}", args, expected);
     }
 }
 
 #[tokio::test]
 async fn show_version() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
-    assert_all_modes(&rogg, "show version", &["ggsh"]);
+    let ggrt = Ggrt::new(SEED_WITH_PEER).await;
+    assert_all_modes(&ggrt, "show version", &["ggsh"]);
 }
 
 #[tokio::test]
 async fn show_bgp_summary() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
-    assert_all_modes(&rogg, "show bgp summary", &["BGP router listening"]);
+    let ggrt = Ggrt::new(SEED_WITH_PEER).await;
+    assert_all_modes(&ggrt, "show bgp summary", &["BGP router listening"]);
 }
 
 #[tokio::test]
 async fn show_bgp_peers() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
-    assert_all_modes(&rogg, "show bgp peers", &["edge1", "192.0.2.1"]);
+    let ggrt = Ggrt::new(SEED_WITH_PEER).await;
+    assert_all_modes(&ggrt, "show bgp peers", &["edge1", "192.0.2.1"]);
 }
 
 #[tokio::test]
 async fn show_bgp_peer() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
+    let ggrt = Ggrt::new(SEED_WITH_PEER).await;
     assert_all_modes(
-        &rogg,
+        &ggrt,
         "show bgp peers edge1",
         &[
             "Address:        192.0.2.1",
@@ -148,15 +148,15 @@ async fn show_bgp_peer() {
             "Tunnel Encap:   accept in, filter out",
         ],
     );
-    assert_all_modes(&rogg, "show bgp peers 192.0.2.1", &["Peer: edge1", "65043"]);
+    assert_all_modes(&ggrt, "show bgp peers 192.0.2.1", &["Peer: edge1", "65043"]);
 }
 
 #[tokio::test]
 async fn show_bgp_routes() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
+    let ggrt = Ggrt::new(SEED_WITH_PEER).await;
     // No assertion on content -- empty RIB, just verify the command runs
     // cleanly in every mode (the harness asserts exit 0).
-    assert_all_modes(&rogg, "show bgp routes", &[]);
+    assert_all_modes(&ggrt, "show bgp routes", &[]);
 }
 
 /// The Encapsulation extended community shows its tunnel type by name for
@@ -164,7 +164,7 @@ async fn show_bgp_routes() {
 /// Encapsulation attribute gets a line.
 #[tokio::test]
 async fn show_bgp_routes_encapsulation() {
-    let rogg = Rogg::new(
+    let ggrt = Ggrt::new(
         "service bgp {
   asn 65000
   router-id 5.5.5.5
@@ -206,9 +206,9 @@ async fn show_bgp_routes_encapsulation() {
             }))),
         })
         .collect();
-    rogg.client.add_route_stream(routes).await.unwrap();
+    ggrt.client.add_route_stream(routes).await.unwrap();
     assert_all_modes(
-        &rogg,
+        &ggrt,
         "show bgp routes",
         &[
             "10.1.0.0/16",
@@ -224,8 +224,8 @@ async fn show_bgp_routes_encapsulation() {
 
 #[tokio::test]
 async fn running_config_round_trips() {
-    let rogg = Rogg::new(SEED_WITH_PEER).await;
-    let cfg = rogg.running_config().await;
+    let ggrt = Ggrt::new(SEED_WITH_PEER).await;
+    let cfg = ggrt.running_config().await;
     assert_eq!(cfg.asn, 65042);
 }
 
@@ -233,17 +233,17 @@ async fn running_config_round_trips() {
 /// removes it on SIGTERM. ggsh then fails and names the socket.
 #[tokio::test]
 async fn daemon_removes_socket_on_shutdown() {
-    let mut rogg = Rogg::new(SEED_EMPTY).await;
-    let mode = fs::metadata(rogg.grpc_socket())
+    let mut ggrt = Ggrt::new(SEED_EMPTY).await;
+    let mode = fs::metadata(ggrt.grpc_socket())
         .unwrap()
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o660);
 
-    assert!(rogg.stop().success());
-    assert!(!rogg.grpc_socket().exists());
+    assert!(ggrt.stop().success());
+    assert!(!ggrt.grpc_socket().exists());
 
-    let out = rogg
+    let out = ggrt
         .ggsh_command()
         .args(["show", "bgp", "summary"])
         .output()
@@ -251,7 +251,7 @@ async fn daemon_removes_socket_on_shutdown() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&rogg.grpc_socket().display().to_string()),
+        stderr.contains(&ggrt.grpc_socket().display().to_string()),
         "{}",
         stderr
     );
@@ -260,8 +260,8 @@ async fn daemon_removes_socket_on_shutdown() {
 /// Type `exit` at the interactive prompt and the ggsh process exits cleanly.
 #[tokio::test]
 async fn test_interactive_exit() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-    let (mut pty, mut child) = rogg.ggsh_pty();
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
+    let (mut pty, mut child) = ggrt.ggsh_pty();
 
     // Drain output so ggsh doesn't block on a full PTY buffer (small on BSD).
     let mut reader = pty.try_clone().expect("dup pty");
@@ -287,9 +287,9 @@ async fn test_interactive_exit() {
 
 #[tokio::test]
 async fn configure_peer_lifecycle() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
 
-    rogg.ggsh(
+    ggrt.ggsh(
         "configure
 service bgp
 peer edge10 addr 192.0.2.10
@@ -298,29 +298,29 @@ commit
 ",
     );
 
-    let cfg = rogg.read_rogg_conf();
+    let cfg = ggrt.read_ggrt_conf();
     assert!(
         cfg.peers
             .iter()
             .any(|p| p.name == "edge10" && p.addr == "192.0.2.10"),
-        "peer not in rogg.conf: {:?}",
+        "peer not in ggrt.conf: {:?}",
         cfg.peers
     );
-    let peers = rogg.client.get_peers().await.unwrap();
+    let peers = ggrt.client.get_peers().await.unwrap();
     assert!(
         peers.iter().any(|p| p.addr == "192.0.2.10"),
         "peer not in running: {:?}",
         peers
     );
 
-    rogg.ggsh(
+    ggrt.ggsh(
         "configure
 service bgp
 peer edge10 remote-as 65100
 commit
 ",
     );
-    let cfg = rogg.read_rogg_conf();
+    let cfg = ggrt.read_ggrt_conf();
     let peer = cfg
         .peers
         .iter()
@@ -328,16 +328,16 @@ commit
         .expect("peer present");
     assert_eq!(peer.asn, Some(65100));
 
-    rogg.ggsh(
+    ggrt.ggsh(
         "configure
 service bgp
 unset peer edge10
 commit
 ",
     );
-    let cfg = rogg.read_rogg_conf();
+    let cfg = ggrt.read_ggrt_conf();
     assert!(cfg.peers.is_empty(), "peer still present: {:?}", cfg.peers);
-    let peers = rogg.client.get_peers().await.unwrap();
+    let peers = ggrt.client.get_peers().await.unwrap();
     assert!(
         !peers.iter().any(|p| p.addr == "192.0.2.10"),
         "peer still running: {:?}",
@@ -347,10 +347,10 @@ commit
 
 #[tokio::test]
 async fn configure_exit_discards() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-    let before = fs::read_to_string(rogg.config_path()).unwrap();
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
+    let before = fs::read_to_string(ggrt.config_path()).unwrap();
 
-    rogg.ggsh(
+    ggrt.ggsh(
         "configure
 service bgp
 peer 192.0.2.20 remote-as 65043
@@ -359,18 +359,18 @@ exit
 ",
     );
 
-    let after = fs::read_to_string(rogg.config_path()).unwrap();
-    assert_eq!(before, after, "exit must not touch rogg.conf");
-    assert!(rogg.client.get_peers().await.unwrap().is_empty());
+    let after = fs::read_to_string(ggrt.config_path()).unwrap();
+    assert_eq!(before, after, "exit must not touch ggrt.conf");
+    assert!(ggrt.client.get_peers().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn configure_rejects_invalid() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
 
     // Bad value -> grammar rejects it -> candidate untouched. We then
     // `exit` instead of `commit` so the candidate is discarded.
-    let out = rogg.ggsh(
+    let out = ggrt.ggsh(
         "configure
 service bgp
 peer 192.0.2.30 remote-as not-a-number
@@ -387,15 +387,15 @@ exit
 
     // The bogus peer was never parsed, so the on-disk and running configs
     // both stay peer-free.
-    assert!(rogg.read_rogg_conf().peers.is_empty());
-    assert!(rogg.client.get_peers().await.unwrap().is_empty());
+    assert!(ggrt.read_ggrt_conf().peers.is_empty());
+    assert!(ggrt.client.get_peers().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn imperative_call_saves() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
 
-    rogg.client
+    ggrt.client
         .add_peer(
             "192.0.2.40".into(),
             Some(SessionConfig {
@@ -406,7 +406,7 @@ async fn imperative_call_saves() {
         .await
         .expect("add_peer");
 
-    let cfg = rogg.read_rogg_conf();
+    let cfg = ggrt.read_ggrt_conf();
     assert!(
         cfg.peers.iter().any(|p| p.addr == "192.0.2.40"),
         "peer not persisted: {:?}",
@@ -423,9 +423,9 @@ async fn config_write_keeps_other_blocks() {
     let tail = "\n# end\n";
     let own_lines = "  router-id 5.5.5.5\n  # our AS\n  asn 65000 # public\n";
     let bgp = SEED_EMPTY.replace("  asn 65000\n  router-id 5.5.5.5\n", own_lines);
-    let rogg = Rogg::new(&format!("{}{}{}", head, bgp, tail)).await;
+    let ggrt = Ggrt::new(&format!("{}{}{}", head, bgp, tail)).await;
 
-    rogg.client
+    ggrt.client
         .add_peer(
             "192.0.2.80".into(),
             Some(SessionConfig {
@@ -436,7 +436,7 @@ async fn config_write_keeps_other_blocks() {
         .await
         .expect("add_peer");
 
-    rogg.ggsh(
+    ggrt.ggsh(
         "configure
 service bgp
 peer p81 addr 192.0.2.81
@@ -445,7 +445,7 @@ commit
 ",
     );
 
-    let text = fs::read_to_string(rogg.config_path()).unwrap();
+    let text = fs::read_to_string(ggrt.config_path()).unwrap();
     assert!(text.starts_with(head), "{}", text);
     assert!(text.ends_with(tail), "{}", text);
     assert!(text.contains(own_lines), "{}", text);
@@ -457,34 +457,34 @@ commit
 /// A config larger than gRPC's 4 MiB message limit goes through in chunks.
 #[tokio::test]
 async fn apply_config_hashes() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
-    let start = rogg.client.get_config().await.unwrap();
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
+    let start = ggrt.client.get_config().await.unwrap();
 
     let trunk = SEED_EMPTY.trim_end_matches("}\n");
     let text_a = format!(
         "{}  peer a {{ addr 192.0.2.50\n remote-as 65060 }}\n}}\n",
         trunk
     );
-    let hash_a = rogg
+    let hash_a = ggrt
         .client
         .apply_config(text_a, Some(start.hash.clone()))
         .await
         .unwrap();
     assert_ne!(hash_a, start.hash);
-    assert_eq!(rogg.client.get_config().await.unwrap().hash, hash_a);
+    assert_eq!(ggrt.client.get_config().await.unwrap().hash, hash_a);
 
     let text_b = format!(
         "{}  peer b {{ addr 192.0.2.51\n remote-as 65061 }}\n}}\n",
         trunk
     );
-    let err = rogg
+    let err = ggrt
         .client
         .apply_config(text_b, Some(start.hash))
         .await
         .expect_err("stale expected hash");
     assert_eq!(err.code(), Code::Aborted, "{}", err.message());
-    let addrs: Vec<String> = rogg
-        .read_rogg_conf()
+    let addrs: Vec<String> = ggrt
+        .read_ggrt_conf()
         .peers
         .into_iter()
         .map(|p| p.addr)
@@ -498,8 +498,8 @@ async fn apply_config_hashes() {
     }
     let big = format!("{}  prefix-list big {{\n{}  }}\n}}\n", trunk, entries);
     assert!(big.len() > 4 * 1024 * 1024);
-    rogg.client.apply_config(big.clone(), None).await.unwrap();
-    let got = rogg.client.get_config().await.unwrap();
+    ggrt.client.apply_config(big.clone(), None).await.unwrap();
+    let got = ggrt.client.get_config().await.unwrap();
     assert_eq!(got.text.matches("/32").count(), 260_000);
 }
 
@@ -507,9 +507,9 @@ async fn apply_config_hashes() {
 /// commands on the new config and shows the diff. The next commit applies.
 #[tokio::test]
 async fn configure_commit_conflict() {
-    let rogg = Rogg::new(SEED_EMPTY).await;
+    let ggrt = Ggrt::new(SEED_EMPTY).await;
 
-    let mut ggsh = rogg.ggsh_spawn(
+    let mut ggsh = ggrt.ggsh_spawn(
         "configure
 service bgp
 peer edge60 addr 192.0.2.60
@@ -526,7 +526,7 @@ show candidate
         out.extend_from_slice(&buf[..read]);
     }
 
-    rogg.client
+    ggrt.client
         .add_peer(
             "192.0.2.70".into(),
             Some(SessionConfig {
@@ -552,8 +552,8 @@ show candidate
     let out = String::from_utf8_lossy(&out);
     assert!(stderr.contains("config changed"), "stderr: {}", stderr);
     assert!(out.contains("+ "), "expected a diff, got: {}", out);
-    let mut addrs: Vec<String> = rogg
-        .read_rogg_conf()
+    let mut addrs: Vec<String> = ggrt
+        .read_ggrt_conf()
         .peers
         .into_iter()
         .map(|p| p.addr)
