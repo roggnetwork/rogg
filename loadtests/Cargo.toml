@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rogg = { path = "../rogg" }
+ggrt = { path = "../ggrt" }
 tokio.workspace = true
 tokio-stream = "0.1"
 tonic.workspace = true

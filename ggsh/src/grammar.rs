@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rogg::conf::language_bgp::{
+use ggrt::conf::language_bgp::{
     BgpLsKey, BmpServerKey, FamilyDirectiveKey, PeerKey, PolicyRuleKey, RpkiCacheKey, TopKey,
     ValueKind,
 };
@@ -442,7 +442,7 @@ fn telemetry_subtree() -> Node {
         Node::keyword("cloudwatch-emf", "Emit metrics as CloudWatch EMF log lines").children(vec![
             Node::keyword("namespace", "CloudWatch namespace").children(vec![Node::arg(
                 "<namespace>",
-                "Namespace (e.g. Rogg/Bgpgg)",
+                "Namespace (e.g. Ggrt/Bgp)",
                 ValueKind::String,
             )
             .cmd(Command::SetTelemetryCloudwatchEmf)]),

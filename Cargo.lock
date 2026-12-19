@@ -1038,12 +1038,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ggrt"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "prost",
+ "regex",
+ "russh",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "tower 0.4.13",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ggsh"
 version = "0.8.0"
 dependencies = [
+ "ggrt",
  "libc",
  "prost",
- "rogg",
  "rustyline",
  "tokio",
  "tonic",
@@ -1540,10 +1564,10 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "loadtests"
 version = "0.8.0"
 dependencies = [
+ "ggrt",
  "libc",
  "prost",
  "rand 0.8.6",
- "rogg",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -2221,30 +2245,6 @@ checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
 dependencies = [
  "hmac",
  "subtle",
-]
-
-[[package]]
-name = "rogg"
-version = "0.8.0"
-dependencies = [
- "chrono",
- "clap",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "prost",
- "regex",
- "russh",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "tonic",
- "tonic-build",
- "tower 0.4.13",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

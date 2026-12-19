@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,16 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// rogg.conf text. The parser must reject bad input, never panic; printing
+// ggrt.conf text. The parser must reject bad input, never panic; printing
 // a parsed config and parsing it again gives the same config (the daemon
-// rewrites rogg.conf this way); building the BGP config must not panic, and
+// rewrites ggrt.conf this way); building the BGP config must not panic, and
 // the printed text must build exactly when the original does.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::conf::bgp::BgpConfig;
-use rogg::conf::language::parse;
-use rogg_fuzz::check;
+use ggrt::conf::bgp::BgpConfig;
+use ggrt::conf::language::parse;
+use ggrt_fuzz::check;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {

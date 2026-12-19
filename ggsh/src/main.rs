@@ -24,7 +24,7 @@ mod util;
 use std::collections::HashMap;
 use std::process;
 
-use rogg::conf::fs::{default_socket_path, system_socket_path};
+use ggrt::conf::fs::{default_socket_path, system_socket_path};
 use shell::{Service, Shell};
 
 #[tokio::main]
@@ -61,8 +61,8 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
 
     let bgp_addr = bgp_addr.unwrap_or_else(|| {
         // The user's own daemon first, then the system one.
-        let mut sockets = vec![default_socket_path("rogg-bgpd")];
-        let system = system_socket_path("rogg-bgpd");
+        let mut sockets = vec![default_socket_path("ggbgpd")];
+        let system = system_socket_path("ggbgpd");
         if !sockets.contains(&system) {
             sockets.push(system);
         }
@@ -74,7 +74,7 @@ fn parse_args() -> (HashMap<Service, String>, Option<Vec<String>>) {
                     .map(|socket| socket.display().to_string())
                     .collect();
                 eprintln!(
-                    "no rogg-bgpd socket at {}; is it running? Or pass --bgp-addr <addr>",
+                    "no ggbgpd socket at {}; is it running? Or pass --bgp-addr <addr>",
                     tried.join(" or ")
                 );
                 process::exit(1);

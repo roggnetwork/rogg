@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,8 +18,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::wire::tunnel_encap::TunnelEncap;
-use rogg_fuzz::{check, hex};
+use ggrt::bgp::wire::tunnel_encap::TunnelEncap;
+use ggrt_fuzz::{check, hex};
 
 fuzz_target!(|data: &[u8]| {
     let Some(attr) = TunnelEncap::from_bytes(data) else {

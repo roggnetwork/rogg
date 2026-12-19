@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Subprocess harness for end-to-end ggsh tests. Spawns a real `rogg-bgpd`
+//! Subprocess harness for end-to-end ggsh tests. Spawns a real `ggbgpd`
 //! and shells out to a real `ggsh`, both pointed at an isolated tempdir.
-//! State is verified via `rogg::bgp::grpc::BgpClient` and by re-parsing
-//! `rogg.conf` from disk.
+//! State is verified via `ggrt::bgp::grpc::BgpClient` and by re-parsing
+//! `ggrt.conf` from disk.
 
 #![allow(dead_code)]
 
@@ -28,14 +28,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use rogg::bgp::grpc::BgpClient;
-use rogg::conf::bgp::BgpConfig;
-use rogg::conf::testutil::TempDir;
+use ggrt::bgp::grpc::BgpClient;
+use ggrt::conf::bgp::BgpConfig;
+use ggrt::conf::testutil::TempDir;
 
-/// Subprocess-based ggsh harness. Each `Rogg` owns one `rogg-bgpd` child
-/// plus a tempdir scoped to it: rogg.conf, gRPC socket, history --
+/// Subprocess-based ggsh harness. Each `Ggrt` owns one `ggbgpd` child
+/// plus a tempdir scoped to it: ggrt.conf, gRPC socket, history --
 /// all live under the tempdir so parallel tests cannot trample each other.
-pub struct Rogg {
+pub struct Ggrt {
     daemon: Child,
     _tempdir: TempDir,
     config_path: PathBuf,
@@ -44,15 +44,15 @@ pub struct Rogg {
     pub client: BgpClient,
 }
 
-impl Rogg {
-    /// Spawn `rogg-bgpd` against a freshly seeded `rogg.conf`, serving
+impl Ggrt {
+    /// Spawn `ggbgpd` against a freshly seeded `ggrt.conf`, serving
     /// gRPC on a socket in the tempdir.
     pub async fn new(seed_conf: &str) -> Self {
         let tempdir = TempDir::new().expect("create harness tempdir");
-        let config_path = tempdir.path().join("rogg.conf");
-        fs::write(&config_path, seed_conf).expect("write seed rogg.conf");
+        let config_path = tempdir.path().join("ggrt.conf");
+        fs::write(&config_path, seed_conf).expect("write seed ggrt.conf");
 
-        let grpc_socket = tempdir.path().join("rogg-bgpd.sock");
+        let grpc_socket = tempdir.path().join("ggbgpd.sock");
         let state_dir = tempdir.path().join("state");
         fs::create_dir_all(&state_dir).expect("create harness scratch dir");
 
@@ -76,7 +76,7 @@ impl Rogg {
             }
         };
 
-        Rogg {
+        Ggrt {
             daemon,
             _tempdir: tempdir,
             config_path,
@@ -283,13 +283,13 @@ impl Rogg {
         BgpConfig::from_conf_str(&config.text).expect("parse running config")
     }
 
-    /// On-disk `rogg.conf`, parsed.
-    pub fn read_rogg_conf(&self) -> BgpConfig {
-        BgpConfig::from_conf_file(&self.config_path).expect("parse rogg.conf")
+    /// On-disk `ggrt.conf`, parsed.
+    pub fn read_ggrt_conf(&self) -> BgpConfig {
+        BgpConfig::from_conf_file(&self.config_path).expect("parse ggrt.conf")
     }
 }
 
-impl Drop for Rogg {
+impl Drop for Ggrt {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
@@ -297,7 +297,7 @@ impl Drop for Rogg {
 }
 
 fn bgpd_bin_path() -> PathBuf {
-    bin_path("ROGG_BGPD_BIN", "rogg-bgpd")
+    bin_path("GGBGPD_BIN", "ggbgpd")
 }
 
 fn ggsh_bin_path() -> PathBuf {

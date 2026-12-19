@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -23,15 +23,15 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::peer::PendingRoute;
-use rogg::bgp::table::rib_loc::{LocRib, RouteDelta};
-use rogg::bgp::table::{
+use ggrt::bgp::peer::PendingRoute;
+use ggrt::bgp::table::rib_loc::{LocRib, RouteDelta};
+use ggrt::bgp::table::{
     Path, PathAttrs, Rib, RouteKey, RoutePath, RouteSource, DEFAULT_LOCAL_PREF,
 };
-use rogg::bgp::wire::msg_update_types::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
-use rogg::bgp::RpkiValidation;
-use rogg::net::{IpNetwork, Ipv4Net, Ipv6Net};
-use rogg_fuzz::check;
+use ggrt::bgp::wire::msg_update_types::{AsPathSegment, AsPathSegmentType, NextHopAddr, Origin};
+use ggrt::bgp::RpkiValidation;
+use ggrt::net::{IpNetwork, Ipv4Net, Ipv6Net};
+use ggrt_fuzz::check;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

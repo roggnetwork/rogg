@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A whole rogg-bgpd in process, driven over TCP. Each input is one session
+// A whole ggbgpd in process, driven over TCP. Each input is one session
 // from an eBGP peer (127.0.0.1, AS 65002): byte 0 picks the capabilities in
 // its OPEN (1 = 4-byte ASN, 2 = ADD-PATH, 8 = enhanced route refresh, 16 =
 // extended next hop), then come messages as [type][length u16][body], sent
@@ -20,9 +20,9 @@
 // all). Then the peer hangs up.
 //
 // A second eBGP peer (127.0.0.2, AS 65003) stays up the whole time and reads
-// everything rogg sends it. Checks:
-// - nothing in rogg panics (a peer's message must not kill a task);
-// - rogg never resets the observer's session, and everything it sends the
+// everything ggrt sends it. Checks:
+// - nothing in ggrt panics (a peer's message must not kill a task);
+// - ggrt never resets the observer's session, and everything it sends the
 //   observer parses, carries AS 65001 first, no LOCAL_PREF, ORIGINATOR_ID or
 //   CLUSTER_LIST, and only unrecognized attributes that are optional
 //   transitive with the Partial bit set (RFC 4271 Section 5, RFC 4456);
@@ -30,14 +30,14 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::table::{PathAttrs, RouteKey};
-use rogg::bgp::wire::msg::AfiSafiMask;
-use rogg::bgp::wire::msg::{BgpMessage, MessageFormat};
-use rogg::bgp::wire::msg_update_types::{AsPathSegmentType, NextHopAddr, PathAttrValue};
-use rogg::bgp::{BgpState, Server, Table};
-use rogg::conf::bgp::BgpConfig;
-use rogg::net::{IpNetwork, Ipv4Net};
-use rogg_fuzz::{check, full, hex};
+use ggrt::bgp::table::{PathAttrs, RouteKey};
+use ggrt::bgp::wire::msg::AfiSafiMask;
+use ggrt::bgp::wire::msg::{BgpMessage, MessageFormat};
+use ggrt::bgp::wire::msg_update_types::{AsPathSegmentType, NextHopAddr, PathAttrValue};
+use ggrt::bgp::{BgpState, Server, Table};
+use ggrt::conf::bgp::BgpConfig;
+use ggrt::net::{IpNetwork, Ipv4Net};
+use ggrt_fuzz::{check, full, hex};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
@@ -146,7 +146,7 @@ async fn read_message(stream: &mut TcpStream) -> Option<(u8, Vec<u8>, Vec<u8>)> 
     Some((header[18], body, whole))
 }
 
-/// Connects to rogg from `local`, or from 127.0.0.1 without binding first,
+/// Connects to ggrt from `local`, or from 127.0.0.1 without binding first,
 /// so connect() can reuse ports in TIME_WAIT (net.ipv4.tcp_tw_reuse).
 async fn connect(local: Option<IpAddr>, port: u16) -> Option<TcpStream> {
     let socket = TcpSocket::new_v4().ok()?;
@@ -160,7 +160,7 @@ async fn connect(local: Option<IpAddr>, port: u16) -> Option<TcpStream> {
         .ok()
 }
 
-/// Sends OPEN and KEEPALIVE and reads rogg's. False if rogg hangs up.
+/// Sends OPEN and KEEPALIVE and reads ggrt's. False if ggrt hangs up.
 async fn handshake(stream: &mut TcpStream, open: &[u8]) -> bool {
     if stream.write_all(open).await.is_err() || stream.write_all(&full(4, &[])).await.is_err() {
         return false;
@@ -180,14 +180,14 @@ fn check_observed(kind: u8, body: Vec<u8>, whole: &[u8]) -> Option<Ipv4Addr> {
     check!(
         "observer-reset",
         kind != 3,
-        "rogg sent the observer a NOTIFICATION: {}",
+        "ggrt sent the observer a NOTIFICATION: {}",
         hex(whole)
     );
     let msg = BgpMessage::from_bytes(kind, body, whole, OBSERVER_FORMAT, &[]);
     check!(
         "observer-parse",
         msg.is_ok(),
-        "rogg sent the observer a message it can't parse: {:?}\n{}",
+        "ggrt sent the observer a message it can't parse: {:?}\n{}",
         msg.as_ref().err(),
         hex(whole)
     );
@@ -270,7 +270,7 @@ fn harness() -> &'static Harness {
                         let _ = tx.send(sentinel);
                     }
                 }
-                panic!("[observer-reset] rogg closed the observer's session");
+                panic!("[observer-reset] ggrt closed the observer's session");
             });
             (server, port)
         });
@@ -331,7 +331,7 @@ async fn run(harness: &Harness, data: &[u8]) {
     }
     let _ = stream.write_all(&sent).await;
     let _ = stream.shutdown().await;
-    // Drain what rogg sends until it closes the session.
+    // Drain what ggrt sends until it closes the session.
     let mut sink = vec![0u8; 65536];
     let _ = timeout(WAIT, async {
         while matches!(stream.read(&mut sink).await, Ok(n) if n > 0) {}
@@ -369,7 +369,7 @@ async fn run(harness: &Harness, data: &[u8]) {
 }
 
 /// Announces a sentinel route and waits until the observer has it, so
-/// everything rogg sent for this input has been checked.
+/// everything ggrt sent for this input has been checked.
 async fn drain(harness: &Harness, n: u32) {
     let addr = Ipv4Addr::new(198, 51, 100, (n % 250) as u8);
     let key = RouteKey::Prefix(IpNetwork::V4(Ipv4Net {

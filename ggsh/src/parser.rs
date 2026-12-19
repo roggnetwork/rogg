@@ -21,13 +21,13 @@ use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::Helper;
 
-use rogg::conf::language_bgp::{
+use ggrt::conf::language_bgp::{
     BgpLsKey, BmpServerKey, FamilyDirectiveKey, PeerKey, RpkiCacheKey, TopKey,
 };
 
 use crate::grammar::Node;
 
-/// Commands dispatched to rogg-bgpd.
+/// Commands dispatched to ggbgpd.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BgpggCommand {
     BgpSummary,
@@ -468,9 +468,9 @@ mod tests {
         assert_eq!(cmd, Command::SetTelemetryJson);
         assert!(args.is_empty());
 
-        let (cmd, args) = parse_cfg_bgp("telemetry cloudwatch-emf namespace Rogg/Bgpgg");
+        let (cmd, args) = parse_cfg_bgp("telemetry cloudwatch-emf namespace Ggrt/Bgp");
         assert_eq!(cmd, Command::SetTelemetryCloudwatchEmf);
-        assert_eq!(args, vec!["Rogg/Bgpgg".to_string()]);
+        assert_eq!(args, vec!["Ggrt/Bgp".to_string()]);
 
         let (cmd, args) = parse_cfg_bgp("telemetry prometheus");
         assert_eq!(cmd, Command::SetTelemetryPrometheus);

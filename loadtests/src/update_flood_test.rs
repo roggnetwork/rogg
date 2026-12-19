@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@ use crate::utils::{
     announce, create_load_test_policies, establish_upstream_peers, wait_for_routes, BgpClient,
     BgpdProcess,
 };
-use rogg::bgp::grpc::proto::{GetServerInfoRequest, ListRoutesRequest, RibType};
+use ggrt::bgp::grpc::proto::{GetServerInfoRequest, ListRoutesRequest, RibType};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;

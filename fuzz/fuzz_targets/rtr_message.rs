@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// RPKI-to-Router PDUs from a cache (RFC 8210). A PDU rogg accepts must
+// RPKI-to-Router PDUs from a cache (RFC 8210). A PDU ggrt accepts must
 // serialize to bytes that parse back to the same PDU.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::rpki::rtr::Message;
-use rogg_fuzz::{check, hex};
+use ggrt::bgp::rpki::rtr::Message;
+use ggrt_fuzz::{check, hex};
 
 fuzz_target!(|data: &[u8]| {
     let Ok((msg, used)) = Message::from_bytes(data) else {

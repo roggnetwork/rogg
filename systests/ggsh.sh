@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 # Same dir cargo builds into, so a CARGO_TARGET_DIR outside the repo works.
 RELEASE_DIR="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/release"
-BGPD="${BGPD:-$RELEASE_DIR/rogg-bgpd}"
+BGPD="${BGPD:-$RELEASE_DIR/ggbgpd}"
 GGSH="${GGSH:-$RELEASE_DIR/ggsh}"
 
 ggsh_configure() {

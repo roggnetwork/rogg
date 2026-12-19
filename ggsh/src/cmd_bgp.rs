@@ -13,14 +13,14 @@
 // limitations under the License.
 
 use crate::util::{parse_afi, parse_safi};
-use rogg::bgp::grpc::proto::tunnel_encap_sub_tlv::SubTlv;
-use rogg::bgp::grpc::proto::{
+use ggrt::bgp::grpc::proto::tunnel_encap_sub_tlv::SubTlv;
+use ggrt::bgp::grpc::proto::{
     extended_community, route, AddPathSendMode, AdminState, AsPathSegment, AsPathSegmentType,
     BgpState, ExtendedCommunity, LargeCommunity, ListRoutesRequest, LsNlri, LsNlriType,
     LsProtocolId, Path, RibType, Route, TunnelEncapSubTlv, TunnelEncapTlv,
 };
-use rogg::bgp::grpc::BgpClient;
-use rogg::bgp::wire::tunnel_encap;
+use ggrt::bgp::grpc::BgpClient;
+use ggrt::bgp::wire::tunnel_encap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The address of the peer named `peer`, or `peer` itself if no peer has
@@ -656,8 +656,8 @@ fn format_large_community(lc: &LargeCommunity) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rogg::bgp::grpc::proto::tunnel_encap_sub_tlv::Unknown;
-    use rogg::bgp::grpc::proto::{
+    use ggrt::bgp::grpc::proto::tunnel_encap_sub_tlv::Unknown;
+    use ggrt::bgp::grpc::proto::{
         ColorSubTlv, DsFieldSubTlv, ProtocolTypeSubTlv, TunnelEgressEndpointSubTlv,
     };
 

@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// rogg's UPDATE parser against bgpkit-parser, an independent implementation.
+// ggrt's UPDATE parser against bgpkit-parser, an independent implementation.
 // Same input as bgp_message. Where bgpkit-parser reads an UPDATE cleanly (no
-// RFC 7606 warnings), rogg must not reset the session over it, and the two
+// RFC 7606 warnings), ggrt must not reset the session over it, and the two
 // must agree on the unicast routes and the attributes that decide routing.
 // A difference is a lead, not proof: confirm it against FRR, GoBGP or BIRD.
 #![no_main]
@@ -26,9 +26,9 @@ use bgpkit_parser::models::{
 use bgpkit_parser::parser::bgp::messages::parse_bgp_update_message;
 use bytes::Bytes;
 use libfuzzer_sys::fuzz_target;
-use rogg::bgp::wire::msg_update::UpdateMessage;
-use rogg::bgp::wire::msg_update_types::AsPathSegmentType;
-use rogg_fuzz::{check, decode_update, hex, prefix_set, Prefix};
+use ggrt::bgp::wire::msg_update::UpdateMessage;
+use ggrt::bgp::wire::msg_update_types::AsPathSegmentType;
+use ggrt_fuzz::{check, decode_update, hex, prefix_set, Prefix};
 use std::collections::HashSet;
 
 fn kit_prefixes(list: &[NetworkPrefix]) -> HashSet<Prefix> {
@@ -47,11 +47,11 @@ fn kit_community(community: &Community) -> u32 {
 }
 
 /// A difference id names the field, so each kind is grouped on its own.
-fn differ<T: PartialEq + std::fmt::Debug>(field: &str, rogg: T, kit: T, body: &[u8]) {
+fn differ<T: PartialEq + std::fmt::Debug>(field: &str, ggrt: T, kit: T, body: &[u8]) {
     check!(
         &format!("diff:{field}"),
-        rogg == kit,
-        "{field}: rogg {rogg:?}, bgpkit-parser {kit:?}\nbody: {}",
+        ggrt == kit,
+        "{field}: ggrt {ggrt:?}, bgpkit-parser {kit:?}\nbody: {}",
         hex(body)
     );
 }
@@ -70,7 +70,7 @@ fuzz_target!(|data: &[u8]| {
     if data.len() < 2 || data[1] != 2 || data.len() > 4096 - 19 + 2 {
         return;
     }
-    let fmt = rogg_fuzz::format(data[0]);
+    let fmt = ggrt_fuzz::format(data[0]);
     let body = &data[2..];
     let add_path = !fmt.add_path.is_empty();
     let asn_len = if fmt.use_4byte_asn {
@@ -86,8 +86,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let decoded = decode_update(body, add_path);
-    let rogg = match UpdateMessage::from_bytes(body.to_vec(), fmt, &[]) {
-        Ok(rogg) => rogg,
+    let ggrt = match UpdateMessage::from_bytes(body.to_vec(), fmt, &[]) {
+        Ok(ggrt) => ggrt,
         // bgpkit-parser skips some framing errors without a warning; only
         // trust it where our own decoder also finds the layout sound.
         Err(_) if decoded.is_none() => return,
@@ -96,7 +96,7 @@ fuzz_target!(|data: &[u8]| {
             check!(
                 &format!("diff-reject:{}", error_kind(&debug)),
                 false,
-                "rogg rejects an UPDATE bgpkit-parser reads cleanly: {debug}\nformat: {fmt:?}\nbody: {}\nbgpkit-parser: {kit:?}",
+                "ggrt rejects an UPDATE bgpkit-parser reads cleanly: {debug}\nformat: {fmt:?}\nbody: {}\nbgpkit-parser: {kit:?}",
                 hex(body)
             );
             return;
@@ -116,30 +116,30 @@ fuzz_target!(|data: &[u8]| {
         kit_withdrawn.extend(kit_prefixes(&nlri.prefixes));
     }
     let foreign = decoded.map(|d| d.foreign).unwrap_or_default();
-    let rogg_announced: HashSet<_> = prefix_set(&rogg.nlri_list())
+    let ggrt_announced: HashSet<_> = prefix_set(&ggrt.nlri_list())
         .difference(&foreign)
         .cloned()
         .collect();
-    let rogg_withdrawn: HashSet<_> = prefix_set(&rogg.withdrawn_routes())
+    let ggrt_withdrawn: HashSet<_> = prefix_set(&ggrt.withdrawn_routes())
         .difference(&foreign)
         .cloned()
         .collect();
-    if rogg_announced.is_empty() && !kit_announced.is_empty() {
-        // rogg treated it as withdraw; bgpkit-parser has no such notion.
+    if ggrt_announced.is_empty() && !kit_announced.is_empty() {
+        // ggrt treated it as withdraw; bgpkit-parser has no such notion.
         return;
     }
-    differ("announced", rogg_announced, kit_announced, body);
-    differ("withdrawn", rogg_withdrawn, kit_withdrawn, body);
+    differ("announced", ggrt_announced, kit_announced, body);
+    differ("withdrawn", ggrt_withdrawn, kit_withdrawn, body);
 
     if attrs.has_attr(AttrType::ORIGIN) {
         differ(
             "origin",
-            rogg.origin().map(|o| o as u8),
+            ggrt.origin().map(|o| o as u8),
             Some(attrs.origin() as u8),
             body,
         );
     }
-    let rogg_path = rogg.as_path().map(|segments| {
+    let ggrt_path = ggrt.as_path().map(|segments| {
         segments
             .iter()
             .map(|seg| {
@@ -170,32 +170,32 @@ fuzz_target!(|data: &[u8]| {
             })
             .collect::<Vec<_>>()
     });
-    differ("as_path", rogg_path, kit_path, body);
-    differ("med", rogg.med(), attrs.multi_exit_discriminator(), body);
+    differ("as_path", ggrt_path, kit_path, body);
+    differ("med", ggrt.med(), attrs.multi_exit_discriminator(), body);
     differ(
         "atomic_aggregate",
-        rogg.atomic_aggregate(),
+        ggrt.atomic_aggregate(),
         attrs.atomic_aggregate(),
         body,
     );
-    // RFC 4271 Section 5.1.5, RFC 7606 Sections 7.5, 7.9, 7.10: rogg drops
+    // RFC 4271 Section 5.1.5, RFC 7606 Sections 7.5, 7.9, 7.10: ggrt drops
     // these from eBGP peers; bgpkit-parser has no session to judge by.
     if !fmt.is_ebgp {
         differ(
             "local_pref",
-            rogg.local_pref(),
+            ggrt.local_pref(),
             attrs.local_preference(),
             body,
         );
         differ(
             "originator_id",
-            rogg.originator_id(),
+            ggrt.originator_id(),
             attrs.origin_id(),
             body,
         );
         differ(
             "cluster_list",
-            rogg.cluster_list()
+            ggrt.cluster_list()
                 .map(|list| list.iter().map(|id| u32::from(*id)).collect::<Vec<_>>()),
             attrs.clusters().map(<[u32]>::to_vec),
             body,
@@ -214,15 +214,15 @@ fuzz_target!(|data: &[u8]| {
     }
     differ(
         "communities",
-        rogg.communities().unwrap_or_default(),
+        ggrt.communities().unwrap_or_default(),
         kit_communities,
         body,
     );
-    let rogg_large: Vec<_> = rogg
+    let ggrt_large: Vec<_> = ggrt
         .large_communities()
         .unwrap_or_default()
         .iter()
         .map(|c| (c.global_admin, c.local_data_1, c.local_data_2))
         .collect();
-    differ("large_communities", rogg_large, kit_large, body);
+    differ("large_communities", ggrt_large, kit_large, body);
 });

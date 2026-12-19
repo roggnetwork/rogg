@@ -1,20 +1,20 @@
 services:
   speaker1:
-    image: roggnetwork/rogg:latest
-    container_name: rogg1
+    image: roggnet/ggrt:latest
+    container_name: ggrt1
     configs:
       - source: speaker1_config
-        target: /etc/rogg/rogg.conf
+        target: /etc/ggrt/ggrt.conf
     networks:
       bgp_network:
         ipv4_address: 172.20.0.10
 
   speaker2:
-    image: roggnetwork/rogg:latest
-    container_name: rogg2
+    image: roggnet/ggrt:latest
+    container_name: ggrt2
     configs:
       - source: speaker2_config
-        target: /etc/rogg/rogg.conf
+        target: /etc/ggrt/ggrt.conf
     networks:
       bgp_network:
         ipv4_address: 172.20.0.20

@@ -1,4 +1,4 @@
-// Copyright 2026 rogg Authors
+// Copyright 2026 ggrt Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,15 +16,15 @@
 
 use crate::create_update_message;
 use crate::sender::{establish_connection, SenderConnection};
-use rogg::bgp::grpc::channel;
-use rogg::bgp::grpc::proto::bgp_service_client::BgpServiceClient;
-use rogg::bgp::grpc::proto::{
+use ggrt::bgp::grpc::channel;
+use ggrt::bgp::grpc::proto::bgp_service_client::BgpServiceClient;
+use ggrt::bgp::grpc::proto::{
     ActionsConfig, AddPeerRequest, AddPolicyRequest, GetServerInfoRequest, ListPeersRequest,
     SessionConfig, SetPolicyAssignmentRequest, StatementConfig,
 };
-use rogg::bgp::wire::msg_update_types::Origin;
-use rogg::conf::bgp::BgpConfig;
-use rogg::net::IpNetwork;
+use ggrt::bgp::wire::msg_update_types::Origin;
+use ggrt::conf::bgp::BgpConfig;
+use ggrt::net::IpNetwork;
 use std::env;
 use std::error::Error;
 use std::io::{self, Write};
@@ -39,7 +39,7 @@ use tonic::transport::Channel;
 
 pub(crate) type BgpClient = BgpServiceClient<Channel>;
 
-// Memory cap for rogg-bgpd in load tests.
+// Memory cap for ggbgpd in load tests.
 const BGPD_AS_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
 pub(crate) const ROUTES_PER_UPDATE: usize = 100; // Routes per BGP UPDATE message
@@ -177,20 +177,20 @@ pub(crate) async fn establish_upstream_peers(
     connections
 }
 
-/// rogg-bgpd from ROGG_BGPD_BIN, else from the first directory above this
+/// ggbgpd from GGBGPD_BIN, else from the first directory above this
 /// test binary that has one (the profile dir, e.g. `<target>/release`).
 fn bgpd_bin() -> io::Result<PathBuf> {
-    if let Some(path) = env::var_os("ROGG_BGPD_BIN") {
+    if let Some(path) = env::var_os("GGBGPD_BIN") {
         return Ok(PathBuf::from(path));
     }
     let exe = env::current_exe()?;
     exe.ancestors()
-        .map(|dir| dir.join("rogg-bgpd"))
+        .map(|dir| dir.join("ggbgpd"))
         .find(|path| path.is_file())
-        .ok_or_else(|| io::Error::other(format!("no rogg-bgpd above {}", exe.display())))
+        .ok_or_else(|| io::Error::other(format!("no ggbgpd above {}", exe.display())))
 }
 
-/// Helper to spawn rogg-bgpd binary with a config file
+/// Helper to spawn ggbgpd binary with a config file
 pub(crate) struct BgpdProcess {
     process: Child,
     _config_file: tempfile::NamedTempFile,
@@ -206,7 +206,7 @@ impl BgpdProcess {
         let runtime_dir = tempfile::tempdir()?;
 
         // Port 0 for a dynamic BGP port.
-        let socket = runtime_dir.path().join("rogg-bgpd.sock");
+        let socket = runtime_dir.path().join("ggbgpd.sock");
 
         let config = BgpConfig {
             asn: asn as u32,

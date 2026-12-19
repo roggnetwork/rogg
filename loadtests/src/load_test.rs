@@ -23,9 +23,9 @@ use crate::utils::{
 use crate::{
     calculate_expected_best_paths, proto_path_to_rib_path, transform_path_for_ebgp_export,
 };
-use rogg::bgp::grpc::proto::route;
-use rogg::bgp::table::Path;
-use rogg::net::IpNetwork;
+use ggrt::bgp::grpc::proto::route;
+use ggrt::bgp::table::Path;
+use ggrt::net::IpNetwork;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -171,7 +171,7 @@ async fn wait_and_verify_loc_rib(
 
     while processing_start.elapsed().as_secs() < timeout_secs {
         match client
-            .get_server_info(rogg::bgp::grpc::proto::GetServerInfoRequest {})
+            .get_server_info(ggrt::bgp::grpc::proto::GetServerInfoRequest {})
             .await
         {
             Ok(response) => {
@@ -215,8 +215,8 @@ async fn verify_loc_rib(client: &mut BgpClient, expected_best_paths: &HashMap<Ip
     use tokio_stream::StreamExt;
 
     let mut stream = client
-        .list_routes_stream(rogg::bgp::grpc::proto::ListRoutesRequest {
-            rib_type: Some(rogg::bgp::grpc::proto::RibType::Global as i32),
+        .list_routes_stream(ggrt::bgp::grpc::proto::ListRoutesRequest {
+            rib_type: Some(ggrt::bgp::grpc::proto::RibType::Global as i32),
             peer_addr: None,
             afi: None,
             safi: None,
@@ -299,16 +299,16 @@ async fn test_route_ingestion_load() {
         INGESTION_TOTAL_ROUTES
     );
 
-    // Setup: Spawn rogg-bgpd and connect
+    // Setup: Spawn ggbgpd and connect
     let mut bgpd = BgpdProcess::spawn(65000, Ipv4Addr::new(1, 1, 1, 1))
         .await
-        .expect("Failed to spawn rogg-bgpd");
+        .expect("Failed to spawn ggbgpd");
     let mut client = bgpd
         .connect_grpc()
         .await
         .expect("Failed to connect to gRPC");
     let bgp_addr = format!("127.0.0.1:{}", bgpd.bgp_port);
-    tracing::info!("rogg-bgpd listening on BGP port {}", bgpd.bgp_port);
+    tracing::info!("ggbgpd listening on BGP port {}", bgpd.bgp_port);
 
     // Create reject-all export policy
     create_load_test_policies(&mut client).await;
@@ -358,7 +358,7 @@ async fn test_route_ingestion_load() {
     // Note: With overlapping routes, we can't verify expected UPDATE count per peer
     // as each peer may send different amounts based on overlap distribution
     let peers_response = client
-        .list_peers(rogg::bgp::grpc::proto::ListPeersRequest {})
+        .list_peers(ggrt::bgp::grpc::proto::ListPeersRequest {})
         .await
         .unwrap();
     let peers = peers_response.into_inner().peers;
@@ -366,7 +366,7 @@ async fn test_route_ingestion_load() {
 
     for peer in &peers {
         let peer_response = client
-            .get_peer(rogg::bgp::grpc::proto::GetPeerRequest {
+            .get_peer(ggrt::bgp::grpc::proto::GetPeerRequest {
                 addr: peer.addr.clone(),
             })
             .await
@@ -405,16 +405,16 @@ async fn test_route_convergence() {
         CONVERGENCE_DOWNSTREAM_PEERS
     );
 
-    // Setup: Spawn rogg-bgpd and connect
+    // Setup: Spawn ggbgpd and connect
     let mut bgpd = BgpdProcess::spawn(65000, Ipv4Addr::new(1, 1, 1, 1))
         .await
-        .expect("Failed to spawn rogg-bgpd");
+        .expect("Failed to spawn ggbgpd");
     let mut client = bgpd
         .connect_grpc()
         .await
         .expect("Failed to connect to gRPC");
     let bgp_addr = format!("127.0.0.1:{}", bgpd.bgp_port);
-    tracing::info!("rogg-bgpd listening on BGP port {}", bgpd.bgp_port);
+    tracing::info!("ggbgpd listening on BGP port {}", bgpd.bgp_port);
 
     // Create reject-all export policy
     create_load_test_policies(&mut client).await;
@@ -438,9 +438,9 @@ async fn test_route_convergence() {
 
         // Add peer via gRPC first (passive mode - we initiate connection)
         client
-            .add_peer(rogg::bgp::grpc::proto::AddPeerRequest {
+            .add_peer(ggrt::bgp::grpc::proto::AddPeerRequest {
                 addr: bind_addr.ip().to_string(),
-                config: Some(rogg::bgp::grpc::proto::SessionConfig {
+                config: Some(ggrt::bgp::grpc::proto::SessionConfig {
                     passive_mode: Some(true),
                     ..Default::default()
                 }),
@@ -463,7 +463,7 @@ async fn test_route_convergence() {
                 tracing::info!("Downstream peer {} connected from {}", i, bind_addr.ip());
                 // Downstream: accept-all export so routes propagate
                 client
-                    .set_policy_assignment(rogg::bgp::grpc::proto::SetPolicyAssignmentRequest {
+                    .set_policy_assignment(ggrt::bgp::grpc::proto::SetPolicyAssignmentRequest {
                         peer_addr: bind_addr.ip().to_string(),
                         afi: 1,
                         safi: 1,
@@ -527,8 +527,8 @@ async fn test_route_convergence() {
             let peer_addr = format!("127.0.0.{}", 21 + i);
             use tokio_stream::StreamExt;
             let mut stream = client
-                .list_routes_stream(rogg::bgp::grpc::proto::ListRoutesRequest {
-                    rib_type: Some(rogg::bgp::grpc::proto::RibType::AdjOut as i32),
+                .list_routes_stream(ggrt::bgp::grpc::proto::ListRoutesRequest {
+                    rib_type: Some(ggrt::bgp::grpc::proto::RibType::AdjOut as i32),
                     peer_addr: Some(peer_addr.clone()),
                     afi: None,
                     safi: None,
@@ -567,8 +567,8 @@ async fn test_route_convergence() {
     for i in 0..CONVERGENCE_DOWNSTREAM_PEERS {
         let peer_addr = format!("127.0.0.{}", 21 + i);
         let mut stream = client
-            .list_routes_stream(rogg::bgp::grpc::proto::ListRoutesRequest {
-                rib_type: Some(rogg::bgp::grpc::proto::RibType::AdjOut as i32),
+            .list_routes_stream(ggrt::bgp::grpc::proto::ListRoutesRequest {
+                rib_type: Some(ggrt::bgp::grpc::proto::RibType::AdjOut as i32),
                 peer_addr: Some(peer_addr.clone()),
                 afi: None,
                 safi: None,
@@ -588,7 +588,7 @@ async fn test_route_convergence() {
                 Some(route::Key::Prefix(p)) => p.as_str(),
                 _ => continue,
             };
-            let prefix: rogg::net::IpNetwork = prefix_str.parse().expect("Failed to parse prefix");
+            let prefix: ggrt::net::IpNetwork = prefix_str.parse().expect("Failed to parse prefix");
 
             if let Some(expected_path) = expected_best_paths.get(&prefix) {
                 if route.paths.is_empty() {

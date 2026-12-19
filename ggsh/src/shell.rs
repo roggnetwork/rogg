@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use rogg::bgp::grpc::BgpClient;
-use rogg::conf::language::Root;
+use ggrt::bgp::grpc::BgpClient;
+use ggrt::conf::language::Root;
 use rustyline::error::ReadlineError;
 use rustyline::Editor;
 
@@ -331,7 +331,7 @@ impl Shell {
 }
 
 fn history_path() -> Option<PathBuf> {
-    let dir = rogg::conf::fs::user_state_dir();
+    let dir = ggrt::conf::fs::user_state_dir();
     let _ = std::fs::create_dir_all(&dir);
     Some(dir.join(HISTORY_FILENAME))
 }

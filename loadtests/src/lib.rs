@@ -28,14 +28,14 @@ mod utils;
 // Re-export for convenience
 pub use route_generator::calculate_expected_best_paths;
 
-use rogg::bgp::rpki::vrp::RpkiValidation;
-use rogg::bgp::table::{Path, PathAttrs, RouteSource};
-use rogg::bgp::wire::msg::{AfiSafiMask, BgpMessage, Message, MessageFormat};
-use rogg::bgp::wire::msg_keepalive::KeepaliveMessage;
-use rogg::bgp::wire::msg_open::OpenMessage;
-use rogg::bgp::wire::msg_update::{NextHopAddr, UpdateMessage};
-use rogg::bgp::wire::msg_update_types::{AsPathSegment, AsPathSegmentType, Origin};
-use rogg::net::{IpNetwork, Ipv4Net};
+use ggrt::bgp::rpki::vrp::RpkiValidation;
+use ggrt::bgp::table::{Path, PathAttrs, RouteSource};
+use ggrt::bgp::wire::msg::{AfiSafiMask, BgpMessage, Message, MessageFormat};
+use ggrt::bgp::wire::msg_keepalive::KeepaliveMessage;
+use ggrt::bgp::wire::msg_open::OpenMessage;
+use ggrt::bgp::wire::msg_update::{NextHopAddr, UpdateMessage};
+use ggrt::bgp::wire::msg_update_types::{AsPathSegment, AsPathSegmentType, Origin};
+use ggrt::net::{IpNetwork, Ipv4Net};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -59,7 +59,7 @@ pub async fn bgp_handshake(
     stream.write_all(&open.serialize()).await?;
 
     // Read peer's OPEN (use_4byte_asn=true since we advertised the capability)
-    let msg = rogg::bgp::wire::msg::read_bgp_message(
+    let msg = ggrt::bgp::wire::msg::read_bgp_message(
         &mut *stream,
         MessageFormat {
             use_4byte_asn: true,
@@ -100,7 +100,7 @@ pub async fn bgp_handshake(
     stream.write_all(&keepalive.serialize()).await?;
 
     // Read peer's KEEPALIVE (use_4byte_asn=true for consistency)
-    let msg = rogg::bgp::wire::msg::read_bgp_message(
+    let msg = ggrt::bgp::wire::msg::read_bgp_message(
         &mut *stream,
         MessageFormat {
             use_4byte_asn: true,
@@ -259,7 +259,7 @@ pub fn transform_path_for_ebgp_export(
 }
 
 /// Convert proto::Path (from gRPC) to table::Path for comparison
-pub fn proto_path_to_rib_path(proto_path: &rogg::bgp::grpc::proto::Path) -> Result<Path, String> {
+pub fn proto_path_to_rib_path(proto_path: &ggrt::bgp::grpc::proto::Path) -> Result<Path, String> {
     // Convert origin
     let origin = match proto_path.origin {
         0 => Origin::IGP,
@@ -274,8 +274,8 @@ pub fn proto_path_to_rib_path(proto_path: &rogg::bgp::grpc::proto::Path) -> Resu
         .iter()
         .map(|seg| {
             let segment_type = match seg.segment_type() {
-                rogg::bgp::grpc::proto::AsPathSegmentType::AsSet => AsPathSegmentType::AsSet,
-                rogg::bgp::grpc::proto::AsPathSegmentType::AsSequence => {
+                ggrt::bgp::grpc::proto::AsPathSegmentType::AsSet => AsPathSegmentType::AsSet,
+                ggrt::bgp::grpc::proto::AsPathSegmentType::AsSequence => {
                     AsPathSegmentType::AsSequence
                 }
             };

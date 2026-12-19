@@ -15,12 +15,12 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use rogg::bgp::ConfigSnapshot;
-use rogg::conf::bgp::{Afi, Safi};
-use rogg::conf::language::{
+use ggrt::bgp::ConfigSnapshot;
+use ggrt::conf::bgp::{Afi, Safi};
+use ggrt::conf::language::{
     lines, parse, push_block, push_stmt, remove_stmts, set_stmt, stmts, Item, Root, Service,
 };
-use rogg::conf::language_bgp::{
+use ggrt::conf::language_bgp::{
     BgpLsBlock, BgpLsKey, BgpLsStmt, BgpServiceBody, BmpServerBlock, BmpServerKey, BmpServerStmt,
     BodyStmt, CloudwatchEmfBlock, CloudwatchEmfStmt, FamilyDirective, FamilyDirectiveKey,
     JsonBlock, OriginateRoute, PeerBlock, PeerKey, PeerStmt, PolicyBlock, PolicyRule,
@@ -983,7 +983,7 @@ fn flatten(root: &Root) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rogg::conf::bgp::TransportType;
+    use ggrt::conf::bgp::TransportType;
     use std::collections::HashMap;
 
     fn test_shell() -> Shell {
@@ -1333,11 +1333,11 @@ mod tests {
         );
 
         // json blocks cloudwatch-emf and vice versa.
-        let err = apply_set_telemetry_cloudwatch_emf(&mut shell, "Rogg/Bgpgg").unwrap_err();
+        let err = apply_set_telemetry_cloudwatch_emf(&mut shell, "Ggrt/Bgp").unwrap_err();
         assert!(err.contains("mutually exclusive"));
 
         apply_unset_telemetry_json(&mut shell).unwrap();
-        apply_set_telemetry_cloudwatch_emf(&mut shell, "Rogg/Bgpgg").unwrap();
+        apply_set_telemetry_cloudwatch_emf(&mut shell, "Ggrt/Bgp").unwrap();
         let err = apply_set_telemetry_json(&mut shell).unwrap_err();
         assert!(err.contains("mutually exclusive"));
 
@@ -1346,7 +1346,7 @@ mod tests {
         assert!(!telemetry.json());
         assert_eq!(
             telemetry.cloudwatch_emf().unwrap().namespace(),
-            Some("Rogg/Bgpgg")
+            Some("Ggrt/Bgp")
         );
     }
 
