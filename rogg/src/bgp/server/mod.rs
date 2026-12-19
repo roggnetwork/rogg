@@ -469,6 +469,13 @@ impl PeerInfo {
         }
     }
 
+    /// Peer ASN of the live session, else of the last established one.
+    pub fn last_known_asn(&self) -> Option<u32> {
+        self.conn
+            .asn
+            .or(self.last_session.map(|session| session.asn))
+    }
+
     /// Get the connection state if the session is Established
     pub fn established_conn(&self) -> Option<&ConnectionState> {
         (self.conn.state == BgpState::Established).then_some(&self.conn)
